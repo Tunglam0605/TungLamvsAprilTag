@@ -100,11 +100,6 @@ class TestConfigLoader:
 
 
 class TestApp:
-    def test_run_with_default_config(self, tmp_path: pathlib.Path) -> None:
-        """Running the app skeleton must succeed when config exists."""
-        rc = run(config_path=None, log_level="INFO")
-        assert rc == 0
-
     def test_run_with_missing_config_returns_nonzero(self) -> None:
         """Running without config and without default.toml must fail."""
         rc = run(config_path="/nonexistent/config.toml", log_level="INFO")

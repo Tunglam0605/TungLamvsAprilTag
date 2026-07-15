@@ -1,7 +1,7 @@
-"""Application orchestration skeleton.
+"""Application orchestration for Phase 1 — 2D AprilTag Detection.
 
-Phase 0 provides the entry point, logging and config loading only.
-No camera, detector or pose logic begins here.
+Camera → detector → overlay loop.  No pose estimation, no filtering,
+no tracking state machine yet.
 """
 
 from __future__ import annotations
@@ -9,9 +9,18 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
+
+import cv2
 
 from tunglam_apriltag import __version__
+from tunglam_apriltag.camera.opencv_camera import OpencvCamera
 from tunglam_apriltag.config import load_config
+from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
+from tunglam_apriltag.models import FramePacket
+from tunglam_apriltag.visualization.overlay import draw_detections
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _setup_logging(level: str) -> None:
@@ -50,42 +59,130 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run(config_path: str | None, log_level: str) -> int:
-    """Run the application (skeleton for Phase 0)."""
-    _setup_logging(log_level)
-    logger = logging.getLogger(__name__)
+def _capture_loop(config_path: str | None) -> int:
+    """Camera capture and detection loop (Phase 1)."""
+    config = load_config(config_path)
 
-    logger.info("TungLamvsAprilTag v%s starting", __version__)
+    if config.pose_enabled:
+        LOGGER.warning("Pose estimation is not yet implemented; ignoring.")
 
-    try:
-        config = load_config(config_path)
-    except FileNotFoundError as exc:
-        logger.error("Config not found: %s", exc)
-        return 1
-    except Exception as exc:
-        logger.error("Failed to load config: %s", exc)
-        return 1
+    camera = OpencvCamera(
+        index=config.camera_index,
+        width=config.camera_width,
+        height=config.camera_height,
+        fps=config.camera_fps,
+    )
+    detector = AprilTagDetector(
+        family=config.apriltag_family,
+        threads=config.apriltag_threads,
+        quad_decimate=config.apriltag_quad_decimate,
+        refine_edges=config.apriltag_refine_edges,
+        minimum_decision_margin=config.apriltag_minimum_decision_margin,
+    )
 
-    logger.info("Config loaded successfully")
-    logger.debug("AppConfig: %s", config)
+    # Timing state for FPS / latency
+    _fps_counter = _FpsCounter()
+    window_name = "TungLamvsAprilTag"
+
+    LOGGER.info("Starting capture loop — press 'q' or 'Esc' to exit")
+
+    with camera:
+        if config.display_enabled:
+            cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+
+        for frame_bgr, captured_at_s in camera:
+            # ------------------------------------------------------------------
+            # Detect
+            # ------------------------------------------------------------------
+            packet = FramePacket(
+                frame_bgr=frame_bgr,
+                captured_at_s=captured_at_s,
+                sequence=_fps_counter.frame_count + 1,
+            )
+
+            detections = detector.detect(packet)
+
+            # ------------------------------------------------------------------
+            # Measure
+            # ------------------------------------------------------------------
+            now = time.monotonic()
+            latency_s = now - captured_at_s
+            _fps_counter.tick(now)
+            fps = _fps_counter.fps
+            latency_ms = latency_s * 1000.0
+
+            LOGGER.debug(
+                "Frame %d: %d detection(s), FPS=%.1f, latency=%.1f ms",
+                packet.sequence,
+                len(detections),
+                fps,
+                latency_ms,
+            )
+
+            # ------------------------------------------------------------------
+            # Display
+            # ------------------------------------------------------------------
+            if config.display_enabled:
+                display_frame = frame_bgr.copy()
+                draw_detections(display_frame, detections, fps, latency_ms)
+                cv2.imshow(window_name, display_frame)
+
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):  # 'q' or Esc
+                    LOGGER.info("User requested exit")
+                    break
 
     if config.display_enabled:
-        logger.info(
-            "Camera index: %d (%dx%d @ %d FPS)",
-            config.camera_index,
-            config.camera_width,
-            config.camera_height,
-            config.camera_fps,
-        )
-        logger.info("Tag family: %s", config.apriltag_family)
-        if config.pose_enabled:
-            logger.info("Pose estimation enabled (tag size: %.3f m)", config.pose_tag_size_m)
-        else:
-            logger.info("Pose estimation disabled (no calibration)")
-        logger.info("Tracking timeout: %.2f s", config.tracking_lost_timeout_s)
+        cv2.destroyWindow(window_name)
+    LOGGER.info("Capture loop ended (processed %d frames)", _fps_counter.frame_count)
 
-    logger.info("Shutdown complete")
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Simple FPS counter
+# ---------------------------------------------------------------------------
+
+
+class _FpsCounter:
+    """Sliding-window FPS counter using a 1-second rolling window."""
+
+    def __init__(self) -> None:
+        self.frame_count: int = 0
+        self.fps: float = 0.0
+        self._window_start: float = 0.0
+        self._window_frames: int = 0
+
+    def tick(self, now: float) -> None:
+        self.frame_count += 1
+        self._window_frames += 1
+
+        elapsed = now - self._window_start
+        if elapsed >= 1.0:
+            self.fps = self._window_frames / elapsed
+            self._window_start = now
+            self._window_frames = 0
+
+
+# ---------------------------------------------------------------------------
+# Public entry points
+# ---------------------------------------------------------------------------
+
+
+def run(config_path: str | None, log_level: str) -> int:
+    """Run the application pipeline."""
+    _setup_logging(log_level)
+
+    LOGGER.info("TungLamvsAprilTag v%s starting", __version__)
+
+    try:
+        return _capture_loop(config_path)
+    except FileNotFoundError as exc:
+        LOGGER.error("Config not found: %s", exc)
+        return 1
+    except Exception:
+        LOGGER.exception("Unhandled error in capture loop")
+        return 1
 
 
 def main() -> None:
