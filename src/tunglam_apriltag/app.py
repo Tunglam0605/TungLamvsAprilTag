@@ -1,7 +1,6 @@
-"""Application orchestration for Phase 1 — 2D AprilTag Detection.
+"""Application orchestration for Phase 3 — 2D Detection + Pose Estimation.
 
-Camera → detector → overlay loop.  No pose estimation, no filtering,
-no tracking state machine yet.
+Camera → detector → pose estimation → overlay loop.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from tunglam_apriltag.geometry.calibration import (
     load_intrinsic,
     profile_for_resolution,
 )
+from tunglam_apriltag.geometry.pose_estimator import PoseEstimator
 from tunglam_apriltag.models import FramePacket
 from tunglam_apriltag.visualization.overlay import draw_detections
 
@@ -66,11 +66,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _capture_loop(config_path: str | None) -> int:
-    """Camera capture and detection loop (Phase 1)."""
+    """Camera capture, detection and pose estimation loop (Phase 3)."""
     config = load_config(config_path)
-
-    if config.pose_enabled:
-        LOGGER.warning("Pose estimation is not yet implemented; ignoring.")
 
     camera = OpencvCamera(
         index=config.camera_index,
@@ -103,10 +100,12 @@ def _capture_loop(config_path: str | None) -> int:
         except Exception as exc:
             LOGGER.warning("Failed to load calibration '%s': %s", config.pose_calibration_path, exc)
     else:
-        # Auto-detect from calibration directory
         calibration = profile_for_resolution(config.camera_width, config.camera_height)
 
+    # Initialise pose estimator if calibration is valid (Phase 3)
+    pose_estimator: PoseEstimator | None = None
     if calibration is not None and is_calibration_valid(calibration):
+        pose_estimator = PoseEstimator(calibration=calibration, tag_size_m=config.pose_tag_size_m)
         LOGGER.info("Pose estimation ready (tag size: %.3f m)", config.pose_tag_size_m)
     else:
         LOGGER.info("Pose estimation disabled (no valid calibration)")
@@ -134,6 +133,27 @@ def _capture_loop(config_path: str | None) -> int:
             detections = detector.detect(packet)
 
             # ------------------------------------------------------------------
+            # Pose estimation (Phase 3)
+            # ------------------------------------------------------------------
+            poses = []
+            if pose_estimator is not None:
+                for det in detections:
+                    pose = pose_estimator.estimate(det)
+                    if pose is not None:
+                        poses.append(pose)
+
+                if poses and LOGGER.isEnabledFor(logging.DEBUG):
+                    for p in poses:
+                        LOGGER.debug(
+                            "Pose id=%d t=(%.3f, %.3f, %.3f) z=%.3f m",
+                            p.tag_id,
+                            p.translation_m[0],
+                            p.translation_m[1],
+                            p.translation_m[2],
+                            p.translation_m[2],
+                        )
+
+            # ------------------------------------------------------------------
             # Measure
             # ------------------------------------------------------------------
             now = time.monotonic()
@@ -143,9 +163,10 @@ def _capture_loop(config_path: str | None) -> int:
             latency_ms = latency_s * 1000.0
 
             LOGGER.debug(
-                "Frame %d: %d detection(s), FPS=%.1f, latency=%.1f ms",
+                "Frame %d: %d detection(s), %d pose(s), FPS=%.1f, latency=%.1f ms",
                 packet.sequence,
                 len(detections),
+                len(poses),
                 fps,
                 latency_ms,
             )
@@ -155,7 +176,7 @@ def _capture_loop(config_path: str | None) -> int:
             # ------------------------------------------------------------------
             if config.display_enabled:
                 display_frame = frame_bgr.copy()
-                draw_detections(display_frame, detections, fps, latency_ms)
+                draw_detections(display_frame, detections, fps, latency_ms, poses=poses)
                 cv2.imshow(window_name, display_frame)
 
                 key = cv2.waitKey(1) & 0xFF
