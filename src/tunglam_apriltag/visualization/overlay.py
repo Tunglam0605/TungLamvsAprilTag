@@ -1,8 +1,7 @@
 """Visualization and debug overlay.
 
-Draws detection results (tag ID, corners, center), pose axes, FPS,
-and latency on the frame.  Designed to be lightweight — no GUI framework
-calls beyond OpenCV ``putText`` / ``circle`` / ``polylines`` / ``line``.
+Draws detection results (tag ID, corners, center), 3D pose cube,
+Euler angles, FPS, and latency on the frame.
 """
 
 from __future__ import annotations
@@ -12,6 +11,7 @@ import logging
 import cv2
 import numpy as np
 
+from tunglam_apriltag.geometry.transforms import rotation_matrix_to_euler
 from tunglam_apriltag.models import TagDetection, TagPose
 
 LOGGER = logging.getLogger(__name__)
@@ -22,9 +22,9 @@ _COLOR_RED = (0, 0, 255)
 _COLOR_BLUE = (255, 0, 0)
 _COLOR_WHITE = (255, 255, 255)
 _COLOR_YELLOW = (0, 255, 255)
+_COLOR_CYAN = (255, 255, 0)
+_COLOR_MAGENTA = (255, 0, 255)
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
-
-_AXIS_LENGTH_PX = 50  # length of pose axes in pixels
 
 
 def draw_detections(
@@ -33,6 +33,8 @@ def draw_detections(
     fps: float,
     latency_ms: float,
     poses: list[TagPose] | None = None,
+    camera_matrix: np.ndarray | None = None,
+    dist_coeffs: np.ndarray | None = None,
 ) -> None:
     """Draw detection and pose overlays on the frame (in-place).
 
@@ -48,7 +50,14 @@ def draw_detections(
         Current end-to-end latency in milliseconds.
     poses:
         Optional list of corresponding poses for each detection.
+    camera_matrix:
+        3×3 camera intrinsic matrix (required for cube projection).
+    dist_coeffs:
+        Distortion coefficients (1×N) or None.
     """
+    if dist_coeffs is None:
+        dist_coeffs = np.zeros((1, 5))
+
     pose_map: dict[int, TagPose] = {}
     if poses:
         pose_map = {p.tag_id: p for p in poses}
@@ -60,7 +69,9 @@ def draw_detections(
 
         pose = pose_map.get(det.tag_id)
         if pose is not None:
-            _draw_pose_axes(frame, det, pose)
+            if camera_matrix is not None:
+                _draw_3d_cube(frame, det, pose, camera_matrix, dist_coeffs)
+            _draw_pose_info(frame, det, pose)
 
     _draw_hud(frame, fps, latency_ms)
 
@@ -97,49 +108,108 @@ def _draw_tag_label(frame: np.ndarray, det: TagDetection) -> None:
     """Draw tag ID and decision margin above the tag."""
     x_min = int(np.min(det.corners_px[:, 0]))
     y_min = int(np.min(det.corners_px[:, 1]))
-
     label = f"ID {det.tag_id}  d={det.decision_margin:.1f}"
     cv2.putText(frame, label, (x_min, y_min - 8), _FONT, 0.5, _COLOR_GREEN, 2, cv2.LINE_AA)
 
 
-def _draw_pose_axes(frame: np.ndarray, det: TagDetection, pose: TagPose) -> None:
-    """Draw 3D coordinate axes on the tag centre using the estimated pose.
+def _draw_3d_cube(
+    frame: np.ndarray,
+    det: TagDetection,
+    pose: TagPose,
+    camera_matrix: np.ndarray,
+    dist_coeffs: np.ndarray,
+) -> None:
+    """Draw a 3D wireframe cube on the tag showing its orientation.
 
-    Axis colours (BGR): X=blue, Y=green, Z=red.
+    The cube is centred on the tag with side length = tag_size * 0.8
+    so it fits within the tag boundary.
     """
-    tag_pts = np.array(
-        [
-            [0.0, 0.0, 0.0],
-            [pose.translation_m[2] * 0.5, 0.0, 0.0],  # X
-            [0.0, pose.translation_m[2] * 0.5, 0.0],  # Y
-            [0.0, 0.0, pose.translation_m[2] * 0.5],  # Z
-        ],
-        dtype=np.float64,
-    )
+    # Estimate tag size from translation z and camera fx
+    # tag_size_px ≈ fx * tag_size_m / z  →  tag_size_m ≈ corner_px * z / fx
+    corners_px = det.corners_px
+    side_px = np.max(np.linalg.norm(corners_px - det.center_px, axis=1)) * 2.0
+    fx = camera_matrix[0, 0]
+    if fx > 0 and pose.translation_m[2] > 0:
+        tag_size_m = side_px * pose.translation_m[2] / fx
+    else:
+        tag_size_m = 0.05
 
-    # Project 3D points to 2D image plane
+    half = tag_size_m * 0.5
+
+    # 8 vertices of a cube centred at origin in tag frame
+    cube_3d = np.array([
+        [-half, -half, -half],  # 0 back-bottom-left
+        [half, -half, -half],   # 1 back-bottom-right
+        [half, half, -half],    # 2 back-top-right
+        [-half, half, -half],   # 3 back-top-left
+        [-half, -half, half],   # 4 front-bottom-left
+        [half, -half, half],    # 5 front-bottom-right
+        [half, half, half],     # 6 front-top-right
+        [-half, half, half],    # 7 front-top-left
+    ], dtype=np.float64)
+
+    # Project to 2D
     img_pts, _ = cv2.projectPoints(
-        tag_pts,
+        cube_3d,
         cv2.Rodrigues(pose.rotation_matrix)[0],
         pose.translation_m,
-        np.eye(3),  # Will use the detection's camera matrix via calibration
-        np.zeros((1, 5)),
+        camera_matrix,
+        dist_coeffs,
     )
     img_pts = img_pts.squeeze().astype(np.int32)
 
-    cx, cy = int(det.center_px[0]), int(det.center_px[1])
+    # Draw back face in green, front face in cyan
+    back_edges = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    front_edges = [(4, 5), (5, 6), (6, 7), (7, 4)]
+    conn_edges = [(0, 4), (1, 5), (2, 6), (3, 7)]
 
-    # Draw the axes if projection is valid
-    if len(img_pts) >= 4:
-        axes = [(img_pts[1], _COLOR_BLUE), (img_pts[2], _COLOR_GREEN), (img_pts[3], _COLOR_RED)]
-        for pt, color in axes:
-            cv2.arrowedLine(frame, (cx, cy), (pt[0], pt[1]), color, 2, cv2.LINE_AA, tipLength=0.2)
+    for s, e in back_edges:
+        cv2.line(frame, img_pts[s], img_pts[e], _COLOR_GREEN, 2, cv2.LINE_AA)
+    for s, e in conn_edges:
+        cv2.line(frame, img_pts[s], img_pts[e], _COLOR_YELLOW, 2, cv2.LINE_AA)
+    for s, e in front_edges:
+        cv2.line(frame, img_pts[s], img_pts[e], _COLOR_CYAN, 2, cv2.LINE_AA)
 
-    # Show translation info
+    # Draw coordinate axes at cube centre (X=blue, Y=magenta, Z=red)
+    axis_len = tag_size_m * 0.8
+    axis_3d = np.array([
+        [0.0, 0.0, 0.0],
+        [axis_len, 0.0, 0.0],
+        [0.0, axis_len, 0.0],
+        [0.0, 0.0, axis_len],
+    ], dtype=np.float64)
+    axis_2d, _ = cv2.projectPoints(
+        axis_3d,
+        cv2.Rodrigues(pose.rotation_matrix)[0],
+        pose.translation_m,
+        camera_matrix,
+        dist_coeffs,
+    )
+    axis_2d = axis_2d.squeeze().astype(np.int32)
+    origin = tuple(axis_2d[0])
+    colours = [_COLOR_BLUE, _COLOR_MAGENTA, _COLOR_RED]
+    labels = ["X", "Y", "Z"]
+    for i, (pt, color, label) in enumerate(zip(axis_2d[1:], colours, labels)):
+        cv2.arrowedLine(frame, origin, tuple(pt), color, 2, cv2.LINE_AA, tipLength=0.2)
+        cv2.putText(frame, label, (pt[0] + 4, pt[1] - 4), _FONT, 0.5, color, 2, cv2.LINE_AA)
+
+
+def _draw_pose_info(frame: np.ndarray, det: TagDetection, pose: TagPose) -> None:
+    """Draw translation and Euler angles below the tag."""
     t = pose.translation_m
-    info = f"x={t[0]:.2f} y={t[1]:.2f} z={t[2]:.2f} m"
-    y_offset = int(np.max(det.corners_px[:, 1])) + 18
-    cv2.putText(frame, info, (cx - 40, y_offset), _FONT, 0.4, _COLOR_YELLOW, 1, cv2.LINE_AA)
+    roll, pitch, yaw = rotation_matrix_to_euler(pose.rotation_matrix)
+
+    cx = int(det.center_px[0])
+    y_base = int(np.max(det.corners_px[:, 1])) + 18
+    dy = 16
+
+    lines = [
+        f"x={t[0]:.2f} y={t[1]:.2f} z={t[2]:.2f} m",
+        f"roll={np.degrees(roll):.1f} pitch={np.degrees(pitch):.1f} yaw={np.degrees(yaw):.1f} deg",
+    ]
+    for i, line in enumerate(lines):
+        y = y_base + i * dy
+        cv2.putText(frame, line, (cx - 60, y), _FONT, 0.4, _COLOR_YELLOW, 1, cv2.LINE_AA)
 
 
 def _draw_hud(frame: np.ndarray, fps: float, latency_ms: float) -> None:

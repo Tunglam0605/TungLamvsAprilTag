@@ -16,6 +16,7 @@ from tunglam_apriltag import __version__
 from tunglam_apriltag.camera.opencv_camera import OpencvCamera
 from tunglam_apriltag.config import load_config
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
+from tunglam_apriltag.filtering.pose_filter import PoseFilter
 from tunglam_apriltag.geometry.calibration import (
     IntrinsicProfile,
     is_calibration_valid,
@@ -24,6 +25,7 @@ from tunglam_apriltag.geometry.calibration import (
 )
 from tunglam_apriltag.geometry.pose_estimator import PoseEstimator
 from tunglam_apriltag.models import FramePacket
+from tunglam_apriltag.tracking.tag_tracker import TagTracker
 from tunglam_apriltag.visualization.overlay import draw_detections
 
 LOGGER = logging.getLogger(__name__)
@@ -110,6 +112,13 @@ def _capture_loop(config_path: str | None) -> int:
     else:
         LOGGER.info("Pose estimation disabled (no valid calibration)")
 
+    # Tracking and filtering (Phase 4)
+    tracker = TagTracker(
+        lost_timeout_s=config.tracking_lost_timeout_s,
+        maximum_pose_jump_m=config.tracking_maximum_pose_jump_m,
+    )
+    pose_filter = PoseFilter(alpha=0.5)
+
     # Timing state for FPS / latency
     _fps_counter = _FpsCounter()
     window_name = "TungLamvsAprilTag"
@@ -135,21 +144,30 @@ def _capture_loop(config_path: str | None) -> int:
             # ------------------------------------------------------------------
             # Pose estimation (Phase 3)
             # ------------------------------------------------------------------
-            poses = []
+            raw_poses = []
             if pose_estimator is not None:
                 for det in detections:
                     pose = pose_estimator.estimate(det)
                     if pose is not None:
-                        poses.append(pose)
+                        # Apply EMA filter (Phase 4)
+                        filtered = pose_filter.filter(pose)
+                        raw_poses.append(filtered)
 
-                if poses and LOGGER.isEnabledFor(logging.DEBUG):
-                    for p in poses:
-                        LOGGER.debug(
-                            "Pose id=%d t=(%.3f, %.3f, %.3f) z=%.3f m",
-                            p.tag_id,
-                            p.translation_m[0],
-                            p.translation_m[1],
-                            p.translation_m[2],
+            # ------------------------------------------------------------------
+            # Tracking state machine (Phase 4)
+            # ------------------------------------------------------------------
+            now = time.monotonic()
+            tracker.update(detections, raw_poses, now=now)
+
+            log_pose_debug = LOGGER.isEnabledFor(logging.DEBUG)
+            if raw_poses and log_pose_debug:
+                for p in raw_poses:
+                    LOGGER.debug(
+                        "Pose id=%d t=(%.3f, %.3f, %.3f) z=%.3f m",
+                        p.tag_id,
+                        p.translation_m[0],
+                        p.translation_m[1],
+                        p.translation_m[2],
                             p.translation_m[2],
                         )
 
@@ -166,7 +184,7 @@ def _capture_loop(config_path: str | None) -> int:
                 "Frame %d: %d detection(s), %d pose(s), FPS=%.1f, latency=%.1f ms",
                 packet.sequence,
                 len(detections),
-                len(poses),
+                len(raw_poses),
                 fps,
                 latency_ms,
             )
@@ -176,7 +194,15 @@ def _capture_loop(config_path: str | None) -> int:
             # ------------------------------------------------------------------
             if config.display_enabled:
                 display_frame = frame_bgr.copy()
-                draw_detections(display_frame, detections, fps, latency_ms, poses=poses)
+                draw_detections(
+                    display_frame,
+                    detections,
+                    fps,
+                    latency_ms,
+                    poses=raw_poses,
+                    camera_matrix=calibration.camera_matrix if calibration is not None else None,
+                    dist_coeffs=calibration.dist_coeffs if calibration is not None else None,
+                )
                 cv2.imshow(window_name, display_frame)
 
                 key = cv2.waitKey(1) & 0xFF
