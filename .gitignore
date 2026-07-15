@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Config overrides
+config/*.local.toml
+!config/default.toml
+!config/camera.example.toml
+
+# Test artifacts
+tests/fixtures/*.jpg
+tests/fixtures/*.png
+!tests/fixtures/.gitkeep
+
+# Logs
+*.log
+logs/
+
+# Calibration files (user-specific)
+calibration/
+*.yaml
+!docs/calibration.md
+
+# Environment
+.env

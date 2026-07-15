@@ -1,0 +1,8 @@
+# Example camera configuration
+# Copy this file to config/camera.local.toml and adjust for your hardware.
+#
+# [camera]
+# index = 0
+# width = 640
+# height = 480
+# fps = 30
