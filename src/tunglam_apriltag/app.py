@@ -104,6 +104,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"tunglam-apriltag {__version__}",
     )
+    parser.add_argument(
+        "--find-focal",
+        action="store_true",
+        help="Run interactive focal length finder (requires --tag-size-mm)",
+    )
     return parser
 
 
@@ -328,4 +333,20 @@ def main() -> None:
     """CLI entry point."""
     parser = build_parser()
     args = parser.parse_args()
+
+    if args.find_focal:
+        _setup_logging(args.log_level)
+        from tunglam_apriltag.calibration.find_focal import (
+            _build_parser as ff_parser,
+        )
+        from tunglam_apriltag.calibration.find_focal import (
+            run_focal_finder,
+        )
+        tag_size = input("Nhap kich thuoc tag (mm): ")
+        ff_args = ff_parser().parse_args([
+            "--config", args.config or "",
+            "--tag-size-mm", tag_size,
+        ])
+        sys.exit(run_focal_finder(ff_args))
+
     sys.exit(run(args.config, args.log_level, tf_config_path=args.tf_config))
