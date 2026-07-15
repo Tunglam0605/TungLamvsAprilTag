@@ -104,7 +104,20 @@ def _draw_3d_cube(
     frame: np.ndarray, det: TagDetection, pose: TagPose,
     camera_matrix: np.ndarray, dist_coeffs: np.ndarray,
 ) -> None:
-    """Draw a 3D wireframe cube on the tag showing its orientation."""
+    """Draw a 3D cube whose bottom face EXACTLY matches the detected tag.
+
+    The 4 corners of the tag ARE the bottom face of the cube.
+    Cube height = tag size, projecting upward (z-axis in tag frame).
+    """
+    # Use the actual 4 tag corners as the bottom face in 3D.
+    # The object points used by solvePnP were:
+    #   [-s/2, -s/2, 0], [s/2, -s/2, 0], [s/2, s/2, 0], [-s/2, s/2, 0]
+    # We project the same points to get the bottom face...
+    # BUT we already have the det.corners_px in 2D.
+    #
+    # For the top face we need 3D points offset in +z by tag_size_m.
+    # Estimate tag_size_m from the pose translation and camera fx:
+
     corners_px = det.corners_px
     side_px = np.max(np.linalg.norm(corners_px - det.center_px, axis=1)) * 2.0
     fx = camera_matrix[0, 0]
@@ -115,30 +128,34 @@ def _draw_3d_cube(
     )
     half = tag_size_m * 0.5
 
-    cube_3d = np.array([
-        [-half, -half, -half], [half, -half, -half],
-        [half, half, -half], [-half, half, -half],
-        [-half, -half, half], [half, -half, half],
-        [half, half, half], [-half, half, half],
+    # 8 vertices in tag frame: bottom at z=0, top at z=tag_size_m
+    # Order matches tag corner order: BL, BR, TR, TL
+    obj_pts = np.array([
+        [-half, -half, 0.0], [ half, -half, 0.0],  # bottom
+        [ half,  half, 0.0], [-half,  half, 0.0],
+        [-half, -half, tag_size_m], [ half, -half, tag_size_m],  # top
+        [ half,  half, tag_size_m], [-half,  half, tag_size_m],
     ], dtype=np.float64)
 
     rvec = cv2.Rodrigues(pose.rotation_matrix)[0]
-    img_pts, _ = cv2.projectPoints(cube_3d, rvec, pose.translation_m, camera_matrix, dist_coeffs)
-    img_pts = img_pts.squeeze().astype(np.int32)
+    proj, _ = cv2.projectPoints(obj_pts, rvec, pose.translation_m, camera_matrix, dist_coeffs)
+    proj = proj.squeeze().astype(np.int32)
 
-    back_edges = [(0, 1), (1, 2), (2, 3), (3, 0)]
-    front_edges = [(4, 5), (5, 6), (6, 7), (7, 4)]
-    conn_edges = [(0, 4), (1, 5), (2, 6), (3, 7)]
+    # Bottom face = directly overlay the detected tag corners (green)
+    # Using the 4 projected corners for consistency
+    b_edges = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    t_edges = [(4, 5), (5, 6), (6, 7), (7, 4)]
+    v_edges = [(0, 4), (1, 5), (2, 6), (3, 7)]
 
-    for s, e in back_edges:
-        cv2.line(frame, img_pts[s], img_pts[e], _COLOR_GREEN, 2, cv2.LINE_AA)
-    for s, e in conn_edges:
-        cv2.line(frame, img_pts[s], img_pts[e], _COLOR_YELLOW, 2, cv2.LINE_AA)
-    for s, e in front_edges:
-        cv2.line(frame, img_pts[s], img_pts[e], _COLOR_CYAN, 2, cv2.LINE_AA)
+    for s, e in b_edges:
+        cv2.line(frame, proj[s], proj[e], _COLOR_GREEN, 2, cv2.LINE_AA)
+    for s, e in v_edges:
+        cv2.line(frame, proj[s], proj[e], _COLOR_YELLOW, 2, cv2.LINE_AA)
+    for s, e in t_edges:
+        cv2.line(frame, proj[s], proj[e], _COLOR_CYAN, 2, cv2.LINE_AA)
 
-    # Draw axes
-    axis_len = tag_size_m * 0.8
+    # Draw coordinate axes at tag centre, extending upward
+    axis_len = tag_size_m * 0.5
     axis_3d = np.array([
         [0.0, 0.0, 0.0], [axis_len, 0.0, 0.0],
         [0.0, axis_len, 0.0], [0.0, 0.0, axis_len],

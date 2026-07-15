@@ -16,7 +16,6 @@ import argparse
 import logging
 import pathlib
 import sys
-import time
 
 import cv2
 import numpy as np

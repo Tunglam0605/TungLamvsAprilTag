@@ -17,11 +17,9 @@ import argparse
 import logging
 import pathlib
 import sys
-import time
 
 import cv2
 import numpy as np
-
 from pupil_apriltags import Detector
 
 LOGGER = logging.getLogger(__name__)
@@ -35,12 +33,6 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         required=True,
         help="Measured tag side length in millimetres (e.g. 50 for 5cm tag).",
-    )
-    p.add_argument(
-        "--tag-id",
-        type=int,
-        default=0,
-        help="Tag ID to use for calibration (default: 0).",
     )
     p.add_argument(
         "--output",
@@ -160,7 +152,7 @@ def run_focal_finder(args: argparse.Namespace) -> int:
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.camera_height)
 
     detector = Detector(families=cfg.apriltag_family)
-    W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    w_cam, h_cam = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
     fx_calibrated = None
 
@@ -174,11 +166,8 @@ def run_focal_finder(args: argparse.Namespace) -> int:
             results = detector.detect(gray)
             display = frame.copy()
 
-            tag_detected = None
-            for r in results:
-                if r.tag_id == args.tag_id:
-                    tag_detected = r
-                    break
+            # Lay tag dau tien phat hien duoc (khong phu thuoc ID)
+            tag_detected = results[0] if results else None
 
             if tag_detected is not None:
                 # Draw tag outline
@@ -212,7 +201,7 @@ def run_focal_finder(args: argparse.Namespace) -> int:
                 )
             else:
                 cv2.putText(
-                    display, f"Tim tag ID {args.tag_id}...",
+                    display, "Dang tim tag de tinh focal...",
                     (8, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2,
                 )
 
@@ -228,15 +217,15 @@ def run_focal_finder(args: argparse.Namespace) -> int:
                     np.linalg.norm(c[2] - c[3]),
                 )
                 fx, fy, cx, cy = _calculate_focal_length(
-                    tag_size_m, distance_m, px_width, W, H,
+                    tag_size_m, distance_m, px_width, w_cam, h_cam,
                 )
                 fx_calibrated = fx
-                _save_calibration(args.output, W, H, fx, fy, cx, cy)
+                _save_calibration(args.output, w_cam, h_cam, fx, fy, cx, cy)
                 LOGGER.info("fx=%.1f, fy=%.1f, cx=%.1f, cy=%.1f", fx, fy, cx, cy)
                 LOGGER.info("Saved! Nhan q de thoat.")
                 # Show confirmation
                 cv2.putText(
-                    display, "DA LUU! fx={:.0f}".format(fx),
+                    display, f"DA LUU! fx={fx:.0f}",
                     (8, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2,
                 )
                 cv2.imshow(_WIN, display)
@@ -244,7 +233,10 @@ def run_focal_finder(args: argparse.Namespace) -> int:
 
     finally:
         cap.release()
-        cv2.destroyWindow(_WIN)
+        try:
+            cv2.destroyWindow(_WIN)
+        except cv2.error:
+            pass
 
     if fx_calibrated:
         LOGGER.info("Focal length found: fx=%.1f", fx_calibrated)

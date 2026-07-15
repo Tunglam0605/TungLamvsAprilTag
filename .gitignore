@@ -42,7 +42,8 @@ tests/fixtures/*.png
 logs/
 
 # Calibration files (user-specific)
-calibration/
+calibration/*.toml
+!calibration/
 *.yaml
 !docs/calibration.md
 
