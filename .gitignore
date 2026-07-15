@@ -26,6 +26,11 @@ Thumbs.db
 config/*.local.toml
 !config/default.toml
 !config/camera.example.toml
+!config/tags.local.example.toml
+
+# Local override
+config.local.toml
+tags.local.toml
 
 # Test artifacts
 tests/fixtures/*.jpg

@@ -26,6 +26,7 @@ from tunglam_apriltag.geometry.calibration import (
 from tunglam_apriltag.geometry.pose_estimator import PoseEstimator
 from tunglam_apriltag.models import FramePacket
 from tunglam_apriltag.tracking.tag_tracker import TagTracker
+from tunglam_apriltag.tracking.tf_manager import TfManager
 from tunglam_apriltag.visualization.overlay import draw_detections
 
 LOGGER = logging.getLogger(__name__)
@@ -40,6 +41,39 @@ def _setup_logging(level: str) -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# TF config loader
+# ---------------------------------------------------------------------------
+
+
+def _load_tf_config(path: str) -> dict[int, dict]:
+    """Load tag transforms from a TOML file."""
+    import tomli
+    with open(path, "rb") as fh:
+        raw: dict = tomli.load(fh)
+    tags_raw = raw.get("tags", {})
+    result: dict[int, dict] = {}
+    for kid, v in tags_raw.items():
+        try:
+            tag_id = int(kid)
+        except ValueError:
+            continue
+        result[tag_id] = {
+            "x_m": float(v.get("x_m", 0)),
+            "y_m": float(v.get("y_m", 0)),
+            "z_m": float(v.get("z_m", 0)),
+            "roll_deg": float(v.get("roll_deg", 0)),
+            "pitch_deg": float(v.get("pitch_deg", 0)),
+            "yaw_deg": float(v.get("yaw_deg", 0)),
+        }
+    return result
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -51,6 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Path to TOML configuration file (default: config/default.toml)",
+    )
+    parser.add_argument(
+        "--tf-config",
+        type=str,
+        default=None,
+        help="Path to tag world-frame transform TOML (default: none)",
     )
     parser.add_argument(
         "--log-level",
@@ -67,8 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _capture_loop(config_path: str | None) -> int:
-    """Camera capture, detection and pose estimation loop (Phase 3)."""
+def _capture_loop(config_path: str | None, tf_config_path: str | None = None) -> int:
+    """Camera capture, detection and pose estimation loop."""
     config = load_config(config_path)
 
     camera = OpencvCamera(
@@ -104,13 +144,34 @@ def _capture_loop(config_path: str | None) -> int:
     else:
         calibration = profile_for_resolution(config.camera_width, config.camera_height)
 
-    # Initialise pose estimator if calibration is valid (Phase 3)
+    # Initialise pose estimator if calibration is valid and pose enabled (Phase 3)
     pose_estimator: PoseEstimator | None = None
-    if calibration is not None and is_calibration_valid(calibration):
+    if not config.pose_enabled:
+        LOGGER.info("Pose estimation disabled by config (pose.enabled = false)")
+    elif calibration is not None and is_calibration_valid(calibration):
         pose_estimator = PoseEstimator(calibration=calibration, tag_size_m=config.pose_tag_size_m)
         LOGGER.info("Pose estimation ready (tag size: %.3f m)", config.pose_tag_size_m)
     else:
         LOGGER.info("Pose estimation disabled (no valid calibration)")
+
+    # TF manager — world-frame transforms per tag ID
+    tf_manager = TfManager()
+    if tf_config_path:
+        try:
+            tag_tfs = _load_tf_config(tf_config_path)
+            for tid, info in tag_tfs.items():
+                tf_manager.register_tag(
+                    tid,
+                    x_m=info["x_m"],
+                    y_m=info["y_m"],
+                    z_m=info["z_m"],
+                    roll_deg=info["roll_deg"],
+                    pitch_deg=info["pitch_deg"],
+                    yaw_deg=info["yaw_deg"],
+                )
+            LOGGER.info("Loaded %d tag transforms from %s", len(tag_tfs), tf_config_path)
+        except Exception as exc:
+            LOGGER.warning("Failed to load TF config '%s': %s", tf_config_path, exc)
 
     # Tracking and filtering (Phase 4)
     tracker = TagTracker(
@@ -247,14 +308,14 @@ class _FpsCounter:
 # ---------------------------------------------------------------------------
 
 
-def run(config_path: str | None, log_level: str) -> int:
+def run(config_path: str | None, log_level: str, tf_config_path: str | None = None) -> int:
     """Run the application pipeline."""
     _setup_logging(log_level)
 
     LOGGER.info("TungLamvsAprilTag v%s starting", __version__)
 
     try:
-        return _capture_loop(config_path)
+        return _capture_loop(config_path, tf_config_path=tf_config_path)
     except FileNotFoundError as exc:
         LOGGER.error("Config not found: %s", exc)
         return 1
@@ -267,4 +328,4 @@ def main() -> None:
     """CLI entry point."""
     parser = build_parser()
     args = parser.parse_args()
-    sys.exit(run(args.config, args.log_level))
+    sys.exit(run(args.config, args.log_level, tf_config_path=args.tf_config))

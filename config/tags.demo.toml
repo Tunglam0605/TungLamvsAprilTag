@@ -1,0 +1,38 @@
+# Demo world-frame transforms for testing
+# Mỗi tag được đặt tại một vị trí trên mặt phẳng (z=0)
+# Tag 0: gốc toạ độ
+# Tag 1: cách 0.5m theo trục X
+# Tag 2: cách 0.5m theo trục Y
+# Tag 3: cách 0.5m theo trục X và Y
+
+[tags.0]
+x_m = 0.0
+y_m = 0.0
+z_m = 0.0
+roll_deg = 0.0
+pitch_deg = 0.0
+yaw_deg = 0.0
+
+[tags.1]
+x_m = 0.50
+y_m = 0.0
+z_m = 0.0
+roll_deg = 0.0
+pitch_deg = 0.0
+yaw_deg = 0.0
+
+[tags.2]
+x_m = 0.0
+y_m = 0.50
+z_m = 0.0
+roll_deg = 0.0
+pitch_deg = 0.0
+yaw_deg = 0.0
+
+[tags.3]
+x_m = 0.50
+y_m = 0.50
+z_m = 0.0
+roll_deg = 0.0
+pitch_deg = 0.0
+yaw_deg = 0.0

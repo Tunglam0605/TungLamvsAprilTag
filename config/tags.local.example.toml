@@ -1,0 +1,20 @@
+# Tag world-frame transforms (TF)
+# Mỗi tag ID có transform cố định trong world/robot frame.
+#
+# Copy file này thành config/tags.local.toml và sửa theo thực tế.
+#
+# [tags.0]
+# x_m = 0.0
+# y_m = 0.0
+# z_m = 0.0
+# roll_deg = 0.0
+# pitch_deg = 0.0
+# yaw_deg = 0.0
+#
+# [tags.1]
+# x_m = 0.5
+# y_m = 0.0
+# z_m = 0.0
+# roll_deg = 0.0
+# pitch_deg = 0.0
+# yaw_deg = 0.0
