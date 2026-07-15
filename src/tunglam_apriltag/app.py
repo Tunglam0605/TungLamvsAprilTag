@@ -17,6 +17,12 @@ from tunglam_apriltag import __version__
 from tunglam_apriltag.camera.opencv_camera import OpencvCamera
 from tunglam_apriltag.config import load_config
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
+from tunglam_apriltag.geometry.calibration import (
+    IntrinsicProfile,
+    is_calibration_valid,
+    load_intrinsic,
+    profile_for_resolution,
+)
 from tunglam_apriltag.models import FramePacket
 from tunglam_apriltag.visualization.overlay import draw_detections
 
@@ -79,6 +85,31 @@ def _capture_loop(config_path: str | None) -> int:
         refine_edges=config.apriltag_refine_edges,
         minimum_decision_margin=config.apriltag_minimum_decision_margin,
     )
+
+    # Load calibration profile (Phase 2)
+    calibration: IntrinsicProfile | None = None
+    if config.pose_calibration_path:
+        try:
+            calibration = load_intrinsic(config.pose_calibration_path)
+            if is_calibration_valid(calibration):
+                LOGGER.info(
+                    "Calibration loaded: %dx%d, reproj=%.3f px",
+                    calibration.width, calibration.height,
+                    calibration.reprojection_error,
+                )
+            else:
+                LOGGER.warning("Calibration file found but invalid — pose disabled")
+                calibration = None
+        except Exception as exc:
+            LOGGER.warning("Failed to load calibration '%s': %s", config.pose_calibration_path, exc)
+    else:
+        # Auto-detect from calibration directory
+        calibration = profile_for_resolution(config.camera_width, config.camera_height)
+
+    if calibration is not None and is_calibration_valid(calibration):
+        LOGGER.info("Pose estimation ready (tag size: %.3f m)", config.pose_tag_size_m)
+    else:
+        LOGGER.info("Pose estimation disabled (no valid calibration)")
 
     # Timing state for FPS / latency
     _fps_counter = _FpsCounter()

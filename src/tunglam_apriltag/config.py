@@ -52,6 +52,7 @@ class AppConfig:
     # -- pose --------------------------------------------------------------------
     pose_enabled: bool = False
     pose_tag_size_m: float = 0.100
+    pose_calibration_path: str = ""
     pose_fx: float = 0.0
     pose_fy: float = 0.0
     pose_cx: float = 0.0

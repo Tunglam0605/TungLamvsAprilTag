@@ -14,6 +14,7 @@ minimum_decision_margin = 35.0
 [pose]
 enabled = false
 tag_size_m = 0.100
+calibration_path = ""
 fx = 0.0
 fy = 0.0
 cx = 0.0
