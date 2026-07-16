@@ -112,6 +112,25 @@ class TagPose:
 
 
 @dataclasses.dataclass(frozen=True)
+class TagObservation:
+    """TagObservation — Một tag đã detect kèm pose đúng của chính detection đó.
+
+    Đây là data contract sau khi pipeline ghép detection → solvePnP → filter.
+    Mỗi observation giữ dữ liệu của một tag trong cùng một object để không bị lệch
+    khi có nhiều tag hoặc nhiều bản in trùng ID.
+    """
+
+    detection: TagDetection        # Detection gốc từ AprilTag detector
+    raw_pose: TagPose | None       # Pose thô từ solvePnP, chưa lọc
+    pose: TagPose | None           # Pose đã lọc, dùng cho tracking/render
+
+    @property
+    def tag_id(self) -> int:
+        """ID tag lấy trực tiếp từ detection."""
+        return self.detection.tag_id
+
+
+@dataclasses.dataclass(frozen=True)
 class TrackingResult:
     """TrackingResult — Kết quả theo dõi tag theo thời gian.
 

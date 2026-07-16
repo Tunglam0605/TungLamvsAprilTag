@@ -84,10 +84,10 @@ class TestConfigLoader:
 
     def test_make_default_config_returns_valid_toml(self) -> None:
         """make_default_config() must produce valid TOML that can be loaded."""
-        import tomli
+        from tunglam_apriltag.compat.toml import loads as load_toml_string
 
         raw = make_default_config()
-        parsed = tomli.loads(raw)
+        parsed = load_toml_string(raw)
         assert "camera" in parsed
         assert parsed["camera"]["index"] == 0
         assert "apriltag" in parsed

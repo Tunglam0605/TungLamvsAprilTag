@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging  # Ghi log
 import time  # Đo thời gian monotonic
+from collections.abc import Iterator
 
 import cv2  # OpenCV
 import numpy as np  # Mảng số
@@ -60,16 +61,23 @@ class OpencvCamera(CameraSource):
         width: int = 640,
         height: int = 480,
         fps: int = 30,
+        max_read_failures: int = 5,
+        read_retry_delay_s: float = 0.02,
     ) -> None:
         # Lưu tham số
         self._index = index
         self._width = width
         self._height = height
         self._fps = fps
+        self._max_read_failures = max(1, max_read_failures)
+        self._read_retry_delay_s = max(0.0, read_retry_delay_s)
 
         # Trạng thái internal
         self._cap: cv2.VideoCapture | None = None  # None = chưa mở
         self._sequence: int = 0                     # Số thứ tự frame
+        self._actual_width: int | None = None       # Resolution thực tế sau khi open()
+        self._actual_height: int | None = None
+        self._actual_fps: float | None = None
 
     # ------------------------------------------------------------------
     # CameraSource interface — bắt buộc implement
@@ -112,6 +120,9 @@ class OpencvCamera(CameraSource):
         # Lưu lại
         self._cap = cap
         self._sequence = 0
+        self._actual_width = actual_width
+        self._actual_height = actual_height
+        self._actual_fps = actual_fps
 
     def read(self) -> tuple[np.ndarray, float] | tuple[None, None]:
         """Đọc một frame từ camera.
@@ -142,6 +153,32 @@ class OpencvCamera(CameraSource):
 
         return frame, captured_at_s
 
+    def __iter__(self) -> Iterator[tuple[np.ndarray, float]]:
+        """Đọc frame liên tục, retry khi camera lỗi đọc tạm thời.
+
+        Một lần ``read()`` thất bại chưa đủ để kết thúc chương trình vì webcam USB
+        có thể rớt frame ngắn hạn. Iterator chỉ dừng khi số lỗi liên tiếp vượt ngưỡng.
+        """
+        consecutive_failures = 0
+        while True:
+            frame, ts = self.read()
+            if frame is None:
+                consecutive_failures += 1
+                LOGGER.warning(
+                    "Camera read failed (%d/%d)",
+                    consecutive_failures,
+                    self._max_read_failures,
+                )
+                if consecutive_failures >= self._max_read_failures:
+                    LOGGER.error("Camera read failed too many times; stopping capture")
+                    break
+                if self._read_retry_delay_s > 0.0:
+                    time.sleep(self._read_retry_delay_s)
+                continue
+
+            consecutive_failures = 0
+            yield frame, ts
+
     def release(self) -> None:
         """Giải phóng camera.
 
@@ -151,3 +188,25 @@ class OpencvCamera(CameraSource):
             self._cap.release()   # Giải phóng tài nguyên OpenCV
             self._cap = None      # Đánh dấu đã đóng
             LOGGER.debug("Camera %d released", self._index)
+
+    @property
+    def actual_width(self) -> int | None:
+        """Chiều rộng thực tế camera chấp nhận sau khi open()."""
+        return self._actual_width
+
+    @property
+    def actual_height(self) -> int | None:
+        """Chiều cao thực tế camera chấp nhận sau khi open()."""
+        return self._actual_height
+
+    @property
+    def actual_fps(self) -> float | None:
+        """FPS thực tế camera báo lại sau khi open()."""
+        return self._actual_fps
+
+    @property
+    def actual_resolution(self) -> tuple[int, int] | None:
+        """Resolution thực tế sau khi open(), hoặc None nếu chưa mở camera."""
+        if self._actual_width is None or self._actual_height is None:
+            return None
+        return self._actual_width, self._actual_height

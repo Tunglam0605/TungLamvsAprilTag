@@ -23,7 +23,8 @@ import pathlib
 from typing import Any
 
 import numpy as np
-from tomli import load as load_toml
+
+from tunglam_apriltag.compat.toml import load as load_toml
 
 LOGGER = logging.getLogger(__name__)
 

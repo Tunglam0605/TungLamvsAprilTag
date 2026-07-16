@@ -63,6 +63,7 @@ class TagTracker:
         self._last_pose: TagPose | None = None                 # Pose gần nhất
         self._last_seen_s: float = 0.0                         # Lần cuối thấy tag
         self._age_s: float = 0.0                               # Thời gian mất tag
+        self._target_tag_id: int | None = None                  # ID tag đã lock để bám
 
     def update(
         self,
@@ -89,8 +90,8 @@ class TagTracker:
         best_detection: TagDetection | None = None
         best_pose: TagPose | None = None
 
-        if detections:
-            best_detection = max(detections, key=lambda d: d.decision_margin)
+        best_detection = self._select_target_detection(detections)
+        if best_detection is not None:
             # Tìm pose tương ứng với detection đó
             for p in poses:
                 if p.tag_id == best_detection.tag_id:
@@ -149,6 +150,8 @@ class TagTracker:
     def _enter_tracking(self, detection: TagDetection, pose: TagPose | None, now: float) -> None:
         """Chuyển → TRACKING."""
         LOGGER.debug("State: SEARCHING -> TRACKING (id=%d)", detection.tag_id)
+        if self._target_tag_id is None:
+            self._target_tag_id = detection.tag_id
         self._state = TrackingState.TRACKING
         self._last_detection = detection
         self._last_pose = pose
@@ -174,6 +177,26 @@ class TagTracker:
     @property
     def last_pose(self) -> TagPose | None:
         return self._last_pose
+
+    @property
+    def target_tag_id(self) -> int | None:
+        return self._target_tag_id
+
+    def _select_target_detection(
+        self,
+        detections: list[TagDetection],
+    ) -> TagDetection | None:
+        """Chọn detection cho tracker, tôn trọng target đã lock."""
+        if not detections:
+            return None
+
+        if self._target_tag_id is None:
+            return max(detections, key=lambda d: d.decision_margin)
+
+        candidates = [d for d in detections if d.tag_id == self._target_tag_id]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda d: d.decision_margin)
 
 
 def _translation_distance(a: TagPose, b: TagPose) -> float:

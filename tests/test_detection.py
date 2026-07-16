@@ -97,6 +97,7 @@ class TestCameraSimulated:
 
     def test_opencv_camera_rejects_unopened_read(self) -> None:
         cam = OpencvCamera()
+        assert cam.actual_resolution is None
         with pytest.raises(RuntimeError, match="Camera not opened"):
             cam.read()
 
@@ -105,6 +106,29 @@ class TestCameraSimulated:
         cam = OpencvCamera(index=9999)
         with pytest.raises(RuntimeError):
             cam.open()
+
+    def test_opencv_camera_iterator_retries_transient_read_failure(self) -> None:
+        """A single failed read should not stop the capture iterator."""
+
+        class FakeCapture:
+            def __init__(self) -> None:
+                self._reads = [
+                    (False, None),
+                    (True, _blank_frame()),
+                    (False, None),
+                    (False, None),
+                ]
+
+            def read(self):
+                return self._reads.pop(0)
+
+        cam = OpencvCamera(max_read_failures=2, read_retry_delay_s=0.0)
+        cam._cap = FakeCapture()  # noqa: SLF101
+
+        frame, ts = next(iter(cam))
+
+        assert frame.shape == (480, 640, 3)
+        assert ts > 0.0
 
 
 # ---------------------------------------------------------------------------

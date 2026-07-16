@@ -92,6 +92,110 @@ def rvec_to_rotation_matrix(rvec: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
+# Quaternion helpers
+# ---------------------------------------------------------------------------
+
+
+def rotation_matrix_to_quaternion(r_mat: np.ndarray) -> np.ndarray:
+    """rotation_matrix_to_quaternion — Chuyển ma trận xoay 3×3 sang quaternion.
+
+    Project dùng quaternion theo thứ tự [w, x, y, z], trong đó:
+    - w: phần vô hướng
+    - x, y, z: phần vector
+
+    Quaternion luôn được normalize để dùng an toàn cho SLERP.
+    """
+    if r_mat.shape != (3, 3):
+        raise ValueError(f"rotation matrix must be (3, 3), got {r_mat.shape}")
+
+    trace = float(np.trace(r_mat))
+    if trace > 0.0:
+        scale = np.sqrt(trace + 1.0) * 2.0
+        quat = np.array([
+            0.25 * scale,
+            (r_mat[2, 1] - r_mat[1, 2]) / scale,
+            (r_mat[0, 2] - r_mat[2, 0]) / scale,
+            (r_mat[1, 0] - r_mat[0, 1]) / scale,
+        ], dtype=np.float64)
+    else:
+        diag_index = int(np.argmax(np.diag(r_mat)))
+        if diag_index == 0:
+            scale = np.sqrt(1.0 + r_mat[0, 0] - r_mat[1, 1] - r_mat[2, 2]) * 2.0
+            quat = np.array([
+                (r_mat[2, 1] - r_mat[1, 2]) / scale,
+                0.25 * scale,
+                (r_mat[0, 1] + r_mat[1, 0]) / scale,
+                (r_mat[0, 2] + r_mat[2, 0]) / scale,
+            ], dtype=np.float64)
+        elif diag_index == 1:
+            scale = np.sqrt(1.0 + r_mat[1, 1] - r_mat[0, 0] - r_mat[2, 2]) * 2.0
+            quat = np.array([
+                (r_mat[0, 2] - r_mat[2, 0]) / scale,
+                (r_mat[0, 1] + r_mat[1, 0]) / scale,
+                0.25 * scale,
+                (r_mat[1, 2] + r_mat[2, 1]) / scale,
+            ], dtype=np.float64)
+        else:
+            scale = np.sqrt(1.0 + r_mat[2, 2] - r_mat[0, 0] - r_mat[1, 1]) * 2.0
+            quat = np.array([
+                (r_mat[1, 0] - r_mat[0, 1]) / scale,
+                (r_mat[0, 2] + r_mat[2, 0]) / scale,
+                (r_mat[1, 2] + r_mat[2, 1]) / scale,
+                0.25 * scale,
+            ], dtype=np.float64)
+
+    return normalize_quaternion(quat)
+
+
+def quaternion_to_rotation_matrix(quat: np.ndarray) -> np.ndarray:
+    """quaternion_to_rotation_matrix — Chuyển quaternion [w, x, y, z] về ma trận SO(3)."""
+    w, x, y, z = normalize_quaternion(quat)
+
+    return np.array([
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ], dtype=np.float64)
+
+
+def normalize_quaternion(quat: np.ndarray) -> np.ndarray:
+    """normalize_quaternion — Chuẩn hoá quaternion về độ dài 1."""
+    q = np.asarray(quat, dtype=np.float64).reshape(4)
+    norm = np.linalg.norm(q)
+    if norm <= 0.0 or not np.isfinite(norm):
+        raise ValueError("quaternion norm must be finite and positive")
+    return q / norm
+
+
+def slerp_quaternion(q0: np.ndarray, q1: np.ndarray, amount: float) -> np.ndarray:
+    """slerp_quaternion — Nội suy cầu giữa hai quaternion.
+
+    amount = 0 trả về q0, amount = 1 trả về q1. PoseFilter dùng amount = 1 - alpha:
+    alpha càng lớn thì càng giữ lại hướng cũ, alpha càng nhỏ thì càng bám hướng mới.
+    """
+    start = normalize_quaternion(q0)
+    end = normalize_quaternion(q1)
+    t = float(np.clip(amount, 0.0, 1.0))
+
+    dot = float(np.dot(start, end))
+    if dot < 0.0:
+        end = -end
+        dot = -dot
+
+    if dot > 0.9995:
+        return normalize_quaternion(start + t * (end - start))
+
+    theta_0 = np.arccos(np.clip(dot, -1.0, 1.0))
+    sin_theta_0 = np.sin(theta_0)
+    theta = theta_0 * t
+    sin_theta = np.sin(theta)
+
+    scale_start = np.cos(theta) - dot * sin_theta / sin_theta_0
+    scale_end = sin_theta / sin_theta_0
+    return normalize_quaternion(scale_start * start + scale_end * end)
+
+
+# ---------------------------------------------------------------------------
 # Euler angles
 # ---------------------------------------------------------------------------
 

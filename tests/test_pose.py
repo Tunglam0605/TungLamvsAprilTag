@@ -13,8 +13,11 @@ from tunglam_apriltag.geometry.pose_estimator import PoseEstimator
 from tunglam_apriltag.geometry.transforms import (
     compose_transform,
     is_valid_rotation_matrix,
+    quaternion_to_rotation_matrix,
     rotation_matrix_to_euler,
+    rotation_matrix_to_quaternion,
     rvec_to_rotation_matrix,
+    slerp_quaternion,
 )
 from tunglam_apriltag.models import TagDetection
 
@@ -62,6 +65,29 @@ class TestRvecToRotationMatrix:
         rvec = np.array([0.2, -0.3, 0.1])
         r = rvec_to_rotation_matrix(rvec)
         assert is_valid_rotation_matrix(r)
+
+
+class TestQuaternionTransforms:
+    def test_rotation_matrix_roundtrip(self) -> None:
+        r_mat = rvec_to_rotation_matrix(np.array([0.2, -0.4, 0.8]))
+
+        quat = rotation_matrix_to_quaternion(r_mat)
+        restored = quaternion_to_rotation_matrix(quat)
+
+        assert np.linalg.norm(quat) == pytest.approx(1.0)
+        assert is_valid_rotation_matrix(restored)
+        assert np.allclose(restored, r_mat, atol=1e-6)
+
+    def test_slerp_keeps_unit_quaternion(self) -> None:
+        q0 = rotation_matrix_to_quaternion(np.eye(3))
+        r1 = rvec_to_rotation_matrix(np.array([0.0, 0.0, np.pi]))
+        q1 = rotation_matrix_to_quaternion(r1)
+
+        midpoint = slerp_quaternion(q0, q1, 0.5)
+        restored = quaternion_to_rotation_matrix(midpoint)
+
+        assert np.linalg.norm(midpoint) == pytest.approx(1.0)
+        assert is_valid_rotation_matrix(restored)
 
 
 # ---------------------------------------------------------------------------

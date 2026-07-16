@@ -18,7 +18,7 @@ import logging  # Ghi log — không dùng print()
 import pathlib  # Xử lý đường dẫn kiểu Pythonic (pathlib.Path thay vì string)
 from typing import Any  # Kiểu dữ liệu "bất kỳ" cho dict TOML
 
-from tomli import load as load_toml  # Thư viện đọc file TOML (có sẵn trong Python 3.11+)
+from tunglam_apriltag.compat.toml import load as load_toml
 
 LOGGER = logging.getLogger(__name__)  # Logger riêng cho module này
 

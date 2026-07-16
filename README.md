@@ -4,7 +4,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.9%2B-blue)](https://python.org)
 [![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-green)](https://opencv.org)
-[![Tests](https://img.shields.io/badge/tests-75%20passed-brightgreen)]()
+[![Tests](https://img.shields.io/badge/tests-pytest%20%2B%20ruff-brightgreen)]()
 [![License](https://img.shields.io/badge/license-MIT-orange)](LICENSE)
 
 ---
@@ -61,6 +61,21 @@ Camera ──► Ảnh thô (BGR)
 | 📏 **Calibration** | Tìm tiêu cự camera tự động chỉ với 1 tag + thước | `calibration/find_focal.py` | ✅ |
 | 🌐 **TF Manager** | World-frame transform — biết camera ở đâu trong phòng | `tracking/tf_manager.py` | ✅ |
 | 🧹 **Lọc nhiễu** | EMA filter làm mượt pose, loại bỏ jump | `filtering/pose_filter.py` | ✅ |
+
+### Trạng thái kỹ thuật hiện tại
+
+Các điểm đã được gia cố để dùng ổn hơn trong pipeline robot/desktop:
+
+- TOML được đọc qua `compat/toml.py`: Python 3.11+ dùng `tomllib`, Python 3.9/3.10 dùng `tomli`.
+- Calibration được chọn sau khi camera đã `open()` và biết resolution thực tế, tránh dùng nhầm intrinsic khi webcam không trả đúng kích thước config.
+- Rotation filter dùng quaternion SLERP rồi chuyển lại rotation matrix, không còn cộng trực tiếp ma trận xoay.
+- Pipeline dùng `TagObservation` để ghép detection + raw pose + filtered pose trong cùng một object, giảm rủi ro lệch dữ liệu khi có nhiều tag.
+- Tracker có target lock: khi đã bám một tag, state machine không tự nhảy sang tag khác chỉ vì margin cao hơn.
+- `PoseFilterBank` quản lý filter riêng theo `(tag_id, occurrence)`, tránh pose của nhiều tag kéo nhiễu lẫn nhau.
+- Camera iterator có retry cho lỗi đọc frame tạm thời trước khi dừng capture.
+- Phần render/debug view đã tách sang `visualization/debug_view.py`; `app.py` giữ vai trò điều phối chính.
+
+Giới hạn hiện tại: các kiểm tra trong repository là unit/integration test phần mềm. Chưa có hardware validation trong lần cập nhật này, nên không khẳng định kết quả với camera thật, ánh sáng thật hoặc robot thật nếu chưa chạy thực nghiệm.
 
 ---
 
@@ -189,7 +204,7 @@ TungLamvsAprilTag/                          # ⬅ THƯ MỤC GỐC
 │   └── communication/                      # 📡 (Dành cho Phase 5)
 │       └── __init__.py
 │
-└── tests/                                  # ⬅ THƯ MỤC TEST (68 tests)
+└── tests/                                  # ⬅ THƯ MỤC TEST
     ├── test_smoke.py                       # CLI + config (11 tests)
     ├── test_detection.py                   # Detector + FPS (8 tests)
     ├── test_fixture_detection.py           # Ảnh thật (4 tests)
@@ -1545,7 +1560,7 @@ pip install -e ".[dev]"
 
 # 4. Kiểm tra
 ruff check .
-pytest -v            # 68 tests
+pytest -v
 ```
 
 ### Sử dụng nhanh
@@ -1640,7 +1655,7 @@ enabled = true
 ### Chạy test
 
 ```powershell
-pytest -v                    # Tất cả 68 tests
+pytest -v                    # Chạy toàn bộ test
 pytest -v -k "fixture"       # Chỉ test ảnh thật
 pytest -v -k "pose"          # Chỉ test pose
 pytest -v -k "tracking"      # Chỉ test state machine

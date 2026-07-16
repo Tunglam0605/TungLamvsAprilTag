@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 
 from tunglam_apriltag.filtering.pose_filter import PoseFilter
+from tunglam_apriltag.filtering.pose_filter_bank import PoseFilterBank
+from tunglam_apriltag.geometry.transforms import is_valid_rotation_matrix, rvec_to_rotation_matrix
 from tunglam_apriltag.models import TagDetection, TagPose
 from tunglam_apriltag.tracking.tag_tracker import TagTracker, TrackingState
 
@@ -29,12 +31,17 @@ class TestTagTracker:
             captured_at_s=0.0,
         )
 
-    def _make_pose(self, tag_id: int = 0, z: float = 1.0) -> TagPose:
+    def _make_pose(
+        self,
+        tag_id: int = 0,
+        z: float = 1.0,
+        rotation_matrix: np.ndarray | None = None,
+    ) -> TagPose:
         return TagPose(
             family="tag36h11",
             tag_id=tag_id,
             translation_m=np.array([0.0, 0.0, z]),
-            rotation_matrix=np.eye(3),
+            rotation_matrix=np.eye(3) if rotation_matrix is None else rotation_matrix,
             pose_error=None,
             captured_at_s=0.0,
         )
@@ -70,6 +77,18 @@ class TestTagTracker:
         assert result.state == "TRACKING"
         assert result.age_s == 0.0
 
+    def test_tracker_locks_initial_target_id(self) -> None:
+        tracker = TagTracker()
+        tracker.update([self._make_detection(tag_id=1, margin=40.0)], [], now=100.0)
+        result = tracker.update([
+            self._make_detection(tag_id=1, margin=40.0),
+            self._make_detection(tag_id=2, margin=90.0),
+        ], [], now=101.0)
+
+        assert tracker.target_tag_id == 1
+        assert result.detection is not None
+        assert result.detection.tag_id == 1
+
     # -- TRACKING → LOST (timeout) ------------------------------------------
 
     def test_lost_after_timeout(self) -> None:
@@ -96,6 +115,16 @@ class TestTagTracker:
         assert result.state == "TRACKING"
         assert result.detection is not None
 
+    def test_lost_tracker_does_not_reacquire_different_target(self) -> None:
+        tracker = TagTracker(lost_timeout_s=0.5)
+        tracker.update([self._make_detection(tag_id=1)], [], now=100.0)
+        tracker.update([], [], now=101.0)
+        result = tracker.update([self._make_detection(tag_id=2, margin=90.0)], [], now=102.0)
+
+        assert tracker.target_tag_id == 1
+        assert result.state == "LOST"
+        assert result.detection is None
+
     # -- Pose jump outlier rejection -----------------------------------------
 
     def test_large_pose_jump_rejected(self) -> None:
@@ -119,12 +148,17 @@ class TestTagTracker:
 
 
 class TestPoseFilter:
-    def _make_pose(self, tag_id: int = 0, z: float = 1.0) -> TagPose:
+    def _make_pose(
+        self,
+        tag_id: int = 0,
+        z: float = 1.0,
+        rotation_matrix: np.ndarray | None = None,
+    ) -> TagPose:
         return TagPose(
             family="tag36h11",
             tag_id=tag_id,
             translation_m=np.array([0.0, 0.0, z]),
-            rotation_matrix=np.eye(3),
+            rotation_matrix=np.eye(3) if rotation_matrix is None else rotation_matrix,
             pose_error=None,
             captured_at_s=0.0,
         )
@@ -157,3 +191,46 @@ class TestPoseFilter:
         f = pf.filter(self._make_pose(z=2.0))
         # alpha=0.1: filtered = 0.1 * 1.0 + 0.9 * 2.0 = 1.9
         assert f.translation_m[2] == pytest.approx(1.9)
+
+    def test_rotation_filter_keeps_so3_matrix(self) -> None:
+        pf = PoseFilter(alpha=0.5)
+        r0 = np.eye(3)
+        r1 = rvec_to_rotation_matrix(np.array([0.0, 0.0, np.pi]))
+
+        pf.filter(self._make_pose(rotation_matrix=r0))
+        filtered = pf.filter(self._make_pose(rotation_matrix=r1))
+
+        assert is_valid_rotation_matrix(filtered.rotation_matrix)
+        assert np.linalg.det(filtered.rotation_matrix) == pytest.approx(1.0)
+
+
+class TestPoseFilterBank:
+    def _make_pose(self, z: float) -> TagPose:
+        return TagPose(
+            family="tag36h11",
+            tag_id=0,
+            translation_m=np.array([0.0, 0.0, z]),
+            rotation_matrix=np.eye(3),
+            pose_error=None,
+            captured_at_s=0.0,
+        )
+
+    def test_filters_are_independent_per_key(self) -> None:
+        bank = PoseFilterBank(alpha=0.5)
+
+        bank.filter((0, 0), self._make_pose(1.0))
+        bank.filter((0, 1), self._make_pose(10.0))
+        filtered_a = bank.filter((0, 0), self._make_pose(3.0))
+        filtered_b = bank.filter((0, 1), self._make_pose(12.0))
+
+        assert filtered_a.translation_m[2] == pytest.approx(2.0)
+        assert filtered_b.translation_m[2] == pytest.approx(11.0)
+
+    def test_prune_except_removes_stale_filters(self) -> None:
+        bank = PoseFilterBank(alpha=0.5)
+        bank.filter((0, 0), self._make_pose(1.0))
+        bank.filter((1, 0), self._make_pose(2.0))
+
+        bank.prune_except({(0, 0)})
+
+        assert bank.keys == {(0, 0)}

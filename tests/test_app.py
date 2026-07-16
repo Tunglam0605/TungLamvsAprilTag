@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from tunglam_apriltag.app import _FpsCounter
-from tunglam_apriltag.models import TagDetection
+from tunglam_apriltag.app import FrameResult, _FpsCounter, _load_calibration
+from tunglam_apriltag.config import AppConfig
+from tunglam_apriltag.models import TagDetection, TagObservation, TagPose, TrackingResult
 
 # ---------------------------------------------------------------------------
 # _FpsCounter
@@ -87,3 +88,87 @@ class TestDisplayFlags:
         # Không raise
         draw_detections(frame, [], fps=30.0, latency_ms=10.0, show_fps=False, show_latency=False)
         draw_detections(frame, [], fps=30.0, latency_ms=10.0, show_fps=True, show_latency=True)
+
+
+# ---------------------------------------------------------------------------
+# Calibration resolution lifecycle
+# ---------------------------------------------------------------------------
+
+
+class TestCalibrationLifecycle:
+    def test_explicit_calibration_must_match_actual_camera_resolution(self, tmp_path) -> None:
+        calib_path = tmp_path / "calibration.toml"
+        calib_path.write_text(
+            """
+[profile]
+width = 640
+height = 480
+reprojection_error = 0.20
+
+[profile.camera_matrix]
+fx = 600.0
+fy = 600.0
+cx = 320.0
+cy = 240.0
+
+[profile.dist_coeffs]
+k1 = 0.0
+k2 = 0.0
+p1 = 0.0
+p2 = 0.0
+k3 = 0.0
+""".strip(),
+            encoding="utf-8",
+        )
+        config = AppConfig(
+            pose_enabled=True,
+            pose_calibration_path=str(calib_path),
+        )
+
+        profile = _load_calibration(config, frame_width=1280, frame_height=720)
+
+        assert profile is None
+
+
+# ---------------------------------------------------------------------------
+# FrameResult observations
+# ---------------------------------------------------------------------------
+
+
+class TestFrameResultObservations:
+    def test_observations_keep_duplicate_id_alignment(self) -> None:
+        import numpy as np
+
+        det1 = TagDetection(
+            family="tag36h11",
+            tag_id=0,
+            corners_px=np.zeros((4, 2)),
+            center_px=np.array([10.0, 10.0]),
+            hamming=0,
+            decision_margin=50.0,
+            captured_at_s=0.0,
+        )
+        det2 = TagDetection(
+            family="tag36h11",
+            tag_id=0,
+            corners_px=np.zeros((4, 2)),
+            center_px=np.array([20.0, 20.0]),
+            hamming=0,
+            decision_margin=55.0,
+            captured_at_s=0.0,
+        )
+        pose1 = TagPose("tag36h11", 0, np.array([0.0, 0.0, 1.0]), np.eye(3), None, 0.0)
+        pose2 = TagPose("tag36h11", 0, np.array([0.0, 0.0, 2.0]), np.eye(3), None, 0.0)
+        result = FrameResult(
+            observations=[
+                TagObservation(det1, raw_pose=pose1, pose=pose1),
+                TagObservation(det2, raw_pose=pose2, pose=pose2),
+            ],
+            tracking=TrackingResult("TRACKING", det1, pose1, 0.0),
+            fps=0.0,
+            latency_ms=0.0,
+        )
+
+        assert result.detections == [det1, det2]
+        assert result.poses == [pose1, pose2]
+        assert result.poses[1].translation_m[2] == 2.0

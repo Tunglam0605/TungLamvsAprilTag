@@ -35,7 +35,7 @@ from tunglam_apriltag import __version__  # Lấy version từ __init__.py
 from tunglam_apriltag.camera.opencv_camera import OpencvCamera  # Camera adapter
 from tunglam_apriltag.config import AppConfig, load_config  # Load cấu hình TOML
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector  # Detector
-from tunglam_apriltag.filtering.pose_filter import PoseFilter  # Lọc pose (EMA)
+from tunglam_apriltag.filtering.pose_filter_bank import PoseFilterBank  # Lọc pose theo từng tag
 from tunglam_apriltag.geometry.calibration import (  # Calibration camera
     IntrinsicProfile,  # Kiểu dữ liệu intrinsic
     is_calibration_valid,  # Kiểm tra intrinsic hợp lệ
@@ -47,11 +47,13 @@ from tunglam_apriltag.geometry.transforms import rotation_matrix_to_euler
 from tunglam_apriltag.models import (
     FramePacket,
     TagDetection,
+    TagObservation,
     TagPose,
     TrackingResult,
 )  # Gói tin frame
 from tunglam_apriltag.tracking.tag_tracker import TagTracker  # State machine
 from tunglam_apriltag.tracking.tf_manager import TfManager  # Quản lý TF
+from tunglam_apriltag.visualization.debug_view import render_frame as render_debug_frame
 from tunglam_apriltag.visualization.overlay import draw_detections  # Vẽ overlay
 
 # Logger riêng cho module này
@@ -79,7 +81,7 @@ class PipelineContext:
         detector: AprilTagDetector — phát hiện tag
         calibration: IntrinsicProfile | None — intrinsic camera
         pose_estimator: PoseEstimator | None — tính pose 3D
-        pose_filters: dict — mỗi tag/detection có EMA filter riêng
+    pose_filter_bank: PoseFilterBank — mỗi tag/detection có EMA filter riêng
         tracker: TagTracker — state machine
         tf_manager: TfManager — world-frame TF
         fps_counter: _FpsCounter — đếm FPS
@@ -89,7 +91,7 @@ class PipelineContext:
     detector: AprilTagDetector
     calibration: IntrinsicProfile | None
     pose_estimator: PoseEstimator | None
-    pose_filters: dict[tuple[int, int], PoseFilter]
+    pose_filter_bank: PoseFilterBank
     tracker: TagTracker
     tf_manager: TfManager
     fps_counter: _FpsCounter
@@ -103,12 +105,25 @@ class FrameResult:
     poses: pose đã lọc EMA, dùng cho tracking và overlay cuối.
     tracking: trạng thái SEARCHING / TRACKING / LOST sau khi cập nhật frame.
     """
-    detections: list[TagDetection]
-    raw_poses: list[TagPose | None]
-    poses: list[TagPose | None]
+    observations: list[TagObservation]
     tracking: TrackingResult
     fps: float
     latency_ms: float
+
+    @property
+    def detections(self) -> list[TagDetection]:
+        """Detection list view, aligned with observations."""
+        return [obs.detection for obs in self.observations]
+
+    @property
+    def raw_poses(self) -> list[TagPose | None]:
+        """Raw pose list view, aligned with detections."""
+        return [obs.raw_pose for obs in self.observations]
+
+    @property
+    def poses(self) -> list[TagPose | None]:
+        """Filtered pose list view, aligned with detections."""
+        return [obs.pose for obs in self.observations]
 
 
 # =====================================================================
@@ -157,35 +172,23 @@ def build_pipeline(config_path: str | None,
         minimum_decision_margin=config.apriltag_minimum_decision_margin,
     )
 
-    # --- Bước 4: Load calibration ---
-    calibration = _load_calibration(config)
-
-    # --- Bước 5: Tạo pose estimator ---
+    # --- Bước 4: Pose được cấu hình sau khi camera open() và biết resolution thực tế ---
+    calibration: IntrinsicProfile | None = None
     pose_estimator: PoseEstimator | None = None
-    if not config.pose_enabled:
-        LOGGER.info("Pose estimation disabled by config (pose.enabled = false)")
-    elif calibration is not None and is_calibration_valid(calibration):
-        pose_estimator = PoseEstimator(
-            calibration=calibration,
-            tag_size_m=config.pose_tag_size_m,
-        )
-        LOGGER.info("Pose estimation ready (tag size: %.3f m)", config.pose_tag_size_m)
-    else:
-        LOGGER.info("Pose estimation disabled (no valid calibration)")
 
-    # --- Bước 6: Load TF ---
+    # --- Bước 5: Load TF ---
     tf_manager = TfManager()
     if tf_config_path:
         _load_tf_config_into(tf_manager, tf_config_path)
 
-    # --- Bước 7: Tạo tracker và filter ---
+    # --- Bước 6: Tạo tracker và filter ---
     tracker = TagTracker(
         lost_timeout_s=config.tracking_lost_timeout_s,
         maximum_pose_jump_m=config.tracking_maximum_pose_jump_m,
     )
-    pose_filters: dict[tuple[int, int], PoseFilter] = {}
+    pose_filter_bank = PoseFilterBank(alpha=0.5)
 
-    # --- Bước 8: FPS counter ---
+    # --- Bước 7: FPS counter ---
     fps_counter = _FpsCounter()
 
     return PipelineContext(
@@ -194,7 +197,7 @@ def build_pipeline(config_path: str | None,
         detector=detector,
         calibration=calibration,
         pose_estimator=pose_estimator,
-        pose_filters=pose_filters,
+        pose_filter_bank=pose_filter_bank,
         tracker=tracker,
         tf_manager=tf_manager,
         fps_counter=fps_counter,
@@ -206,7 +209,11 @@ def build_pipeline(config_path: str | None,
 # =====================================================================
 
 
-def _load_calibration(config: AppConfig) -> IntrinsicProfile | None:
+def _load_calibration(
+    config: AppConfig,
+    frame_width: int,
+    frame_height: int,
+) -> IntrinsicProfile | None:
     """_load_calibration — Load intrinsic camera từ config.
 
     Thứ tự ưu tiên:
@@ -224,6 +231,15 @@ def _load_calibration(config: AppConfig) -> IntrinsicProfile | None:
     if config.pose_calibration_path:
         try:
             profile = load_intrinsic(config.pose_calibration_path)
+            if profile.width != frame_width or profile.height != frame_height:
+                LOGGER.warning(
+                    "Calibration resolution %dx%d does not match camera %dx%d; pose disabled",
+                    profile.width,
+                    profile.height,
+                    frame_width,
+                    frame_height,
+                )
+                return None
             if is_calibration_valid(profile):
                 LOGGER.info(
                     "Calibration loaded: %dx%d, reproj=%.3f px",
@@ -240,10 +256,40 @@ def _load_calibration(config: AppConfig) -> IntrinsicProfile | None:
             return None
 
     # Tự động tìm theo resolution
-    profile = profile_for_resolution(config.camera_width, config.camera_height)
+    profile = profile_for_resolution(frame_width, frame_height)
     if profile is not None:
         LOGGER.info("Auto-detected calibration: %dx%d", profile.width, profile.height)
     return profile
+
+
+def _configure_pose_estimation(ctx: PipelineContext) -> None:
+    """Configure calibration and pose estimator after the camera reports real resolution."""
+    if not ctx.config.pose_enabled:
+        LOGGER.info("Pose estimation disabled by config (pose.enabled = false)")
+        return
+
+    resolution = ctx.camera.actual_resolution
+    if resolution is None:
+        LOGGER.warning("Camera actual resolution is unknown; pose disabled")
+        return
+
+    frame_width, frame_height = resolution
+    calibration = _load_calibration(ctx.config, frame_width, frame_height)
+    ctx.calibration = calibration
+
+    if calibration is not None and is_calibration_valid(calibration):
+        ctx.pose_estimator = PoseEstimator(
+            calibration=calibration,
+            tag_size_m=ctx.config.pose_tag_size_m,
+        )
+        LOGGER.info(
+            "Pose estimation ready for %dx%d (tag size: %.3f m)",
+            frame_width,
+            frame_height,
+            ctx.config.pose_tag_size_m,
+        )
+    else:
+        LOGGER.info("Pose estimation disabled (no valid calibration for actual resolution)")
 
 
 # =====================================================================
@@ -292,22 +338,22 @@ def process_frame(
     detections = sorted(ctx.detector.detect(packet), key=_detection_sort_key)
 
     # 3b: Pose estimation + filter + world-frame TF
-    raw_poses: list[TagPose | None] = []
-    poses: list[TagPose | None] = []
+    observations: list[TagObservation] = []
     if ctx.pose_estimator is not None:
         occurrence_by_tag: dict[int, int] = {}
+        active_filter_keys: set[tuple[int, int]] = set()
         for det in detections:
             occurrence = occurrence_by_tag.get(det.tag_id, 0)
             occurrence_by_tag[det.tag_id] = occurrence + 1
 
             pose = ctx.pose_estimator.estimate(det)
-            raw_poses.append(pose)
+            raw_pose = pose
             if pose is not None:
                 # Không dùng chung một EMA filter cho mọi tag.
                 # Nếu dùng chung, pose của tag trước sẽ kéo lệch trục XYZ của tag sau.
                 key = (det.tag_id, occurrence)
-                pose_filter = ctx.pose_filters.setdefault(key, PoseFilter(alpha=0.5))
-                filtered = pose_filter.filter(pose)
+                active_filter_keys.add(key)
+                filtered = ctx.pose_filter_bank.filter(key, pose)
                 # Tính world-frame camera (nếu có TF)
                 t_world = ctx.tf_manager.compute_camera_in_world(filtered)
                 if t_world is not None:
@@ -316,14 +362,17 @@ def process_frame(
                         t_world[0, 3], t_world[1, 3], t_world[2, 3],
                     )
                 pose = filtered
-            poses.append(pose)
+            observations.append(TagObservation(detection=det, raw_pose=raw_pose, pose=pose))
+        ctx.pose_filter_bank.prune_except(active_filter_keys)
     else:
-        raw_poses = [None] * len(detections)
-        poses = [None] * len(detections)
+        observations = [
+            TagObservation(detection=det, raw_pose=None, pose=None)
+            for det in detections
+        ]
 
     # 3c: Tracking state machine
     now = time.monotonic()
-    valid_poses = [pose for pose in poses if pose is not None]
+    valid_poses = [obs.pose for obs in observations if obs.pose is not None]
     tracking = ctx.tracker.update(detections, valid_poses, now=now)
 
     # 3d: Đo hiệu năng
@@ -335,13 +384,11 @@ def process_frame(
 
     LOGGER.debug(
         "Frame %d: %d detection(s), %d pose(s), FPS=%.1f, latency=%.1f ms",
-        packet.sequence, len(detections), len(poses), fps, latency_ms,
+        packet.sequence, len(detections), len(observations), fps, latency_ms,
     )
 
     return FrameResult(
-        detections=detections,
-        raw_poses=raw_poses,
-        poses=poses,
+        observations=observations,
         tracking=tracking,
         fps=fps,
         latency_ms=latency_ms,
@@ -641,6 +688,8 @@ def _capture_loop(config_path: str | None,
 
     # Mở camera bằng context manager (tự động open/release)
     with ctx.camera:
+        _configure_pose_estimation(ctx)
+
         if ctx.config.display_enabled:
             cv2.namedWindow("TungLamvsAprilTag", cv2.WINDOW_NORMAL)
 
@@ -649,7 +698,7 @@ def _capture_loop(config_path: str | None,
             result = process_frame(ctx, frame_bgr, captured_at_s)
 
             # Render: vẽ overlay + hiển thị
-            exit_code = render_frame(ctx, frame_bgr, result)
+            exit_code = render_debug_frame(ctx, frame_bgr, result)
             if exit_code is not None:
                 break
 
@@ -703,10 +752,11 @@ def _load_tf_config_into(tf_manager: TfManager, path: str) -> None:
     tf_manager: TfManager — đối tượng cần nạp
     path: str — đường dẫn file TOML
     """
-    import tomli
+    from tunglam_apriltag.compat.toml import load as load_toml
+
     try:
         with open(path, "rb") as fh:
-            raw: dict = tomli.load(fh)
+            raw: dict = load_toml(fh)
     except Exception as exc:
         LOGGER.warning("Failed to load TF config '%s': %s", path, exc)
         return
