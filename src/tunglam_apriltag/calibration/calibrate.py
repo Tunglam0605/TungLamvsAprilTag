@@ -163,18 +163,18 @@ def _run_calibration(
         )
 
     h, w = frames[0].shape
-    ret, K, dist, rvecs, tvecs = cv2.calibrateCamera(
+    ret, camera_matrix, dist, rvecs, tvecs = cv2.calibrateCamera(
         obj_points, img_points, (w, h), cameraMatrix=None, distCoeffs=None
     )
 
-    return K, dist, ret  # ret is RMS reprojection error in pixels
+    return camera_matrix, dist, ret  # ret is RMS reprojection error in pixels
 
 
 def _save_profile(
     output_path: pathlib.Path,
     width: int,
     height: int,
-    K: np.ndarray,
+    camera_matrix: np.ndarray,
     dist: np.ndarray,
     reprojection_error: float,
 ) -> None:
@@ -188,10 +188,10 @@ def _save_profile(
         f'reprojection_error = {reprojection_error:.6f}',
         "",
         "[profile.camera_matrix]",
-        f"fx = {K[0, 0]:.6f}",
-        f"fy = {K[1, 1]:.6f}",
-        f"cx = {K[0, 2]:.6f}",
-        f"cy = {K[1, 2]:.6f}",
+        f"fx = {camera_matrix[0, 0]:.6f}",
+        f"fy = {camera_matrix[1, 1]:.6f}",
+        f"cx = {camera_matrix[0, 2]:.6f}",
+        f"cy = {camera_matrix[1, 2]:.6f}",
         "",
         "[profile.dist_coeffs]",
         f"k1 = {dist[0, 0]:.6f}",
@@ -203,7 +203,11 @@ def _save_profile(
     ]
 
     output_path.write_text("\n".join(lines), encoding="utf-8")
-    LOGGER.info("Calibration saved to %s (reprojection error: %.3f px)", output_path, reprojection_error)
+    LOGGER.info(
+        "Calibration saved to %s (reprojection error: %.3f px)",
+        output_path,
+        reprojection_error,
+    )
 
 
 def main() -> None:
@@ -225,12 +229,12 @@ def main() -> None:
         LOGGER.error("No frames captured — calibration aborted")
         sys.exit(1)
 
-    K, dist, rms = _run_calibration(frames, pattern_size, square_size_m)
+    camera_matrix, dist, rms = _run_calibration(frames, pattern_size, square_size_m)
 
     h, w = frames[0].shape
-    _save_profile(pathlib.Path(args.output), w, h, K, dist, rms)
+    _save_profile(pathlib.Path(args.output), w, h, camera_matrix, dist, rms)
 
-    LOGGER.info("Calibration complete — camera matrix:\n%s", K)
+    LOGGER.info("Calibration complete — camera matrix:\n%s", camera_matrix)
     LOGGER.info("Distortion coefficients: %s", dist.flatten().tolist())
 
 

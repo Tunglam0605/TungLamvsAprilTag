@@ -1,12 +1,25 @@
-"""Transform (TF) manager for tag coordinate frames.
+"""tracking/tf_manager.py — Quản lý transform giữa world, tag và camera.
 
-Stores the fixed world-frame transform for each tag ID and computes
-the camera-to-world chain:
+Khái niệm "TF" (Transform):
+- Mỗi vật thể trong không gian 3D có một "hệ toạ độ" riêng (frame).
+- TF = phép biến đổi giữa các frame với nhau.
+- Biểu diễn bằng ma trận homogeneous 4×4: [[R, t], [0, 0, 0, 1]]
 
-    T_world_camera = T_world_tag @ inv(T_camera_tag)
+File này quản lý 3 frame chính:
+1. World frame: Hệ toạ độ cố định của thế giới thực (phòng, bàn, ...)
+2. Tag frame: Hệ toạ độ gắn trên tag (tâm tag, z hướng ra ngoài)
+3. Camera frame: Hệ toạ độ gắn trên camera (z hướng về phía trước)
 
-This allows the system to report where the camera is relative to the
-known tag positions.
+Công thức biến đổi:
+    p_world = T_world_tag @ p_tag
+    p_camera = T_camera_tag @ p_tag
+    → p_world = T_world_tag @ inv(T_camera_tag) @ p_camera
+    → T_world_camera = T_world_tag @ inv(T_camera_tag)
+
+Ứng dụng thực tế:
+- Bạn dán tag lên tường, biết toạ độ của tag trong phòng (T_world_tag).
+- Robot thấy tag (T_camera_tag).
+- Tính được robot đang ở đâu trong phòng (T_world_camera).
 """
 
 from __future__ import annotations
@@ -21,34 +34,20 @@ from tunglam_apriltag.models import TagPose
 LOGGER = logging.getLogger(__name__)
 
 
-class TagTransform:
-    """A fixed 4x4 homogeneous transform for a specific tag ID.
-
-    Attributes
-    ----------
-    tag_id:
-        The AprilTag ID this transform applies to.
-    transform:
-        4x4 homogeneous matrix: T_world_tag.
-    """
-
-    def __init__(self, tag_id: int, transform: np.ndarray) -> None:
-        self.tag_id = tag_id
-        self.transform = transform
-
-
 class TfManager:
-    """Manages transforms between world, tag, and camera frames.
+    """TfManager — Quản lý world-frame transform cho mỗi tag ID.
 
-    Each known tag ID has a fixed transform (T_world_tag) defining where
-    that tag is located in the world/robot frame.
+    Mỗi tag ID có thể có một transform cố định trong world frame.
+    Khi robot thấy tag, nó có thể tính được camera đang ở đâu trong world frame.
 
-    The manager computes:
-        T_world_camera = T_world_tag @ inv(T_camera_tag)
+    Cách dùng:
+        1. register_tag(id, x, y, z, roll, pitch, yaw) — khai báo vị trí tag
+        2. compute_camera_in_world(pose) — tính vị trí camera
     """
 
     def __init__(self) -> None:
         self._tags: dict[int, np.ndarray] = {}
+        # _tags[tag_id] = T_world_tag (ma trận 4×4)
 
     def register_tag(
         self,
@@ -60,21 +59,20 @@ class TfManager:
         pitch_deg: float = 0.0,
         yaw_deg: float = 0.0,
     ) -> None:
-        """Register a fixed world-frame transform for a tag ID.
+        """register_tag — Đăng ký vị trí cố định của một tag trong world frame.
 
         Parameters
         ----------
-        tag_id:
-            The AprilTag ID.
-        x_m, y_m, z_m:
-            Translation in metres.
-        roll_deg, pitch_deg, yaw_deg:
-            Euler angles in degrees (XYZ order: Rz(yaw) @ Ry(pitch) @ Rx(roll)).
+        tag_id: ID của tag
+        x_m, y_m, z_m: Vị trí (mét) trong world frame
+        roll_deg, pitch_deg, yaw_deg: Góc xoay (độ) — thứ tự XYZ
         """
+        # Chuyển độ → radian
         r = np.radians(roll_deg)
         p = np.radians(pitch_deg)
         y = np.radians(yaw_deg)
 
+        # Ma trận xoay Rz(y) @ Ry(p) @ Rx(r)
         r_x = np.array([[1, 0, 0],
                         [0, np.cos(r), -np.sin(r)],
                         [0, np.sin(r), np.cos(r)]])
@@ -84,8 +82,9 @@ class TfManager:
         r_z = np.array([[np.cos(y), -np.sin(y), 0],
                         [np.sin(y), np.cos(y), 0],
                         [0, 0, 1]])
-
         r_mat = r_z @ r_y @ r_x
+
+        # Tạo ma trận homogeneous 4×4
         t_vec = np.array([x_m, y_m, z_m])
         t_mat = compose_transform(r_mat, t_vec)
 
@@ -96,30 +95,42 @@ class TfManager:
         )
 
     def get_tag_transform(self, tag_id: int) -> np.ndarray | None:
-        """Get the fixed world-frame transform for a tag ID."""
+        """Lấy T_world_tag cho một tag ID."""
         return self._tags.get(tag_id)
 
     def compute_camera_in_world(self, pose: TagPose) -> np.ndarray | None:
-        """Compute the camera's pose in the world frame.
+        """compute_camera_in_world — Tính vị trí camera trong world frame.
 
-        T_world_camera = T_world_tag @ inv(T_camera_tag)
+        Công thức:
+            T_world_camera = T_world_tag @ inv(T_camera_tag)
+
+        Parameters
+        ----------
+        pose: TagPose — vị trí tag so với camera (T_camera_tag)
+
+        Returns
+        -------
+        4×4 homogeneous matrix: T_world_camera, hoặc None nếu tag không có TF
         """
         t_world_tag = self._tags.get(pose.tag_id)
         if t_world_tag is None:
             return None
 
+        # T_camera_tag = [R | t] từ pose
         t_camera_tag = compose_transform(pose.rotation_matrix, pose.translation_m)
 
-        # Invert T_camera_tag to get T_tag_camera
+        # Nghịch đảo: T_tag_camera = inv(T_camera_tag)
         rot = t_camera_tag[:3, :3]
         trn = t_camera_tag[:3, 3]
         t_tag_camera = np.eye(4)
-        t_tag_camera[:3, :3] = rot.T
-        t_tag_camera[:3, 3] = -rot.T @ trn
+        t_tag_camera[:3, :3] = rot.T       # R^{-1} = R.T
+        t_tag_camera[:3, 3] = -rot.T @ trn  # -R.T @ t
 
+        # Chuỗi: T_world_camera = T_world_tag @ T_tag_camera
         t_world_camera = t_world_tag @ t_tag_camera
         return t_world_camera
 
     @property
     def known_tags(self) -> list[int]:
+        """Danh sách tag ID đã đăng ký."""
         return list(self._tags.keys())

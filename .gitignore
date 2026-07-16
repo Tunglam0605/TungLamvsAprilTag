@@ -28,10 +28,6 @@ config/*.local.toml
 !config/camera.example.toml
 !config/tags.local.example.toml
 
-# Local override
-config.local.toml
-tags.local.toml
-
 # Test artifacts
 tests/fixtures/*.jpg
 tests/fixtures/*.png

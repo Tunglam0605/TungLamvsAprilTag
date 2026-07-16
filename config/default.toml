@@ -15,10 +15,6 @@ minimum_decision_margin = 35.0
 enabled = false
 tag_size_m = 0.100
 calibration_path = ""
-fx = 0.0
-fy = 0.0
-cx = 0.0
-cy = 0.0
 
 [tracking]
 lost_timeout_s = 0.25
@@ -28,3 +24,4 @@ maximum_pose_jump_m = 0.30
 enabled = true
 show_fps = true
 show_latency = true
+show_steps = true

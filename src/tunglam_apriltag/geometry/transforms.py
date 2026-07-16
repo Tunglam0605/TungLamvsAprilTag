@@ -1,13 +1,35 @@
-"""Coordinate frame transforms and rotation utilities.
+"""geometry/transforms.py — Các phép biến đổi hình học giữa các hệ toạ độ.
 
-All internal pose data uses **rotation matrices** as the canonical
-representation.  Euler angles are only used for display or when a
-protocol requires them — and the convention must be explicitly stated.
+Các khái niệm cơ bản:
+- Rotation matrix (ma trận xoay): ma trận 3×3 biểu diễn sự xoay trong không gian.
+  Là "biểu diễn chuẩn" trong toàn bộ project. Các tính chất:
+  + Là ma trận trực giao: R.T @ R = I
+  + Det(R) = +1
+  + Gọi là "SO(3)" trong toán học
+
+- Euler angles (góc Euler): biểu diễn xoay bằng 3 góc:
+  + Roll (φ): xoay quanh trục X — giống nghiêng đầu sang trái/phải
+  + Pitch (θ): xoay quanh trục Y — giống gật đầu
+  + Yaw (ψ): xoay quanh trục Z — giống lắc đầu
+  Có nhiều quy ước khác nhau về thứ tự xoay. Project này dùng "sxyz" (XYZ cố định).
+  Công thức: R = Rz(yaw) @ Ry(pitch) @ Rx(roll)
+
+- Rodrigues vector: cách biểu diễn xoay bằng vector 3 phần tử.
+  Hướng của vector = trục xoay, độ dài = góc xoay (radian).
+  OpenCV solvePnP trả về dạng này. Cần chuyển sang rotation matrix.
+
+- Homogeneous transform (ma trận đồng nhất): ma trận 4×4 kết hợp xoay và tịnh tiến.
+  Dạng: [[R, t], [0, 0, 0, 1]]
+  Dùng trong TF manager để biểu diễn vị trí của tag trong world frame.
+
+Ý nghĩa từng thư viện:
+- cv2.Rodrigues: Chuyển giữa rotation vector và rotation matrix
+- numpy: Ma trận và các phép tính đại số tuyến tính
 """
 
 from __future__ import annotations
 
-import cv2
+import cv2  # cv2.Rodrigues — chuyển rvec ↔ rotation matrix
 import numpy as np
 
 # ---------------------------------------------------------------------------
@@ -16,29 +38,34 @@ import numpy as np
 
 
 def is_valid_rotation_matrix(r_mat: np.ndarray, tol: float = 1e-6) -> bool:
-    """Check whether *r_mat* is a valid SO(3) rotation matrix.
+    """is_valid_rotation_matrix — Kiểm tra ma trận xoay có hợp lệ không.
 
-    Validates shape (3, 3), det ≈ +1, and R.T @ R ≈ I.
+    Một ma trận xoay hợp lệ (SO(3)) phải thoả:
+    1. Shape (3, 3)
+    2. Không chứa NaN/Inf
+    3. R.T @ R ≈ I (trực giao)
+    4. det(R) ≈ +1
 
     Parameters
     ----------
-    r_mat:
-        Matrix to validate.
-    tol:
-        Tolerance for orthogonality and determinant checks.
+    r_mat: Ma trận 3×3
+    tol: Sai số cho phép
 
     Returns
     -------
-    ``True`` if *r_mat* is a valid rotation matrix.
+    True nếu là SO(3) hợp lệ
     """
     if r_mat.shape != (3, 3):
         return False
     if not np.all(np.isfinite(r_mat)):
         return False
 
+    # Kiểm tra tính trực giao: R.T @ R phải ≈ I (ma trận đơn vị)
     rtr = r_mat.T @ r_mat
     if np.max(np.abs(rtr - np.eye(3))) > tol:
         return False
+
+    # Kiểm tra định thức ≈ +1
     if abs(np.linalg.det(r_mat) - 1.0) > tol:
         return False
 
@@ -46,52 +73,57 @@ def is_valid_rotation_matrix(r_mat: np.ndarray, tol: float = 1e-6) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Conversion helpers
+# Chuyển đổi rotation vector (Rodrigues) ↔ rotation matrix
 # ---------------------------------------------------------------------------
 
 
 def rvec_to_rotation_matrix(rvec: np.ndarray) -> np.ndarray:
-    """Convert an OpenCV rotation vector (Rodrigues) to a 3×3 matrix.
+    """rvec_to_rotation_matrix — Chuyển rotation vector → ma trận 3×3.
 
-    Parameters
-    ----------
-    rvec:
-        Rotation vector, shape (3,) or (3, 1).
+    solvePnP trả về rvec dạng Rodrigues vector. Hàm này chuyển sang
+    rotation matrix để dễ sử dụng trong các phép tính khác.
 
-    Returns
-    -------
-    3×3 rotation matrix.
+    Công thức: R = I + sin(θ)*[n]× + (1-cos(θ))*[n]×²
+    Trong đó: θ = ||rvec||, n = rvec / θ, [n]× = ma trận skew-symmetric
     """
     r = rvec.reshape(3, 1)
-    result, _ = cv2.Rodrigues(r)
+    result, _ = cv2.Rodrigues(r)  # OpenCV làm hết
     return result
 
 
+# ---------------------------------------------------------------------------
+# Euler angles
+# ---------------------------------------------------------------------------
+
+
 def rotation_matrix_to_euler(r_mat: np.ndarray, axes: str = "sxyz") -> tuple[float, float, float]:
-    """Decompose a rotation matrix into Euler angles (radians).
+    """rotation_matrix_to_euler — Chuyển rotation matrix → 3 góc Euler.
+
+    Dùng quy ước "sxyz" (XYZ cố định):
+        R = Rz(yaw) @ Ry(pitch) @ Rx(roll)
 
     Parameters
     ----------
-    r_mat:
-        3×3 rotation matrix.
-    axes:
-        Euler convention — only ``"sxyz"`` (static XYZ) is implemented.
+    r_mat: Rotation matrix 3×3
+    axes: Quy ước Euler (hiện chỉ hỗ trợ "sxyz")
 
     Returns
     -------
-    (roll, pitch, yaw) in radians.
+    (roll, pitch, yaw) — đơn vị RADIAN
     """
     if axes != "sxyz":
         raise ValueError(f"Only 'sxyz' convention is implemented, got '{axes}'")
 
+    # Công thức phân tích R = Rz @ Ry @ Rx
     sy = np.sqrt(r_mat[0, 0] ** 2 + r_mat[1, 0] ** 2)
-    singular = sy < 1e-6
+    singular = sy < 1e-6  # Gimbal lock? (pitch ≈ ±90°)
 
     if not singular:
         roll = np.arctan2(r_mat[2, 1], r_mat[2, 2])
         pitch = np.arctan2(-r_mat[2, 0], sy)
         yaw = np.arctan2(r_mat[1, 0], r_mat[0, 0])
     else:
+        # Gimbal lock — pitch = ±90°, roll và yaw cùng trục
         roll = np.arctan2(-r_mat[1, 2], r_mat[1, 1])
         pitch = np.arctan2(-r_mat[2, 0], sy)
         yaw = 0.0
@@ -100,14 +132,27 @@ def rotation_matrix_to_euler(r_mat: np.ndarray, axes: str = "sxyz") -> tuple[flo
 
 
 # ---------------------------------------------------------------------------
-# Transform composition
+# Homogeneous transform
 # ---------------------------------------------------------------------------
 
 
 def compose_transform(r_mat: np.ndarray, t_vec: np.ndarray) -> np.ndarray:
-    """Compose rotation and translation into a 4×4 homogeneous matrix.
+    """compose_transform — Kết hợp rotation + translation → ma trận 4×4.
 
-    ``T = [[R, t], [0, 0, 0, 1]]``
+    Dùng trong TF manager để biểu diễn vị trí tag trong world frame.
+
+    Kết quả:
+        T = [[R   t],
+             [0   1]]
+
+    Parameters
+    ----------
+    r_mat: Rotation matrix 3×3
+    t_vec: Translation vector (3,)
+
+    Returns
+    -------
+    Homogeneous matrix 4×4
     """
     t_result = np.eye(4)
     t_result[:3, :3] = r_mat

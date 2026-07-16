@@ -1,17 +1,20 @@
-"""Tag tracking state machine with lost-tag timeout.
+"""tracking/tag_tracker.py — State machine theo dõi trạng thái tag.
 
-State transitions::
+Vấn đề: Detection có thể bị gián đoạn (tag bị che, ra khỏi khung hình, nhiễu...)
+Nếu cứ mất tag là báo "không có pose" ngay thì sẽ gây giật, không ổn định.
 
-    SEARCHING
-       | valid detection
-       v
-    TRACKING
-       | tag absent longer than lost_timeout_s
-       v
-    LOST
-       | valid detection
-       v
-    TRACKING
+Giải pháp: State machine với 3 trạng thái:
+
+    SEARCHING ──→ TRACKING ──→ LOST
+        ↑                       │
+        └───────────────────────┘
+
+- SEARCHING: chưa thấy tag bao giờ hoặc đã quá timeout
+- TRACKING: đang bám tag ổn định
+- LOST: đã từng thấy tag nhưng mất tín hiệu quá lâu
+
+Chuyển TRACKING → LOST dựa trên age_s (thời gian từ lần cuối thấy tag).
+Nếu age_s > lost_timeout_s → LOST.
 """
 
 from __future__ import annotations
@@ -26,21 +29,24 @@ LOGGER = logging.getLogger(__name__)
 
 
 class TrackingState(Enum):
-    SEARCHING = "SEARCHING"
-    TRACKING = "TRACKING"
-    LOST = "LOST"
+    """3 trạng thái của tracker."""
+    SEARCHING = "SEARCHING"   # Chưa thấy tag
+    TRACKING = "TRACKING"     # Đang bám tag
+    LOST = "LOST"             # Đã mất tag
 
 
 class TagTracker:
-    """Tracks a single tag through time with explicit state transitions.
+    """TagTracker — State machine cho theo dõi tag.
 
     Parameters
     ----------
-    lost_timeout_s:
-        Seconds of no valid detection before transitioning to ``LOST``.
-    maximum_pose_jump_m:
-        Maximum allowed Euclidean translation jump between consecutive
-        frames (metres).  Poses exceeding this are treated as outliers.
+    lost_timeout_s: float
+        Thời gian (giây) không thấy tag trước khi chuyển TRACKING → LOST.
+        Nếu để quá thấp → dễ bị LOST do detection chập chờn.
+        Nếu để quá cao → chậm phản ứng khi tag thực sự mất.
+    maximum_pose_jump_m: float
+        Khoảng cách nhảy tối đa (mét) giữa 2 frame liên tiếp.
+        Nếu pose nhảy xa hơn → coi là outlier (nhiễu) → reject pose đó.
     """
 
     def __init__(
@@ -51,11 +57,12 @@ class TagTracker:
         self._lost_timeout_s = lost_timeout_s
         self._max_jump_m = maximum_pose_jump_m
 
-        self._state: TrackingState = TrackingState.SEARCHING
-        self._last_detection: TagDetection | None = None
-        self._last_pose: TagPose | None = None
-        self._last_seen_s: float = 0.0
-        self._age_s: float = 0.0
+        # Trạng thái nội bộ
+        self._state: TrackingState = TrackingState.SEARCHING  # Bắt đầu = SEARCHING
+        self._last_detection: TagDetection | None = None       # Detection gần nhất
+        self._last_pose: TagPose | None = None                 # Pose gần nhất
+        self._last_seen_s: float = 0.0                         # Lần cuối thấy tag
+        self._age_s: float = 0.0                               # Thời gian mất tag
 
     def update(
         self,
@@ -63,31 +70,28 @@ class TagTracker:
         poses: list[TagPose],
         now: float | None = None,
     ) -> TrackingResult:
-        """Update tracking state with the latest detections and poses.
+        """update() — Cập nhật trạng thái với frame mới nhất.
 
         Parameters
         ----------
-        detections:
-            Validated detections from the current frame.
-        poses:
-            Corresponding poses (same indices as detections, possibly empty).
-        now:
-            Current monotonic time.  Defaults to ``time.monotonic()``.
+        detections: Danh sách tag phát hiện được
+        poses: Danh sách pose tương ứng
+        now: Thời gian hiện tại (monotonic), None = tự động lấy
 
         Returns
         -------
-        The current ``TrackingResult``.
+        TrackingResult chứa: state, detection mới nhất, pose mới nhất, age_s
         """
         if now is None:
             now = time.monotonic()
 
-        # --- Pick best detection (first valid, by highest decision margin) ---
+        # --- Chọn detection tốt nhất (margin cao nhất) ---
         best_detection: TagDetection | None = None
         best_pose: TagPose | None = None
 
         if detections:
             best_detection = max(detections, key=lambda d: d.decision_margin)
-            # Find matching pose
+            # Tìm pose tương ứng với detection đó
             for p in poses:
                 if p.tag_id == best_detection.tag_id:
                     best_pose = p
@@ -95,54 +99,56 @@ class TagTracker:
 
         # --- State machine ---
         if self._state == TrackingState.SEARCHING:
+            # SEARCHING: chưa có tag → chờ detection đầu tiên
             if best_detection is not None:
                 self._enter_tracking(best_detection, best_pose, now)
-            # else stay SEARCHING
 
         elif self._state == TrackingState.TRACKING:
+            # TRACKING: đang bám tag
             if best_detection is not None:
-                # Check pose jump outlier
+                # Kiểm tra pose jump outlier
                 if best_pose is not None and self._last_pose is not None:
                     jump = _translation_distance(best_pose, self._last_pose)
                     if jump > self._max_jump_m:
+                        # Nhảy quá xa → reject pose (nhưng giữ detection)
                         LOGGER.debug(
                             "Pose jump %.3f m exceeds max %.3f m — outlier",
                             jump,
                             self._max_jump_m,
                         )
-                        best_pose = None  # reject outlier pose
-                    else:
-                        pass  # pose accepted
+                        best_pose = None
 
+                # Cập nhật detection và pose mới nhất
                 self._last_detection = best_detection
                 if best_pose is not None:
                     self._last_pose = best_pose
                 self._last_seen_s = now
                 self._age_s = 0.0
             else:
-                # Tag lost — check timeout
+                # Không thấy tag → tăng age_s
                 self._age_s = now - self._last_seen_s
                 if self._age_s > self._lost_timeout_s:
                     self._enter_lost(now)
 
         elif self._state == TrackingState.LOST:
+            # LOST: đã mất tag, chờ thấy lại
             if best_detection is not None:
                 self._enter_tracking(best_detection, best_pose, now)
             else:
                 self._age_s = now - self._last_seen_s
 
-        # --- Build result ---
         return TrackingResult(
-            state=self._state.value,
+            state=self._state.value,       # 'SEARCHING' | 'TRACKING' | 'LOST'
             detection=self._last_detection,
             pose=self._last_pose,
             age_s=self._age_s,
         )
 
-    # -- Internal transitions ---------------------------------------------------
+    # -- Chuyển trạng thái --
 
     def _enter_tracking(self, detection: TagDetection, pose: TagPose | None, now: float) -> None:
-        LOGGER.info("State: SEARCHING -> TRACKING (id=%d)", detection.tag_id)
+        """Chuyển → TRACKING."""
+        LOGGER.debug("State: SEARCHING -> TRACKING (id=%d)", detection.tag_id)
         self._state = TrackingState.TRACKING
         self._last_detection = detection
         self._last_pose = pose
@@ -150,13 +156,12 @@ class TagTracker:
         self._age_s = 0.0
 
     def _enter_lost(self, now: float) -> None:
-        LOGGER.info("State: TRACKING -> LOST (timeout=%.2f s)", self._lost_timeout_s)
+        """Chuyển → LOST."""
+        LOGGER.debug("State: TRACKING -> LOST (timeout=%.2f s)", self._lost_timeout_s)
         self._state = TrackingState.LOST
         self._last_detection = None
-        # Keep last_pose for debug, but it's marked stale by state=LOST
+        self._last_pose = None  # Xoá pose cũ — tránh dùng nhầm dữ liệu điều khiển
         self._age_s = now - self._last_seen_s
-
-    # -- Properties -------------------------------------------------------------
 
     @property
     def state(self) -> TrackingState:
@@ -172,8 +177,6 @@ class TagTracker:
 
 
 def _translation_distance(a: TagPose, b: TagPose) -> float:
-    """Euclidean distance between two pose translations."""
+    """Khoảng cách Euclid giữa 2 pose (chỉ tính translation)."""
+    import numpy as np
     return float(np.linalg.norm(a.translation_m - b.translation_m))
-
-
-import numpy as np  # noqa: E402
