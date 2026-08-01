@@ -67,6 +67,7 @@ def draw_detections(
     show_latency: bool = True,
     show_hud: bool = True,
     show_tag_info: bool = True,
+    show_decision_margin: bool = True,
     show_axes: bool = True,
 ) -> None:
     """draw_detections — Vẽ toàn bộ overlay lên frame.
@@ -98,7 +99,7 @@ def draw_detections(
         if show_tag_info:
             _draw_tag_outline(frame, det)  # Khung + góc
             _draw_tag_center(frame, det)   # Tâm
-            _draw_tag_label(frame, det)    # ID + margin
+            _draw_tag_label(frame, det, show_decision_margin)
 
         if show_axes and pose is not None:
             if camera_matrix is not None:
@@ -138,11 +139,17 @@ def _draw_tag_center(frame: np.ndarray, det: TagDetection) -> None:
     cv2.line(frame, (cx, cy - 6), (cx, cy + 6), _COLOR_GREEN, 1)
 
 
-def _draw_tag_label(frame: np.ndarray, det: TagDetection) -> None:
+def _draw_tag_label(
+    frame: np.ndarray,
+    det: TagDetection,
+    show_decision_margin: bool = True,
+) -> None:
     """Vẽ ID tag và decision margin phía trên tag."""
     x_min = int(np.min(det.corners_px[:, 0]))
     y_min = int(np.min(det.corners_px[:, 1]))
-    label = f"ID {det.tag_id}  d={det.decision_margin:.1f}"
+    label = f"ID {det.tag_id}"
+    if show_decision_margin:
+        label += f"  d={det.decision_margin:.1f}"
     cv2.putText(frame, label, (x_min, y_min - 8), _FONT, 0.5, _COLOR_GREEN, 2, cv2.LINE_AA)
 
 

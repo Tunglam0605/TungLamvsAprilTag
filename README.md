@@ -18,6 +18,7 @@
 - [Sơ đồ ghép nối module](#-sơ-đồ-ghép-nối-module)
 - [Giải thích từng module](#-giải-thích-từng-module)
 - [Pipeline xử lý](#-pipeline-xử-lý)
+- [Camera IP, RTSP và FFmpeg trên Raspberry Pi](#-camera-ip-rtsp-và-ffmpeg-trên-raspberry-pi)
 - [Cài đặt & Sử dụng](#-cài-đặt--sử-dụng)
 - [Cấu hình](#-cấu-hình)
 - [Thuật ngữ](#-thuật-ngữ)
@@ -76,6 +77,153 @@ Các điểm đã được gia cố để dùng ổn hơn trong pipeline robot/d
 - Phần render/debug view đã tách sang `visualization/debug_view.py`; `app.py` giữ vai trò điều phối chính.
 
 Giới hạn hiện tại: các kiểm tra trong repository là unit/integration test phần mềm. Chưa có hardware validation trong lần cập nhật này, nên không khẳng định kết quả với camera thật, ánh sáng thật hoặc robot thật nếu chưa chạy thực nghiệm.
+
+---
+
+## 📡 Camera IP, RTSP và FFmpeg trên Raspberry Pi
+
+Phần này mô tả cấu hình đang dùng khi Raspberry Pi nhận hình từ camera IP thay vì webcam USB.
+
+### Luồng video hiện tại
+
+Camera đang phát luồng sau qua mạng:
+
+```text
+rtsp://user:password@camera-ip:554/stream1
+```
+
+`stream1` không phải ảnh gốc từ cảm biến. Bên trong camera, ảnh được nén thành video **H.265/HEVC** rồi mới truyền bằng giao thức RTSP qua TCP:
+
+```text
+Cảm biến camera
+  -> Camera nén video H.265/HEVC
+  -> RTSP stream1 qua TCP
+  -> Raspberry Pi
+  -> FFmpeg giải mã thành frame BGR
+  -> AprilTag detector đọc ID
+  -> Terminal báo ID và FPS
+```
+
+H.265 (còn có tên kỹ thuật là **HEVC**) là codec do camera/NVR đặt trong mục như `Video Settings`, `Encoding`, `Compression` hoặc `Codec`. Có thể đổi sang H.264 nếu thiết bị hỗ trợ; H.264 thường nhẹ và tương thích hơn, còn H.265 tiết kiệm băng thông hơn nhưng giải mã nặng hơn.
+
+### Vì sao phải dùng FFmpeg?
+
+AprilTag chỉ xử lý ma trận pixel ảnh, ví dụ BGR `2560 x 1440 x 3`. Nó không hiểu URL RTSP, gói TCP hay video H.265 đã nén. Vì vậy luôn cần một thành phần tách luồng RTSP và giải mã video trước khi detector chạy.
+
+```text
+RTSP/TCP -> tách gói RTSP -> giải mã H.265 -> frame BGR -> AprilTag
+```
+
+`cv2.VideoCapture("rtsp://...")` cũng dùng một backend video như FFmpeg ở bên trong OpenCV. Với camera này, backend FFmpeg được đóng gói trong OpenCV gặp lỗi/đứng với luồng HEVC. Vì `ffplay` chạy ổn định hơn, dự án sử dụng **FFmpeg hệ thống trên Pi** làm tiến trình con để nhận RTSP, giải mã, giới hạn FPS và gửi frame BGR cho Python qua pipe.
+
+FFmpeg không phải là một bước trung gian dư thừa; nó là bộ chuyển đổi bắt buộc giữa video nén qua mạng và ảnh pixel mà OpenCV/AprilTag có thể xử lý.
+
+### So sánh với webcam USB
+
+| Khâu | Camera IP hiện tại | Webcam USB |
+|---|---|---|
+| Kết nối | Mạng, RTSP/TCP | Cắm trực tiếp USB |
+| Dữ liệu đầu vào | Video H.265 đã nén | Frame từ driver V4L2, thường YUYV hoặc MJPEG |
+| Thành phần đọc | FFmpeg hệ thống -> BGR | OpenCV `VideoCapture(index)` -> BGR |
+| Tải xử lý | Giải mã video 2K, chịu thêm mạng và buffer | Thường nhẹ hơn ở cùng độ phân giải |
+| Độ trễ/rủi ro | Có thể lỗi RTSP, timeout hoặc camera đóng phiên | Thường thấp hơn; rủi ro chính là cáp/driver USB |
+
+Hai hướng giống nhau từ thời điểm đã có frame BGR: cả hai cùng đi qua ảnh xám, AprilTag detector, lọc detection và báo ID. Khác biệt nằm hoàn toàn ở đoạn lấy và giải mã video đầu vào.
+
+### Có thể đọc thẳng mà không giải mã không?
+
+Có, nhưng chỉ khi camera cung cấp frame chưa nén. Một số webcam USB xuất dữ liệu `YUYV`/`YUV422` qua driver V4L2:
+
+```text
+Webcam USB -> USB -> frame YUYV chưa nén -> OpenCV -> đổi màu sang BGR
+```
+
+Trong trường hợp này không có bước giải mã codec H.264/H.265; OpenCV chỉ đổi định dạng màu YUYV sang BGR để detector sử dụng. Tuy nhiên cảm biến camera vẫn có xử lý nội bộ như demosaic và cân bằng trắng.
+
+Với camera IP đang dùng, không thể bỏ decoder vì `stream1` đã là H.265 trước khi rời camera:
+
+```text
+Camera IP -> H.265 đã nén -> RTSP/TCP -> Pi
+```
+
+Muốn AprilTag đọc được, H.265 bắt buộc phải được giải mã thành pixel bằng FFmpeg hoặc một decoder tương đương. Gọi `cv2.VideoCapture("rtsp://...")` không loại bỏ bước đó; OpenCV chỉ dùng decoder nằm bên trong nó.
+
+Một số camera công nghiệp GigE Vision hoặc USB3 Vision có thể xuất raw image qua mạng/USB. Đổi lại, băng thông rất lớn: ảnh `2560x1440`, YUYV, `15 FPS` cần khoảng `110 MB/s` (gần 1 Gbps). Vì vậy camera IP RTSP thông thường gần như luôn nén H.264/H.265 trước khi truyền.
+
+### Cấu hình chạy headless trên Pi
+
+`config/pi_rtsp_display.toml` được dùng cho camera IP. Cấu hình vận hành hiện tại ưu tiên độ chi tiết cho tag ở xa và giảm tải Pi:
+
+```toml
+[camera]
+source = "rtsp://user:password@camera-ip:554/stream1"
+width = 2560
+height = 1440
+fps = 2
+
+[display]
+enabled = false
+
+[console]
+report_ids = true
+```
+
+FFmpeg giữ frame `2560x1440`, nhưng chỉ chuyển tối đa 2 frame mỗi giây vào pipeline. Không mở cửa sổ OpenCV; terminal chỉ báo khi danh sách ID thay đổi, ví dụ:
+
+```text
+AprilTag IDs: 4 | FPS 2.0
+AprilTag IDs: none | FPS 2.0
+```
+
+Chạy trên Pi:
+
+```bash
+cd ~/TLAT_run2
+source .venv/bin/activate
+python -m tunglam_apriltag --config config/pi_rtsp_display.toml
+```
+
+### Lưu ý khi đọc tag ở xa
+
+Tag `50 x 50 cm` ở khoảng cách 10 m chỉ chiếm một phần nhỏ ảnh. Độ phân giải đầu vào và góc nhìn/lens quan trọng hơn FPS. Dùng ảnh 2K giúp tag có nhiều pixel hơn; giảm FPS xuống 2 Hz giúp Pi có thời gian giải mã và nhận diện. `quad_decimate = 2.0` vẫn giảm ảnh nội bộ trước khi detect để giữ tải xử lý ở mức phù hợp.
+
+---
+
+## 🖥️ WebUI giám sát nhiều camera
+
+Ngoài cửa sổ OpenCV trên desktop, dự án có WebUI để vận hành hệ thống nhiều
+camera trên Raspberry Pi hoặc máy chủ nội bộ. Mỗi camera chạy pipeline độc lập,
+áp dụng chính sách ID tag riêng và ghi audit event vào SQLite: camera nào, khu
+vực nào, thấy ID nào, lúc nào và với decision margin bao nhiêu. Có thể thêm,
+sửa, xóa camera và gán danh sách ID trực tiếp trên giao diện.
+
+Tạo cấu hình riêng (không commit nếu URL RTSP chứa mật khẩu):
+
+```bash
+cp config/monitoring.example.toml config/monitoring.toml
+export APRILTAG_WEBUI_TOKEN="mot-ma-truy-cap-dai-va-rieng"
+export APRILTAG_CAMERA_ADMIN_TOKEN="ma-quan-tri-camera-rieng"
+tunglam-apriltag-webui --config config/monitoring.toml --database data/warehouse.db
+```
+
+Trên Windows PowerShell, thay hai lệnh đầu bằng:
+
+```powershell
+Copy-Item config/monitoring.example.toml config/monitoring.toml
+$env:APRILTAG_WEBUI_TOKEN = "mot-ma-truy-cap-dai-va-rieng"
+$env:APRILTAG_CAMERA_ADMIN_TOKEN = "ma-quan-tri-camera-rieng"
+tunglam-apriltag-webui --config config/monitoring.toml --database data/warehouse.db
+```
+
+Mặc định WebUI chỉ nghe tại `127.0.0.1:8080`; mở `http://127.0.0.1:8080`
+và đăng nhập bằng token. Khi cần truy cập từ LAN, đặt `bind = "0.0.0.0"`
+trong `[webui]` và chỉ dùng mạng tin cậy hoặc reverse proxy HTTPS.
+Mục Quản lý camera yêu cầu đăng nhập quản trị riêng bằng
+`APRILTAG_CAMERA_ADMIN_TOKEN`. Nếu biến này chưa được đặt, hệ thống dùng lại
+`APRILTAG_WEBUI_TOKEN` để tương thích với cấu hình cũ.
+
+Trong từng `[[cameras]]`, `tag_ids = [0, 4, 12]` nghĩa là camera đó chỉ quan
+sát các mã 0, 4 và 12. `tag_ids = []` hiển thị mọi mã phát hiện được.
 
 ---
 

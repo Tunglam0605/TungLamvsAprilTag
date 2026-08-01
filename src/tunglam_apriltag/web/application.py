@@ -1,0 +1,161 @@
+"""Application service that joins monitoring, warehouse state and persistence."""
+
+from __future__ import annotations
+
+import hmac
+from pathlib import Path
+from typing import Any
+
+from tunglam_apriltag import __version__
+from tunglam_apriltag.web.event_store import WarehouseEventStore
+from tunglam_apriltag.web.monitoring import (
+    CameraMonitorManager,
+    MonitoringConfig,
+    load_monitoring_config,
+    monitoring_config_from_mapping,
+    monitoring_config_to_mapping,
+    save_monitoring_config,
+)
+from tunglam_apriltag.web.presence import TagPresenceIndex
+from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
+
+
+def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
+    camera_ids = tuple(tag_id for camera in config.cameras for tag_id in camera.tag_ids)
+    return (*config.warehouse.tag_ids(), *camera_ids)
+
+
+class WebUiApplication:
+    """Authenticated application service; it has no HTTP or HTML dependency."""
+
+    def __init__(
+        self,
+        config_path: Path | str,
+        token: str,
+        session_seconds: int = 1800,
+        database_path: Path | str = "data/warehouse.db",
+        output_token: str | None = None,
+        camera_admin_token: str | None = None,
+    ) -> None:
+        self.config_path = Path(config_path).resolve()
+        self.output_token = output_token or token
+        self.sessions = SessionStore(token, session_seconds)
+        self.camera_admin_sessions = SessionStore(
+            camera_admin_token or token,
+            session_seconds,
+            cookie_name=CAMERA_ADMIN_COOKIE,
+        )
+        self.event_store = WarehouseEventStore(database_path)
+        config = load_monitoring_config(self.config_path)
+        self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
+        self.manager = CameraMonitorManager(config, self._record_observation)
+
+    def start(self) -> None:
+        self.manager.start()
+
+    def close(self) -> None:
+        self.manager.close()
+        self.event_store.close()
+
+    def authorized(self, cookie_header: str | None) -> bool:
+        return self.sessions.authorized(cookie_header)
+
+    def login(self, token: Any, client_ip: str) -> str | None:
+        return self.sessions.login(token, client_ip)
+
+    def camera_authorized(self, cookie_header: str | None) -> bool:
+        return self.camera_admin_sessions.authorized(cookie_header)
+
+    def camera_login(self, token: Any, client_ip: str) -> str | None:
+        return self.camera_admin_sessions.login(token, client_ip)
+
+    def logout(self, cookie_header: str | None) -> None:
+        self.sessions.logout(cookie_header)
+        self.camera_admin_sessions.logout(cookie_header)
+
+    def cookie_header(self, session_id: str, *, clear: bool = False) -> str:
+        return self.sessions.cookie_header(session_id, clear=clear)
+
+    def camera_cookie_header(self, session_id: str, *, clear: bool = False) -> str:
+        return self.camera_admin_sessions.cookie_header(session_id, clear=clear)
+
+    def config(self, *, include_camera_sources: bool = True) -> dict[str, Any]:
+        mapping = monitoring_config_to_mapping(self.manager.config)
+        if not include_camera_sources:
+            for camera in mapping["cameras"]:
+                camera["source"] = ""
+        return mapping
+
+    def status(self) -> dict[str, Any]:
+        cameras = self.manager.status()
+        return {
+            "version": __version__,
+            "cameras": cameras,
+            "warehouse": self._warehouse_status(cameras),
+            "recent_events": self.event_store.recent(15),
+        }
+
+    def output_status(self) -> dict[str, object]:
+        """Public matrix contract, deliberately without tag or camera identifiers."""
+        return self._warehouse_status(self.manager.status())
+
+    def output_authorized(self, token: str | None) -> bool:
+        return bool(token) and hmac.compare_digest(token, self.output_token)
+
+    def save_cameras(
+        self,
+        payload: dict[str, Any],
+        *,
+        include_camera_sources: bool = True,
+    ) -> dict[str, Any]:
+        """Persist camera and warehouse settings from the authenticated WebUI."""
+        current = self.manager.config
+        current_mapping = monitoring_config_to_mapping(current)
+        cameras = payload.get("cameras", current_mapping["cameras"])
+        if not isinstance(cameras, list):
+            raise ValueError("Request must contain a cameras list")
+        warehouse = payload.get("warehouse", current_mapping["warehouse"])
+        candidate = monitoring_config_from_mapping({
+            "webui": {
+                "bind": current.bind,
+                "port": current.port,
+                "event_cooldown_s": current.event_cooldown_s,
+                "presence_timeout_s": current.presence_timeout_s,
+            },
+            "cameras": cameras,
+            "warehouse": warehouse,
+        })
+        save_monitoring_config(self.config_path, candidate)
+        self.presence.configure(candidate.presence_timeout_s, _configured_tag_ids(candidate))
+        if candidate.cameras == current.cameras:
+            self.manager.update_config(candidate)
+        else:
+            self.manager.replace_config(candidate)
+        mapping = monitoring_config_to_mapping(candidate)
+        if not include_camera_sources:
+            for camera in mapping["cameras"]:
+                camera["source"] = ""
+        return mapping
+
+    def jpeg_for(self, camera_id: str) -> bytes | None:
+        return self.manager.jpeg_for(camera_id)
+
+    def source_jpeg_for(self, camera_id: str) -> bytes | None:
+        return self.manager.source_jpeg_for(camera_id)
+
+    def snapshot_for(self, camera_id: str):
+        return self.manager.snapshot_for(camera_id)
+
+    def add_preview_client(self, camera_id: str, delta: int) -> bool:
+        return self.manager.add_preview_client(camera_id, delta)
+
+    def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
+        return self.presence.warehouse_snapshot(
+            self.manager.config.warehouse,
+            self.manager.config.cameras,
+            {camera["id"]: camera["state"] for camera in cameras},
+        )
+
+    def _record_observation(self, camera: Any, detection: Any) -> None:
+        self.presence.observe(detection)
+        self.event_store.record(camera, detection)

@@ -1,0 +1,521 @@
+"""Tests for the authenticated multi-camera warehouse monitor server."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import numpy as np
+import pytest
+
+from tunglam_apriltag.models import TagDetection
+from tunglam_apriltag.web import monitoring
+from tunglam_apriltag.web.assets import load_asset
+from tunglam_apriltag.web.event_store import WarehouseEventStore
+from tunglam_apriltag.web.monitoring import (
+    CameraConfig,
+    CameraMonitorManager,
+    load_monitoring_config,
+    monitoring_config_from_mapping,
+    save_monitoring_config,
+)
+from tunglam_apriltag.web.presence import TagPresenceIndex
+from tunglam_apriltag.webui import PAGE, WebUiApplication, make_handler
+
+
+def _camera_payload(camera_id: str = "gate-a") -> dict:
+    return {
+        "id": camera_id,
+        "label": "Cổng A",
+        "zone": "Nhập hàng",
+        "source": "rtsp://example.invalid/stream1",
+        "width": 1280,
+        "height": 720,
+        "fps": 5,
+        "enabled": False,
+        "tag_ids": [4, 12],
+    }
+
+
+class TestMonitoringConfig:
+    def test_round_trip_preserves_camera_policy(self, tmp_path: pathlib.Path) -> None:
+        path = tmp_path / "monitoring.toml"
+        config = monitoring_config_from_mapping({
+            "webui": {"bind": "127.0.0.1", "port": 8080},
+            "event_cooldown_s": 12.0,
+            "cameras": [_camera_payload()],
+        })
+
+        save_monitoring_config(path, config)
+        restored = load_monitoring_config(path)
+
+        assert restored.event_cooldown_s == 12.0
+        assert restored.cameras[0].zone == "Nhập hàng"
+        assert restored.cameras[0].tag_ids == (4, 12)
+        assert restored.cameras[0].accepts(4)
+        assert not restored.cameras[0].accepts(99)
+
+    def test_camera_id_and_tag_ids_are_validated(self) -> None:
+        payload = _camera_payload()
+        payload["id"] = "not valid"
+        with pytest.raises(ValueError, match="camera.id"):
+            monitoring_config_from_mapping({"cameras": [payload]})
+
+        payload = _camera_payload()
+        payload["tag_ids"] = [4, 4]
+        with pytest.raises(ValueError, match="duplicates"):
+            monitoring_config_from_mapping({"cameras": [payload]})
+
+        payload = _camera_payload()
+        payload["fps"] = 12
+        with pytest.raises(ValueError, match="configured presets"):
+            monitoring_config_from_mapping({"cameras": [payload]})
+
+        payload = _camera_payload()
+        payload["roi"] = {"x": 0.8, "y": 0.0, "width": 0.3, "height": 1.0}
+        with pytest.raises(ValueError, match="inside the source frame"):
+            monitoring_config_from_mapping({"cameras": [payload]})
+
+    def test_camera_roi_is_normalised_and_converts_to_pixel_bounds(self) -> None:
+        payload = _camera_payload()
+        payload["roi"] = {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.4}
+        camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+
+        assert camera.roi_bounds((720, 1280, 3)) == (128, 144, 768, 432)
+
+    def test_preview_clients_survive_an_roi_configuration_restart(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        created: list[object] = []
+
+        class FakeWorker:
+            def __init__(self, config: CameraConfig, *_: object) -> None:
+                self.config = config
+                self.preview_clients = 0
+                created.append(self)
+
+            def add_preview_client(self, delta: int) -> None:
+                self.preview_clients = max(0, self.preview_clients + delta)
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def join(self) -> None:
+                pass
+
+        monkeypatch.setattr(monitoring, "CameraWorker", FakeWorker)
+        payload = _camera_payload()
+        payload["enabled"] = True
+        config = monitoring_config_from_mapping({"cameras": [payload]})
+        manager = CameraMonitorManager(config)
+        manager.start()
+
+        assert manager.add_preview_client("gate-a", 1)
+        changed_payload = dict(payload)
+        changed_payload["roi"] = {
+            "x": 0.1,
+            "y": 0.2,
+            "width": 0.5,
+            "height": 0.4,
+        }
+        changed_config = monitoring_config_from_mapping({
+            "cameras": [changed_payload],
+        })
+        manager.replace_config(changed_config)
+
+        assert len(created) == 2
+        assert created[-1].preview_clients == 1
+
+    def test_reconfigure_restarts_only_the_changed_camera(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        created: list[object] = []
+
+        class FakeWorker:
+            def __init__(self, config: CameraConfig, *_: object) -> None:
+                self.config = config
+                self.started = False
+                self.stopped = False
+                self.joined = False
+                created.append(self)
+
+            def add_preview_client(self, _delta: int) -> None:
+                pass
+
+            def start(self) -> None:
+                self.started = True
+
+            def stop(self) -> None:
+                self.stopped = True
+
+            def join(self) -> None:
+                self.joined = True
+
+        monkeypatch.setattr(monitoring, "CameraWorker", FakeWorker)
+        gate_a = _camera_payload("gate-a")
+        gate_a["enabled"] = True
+        gate_b = _camera_payload("gate-b")
+        gate_b["enabled"] = True
+        config = monitoring_config_from_mapping({"cameras": [gate_a, gate_b]})
+        manager = CameraMonitorManager(config)
+        manager.start()
+        old_gate_a = manager._workers["gate-a"]
+        old_gate_b = manager._workers["gate-b"]
+
+        changed_gate_a = dict(gate_a)
+        changed_gate_a["fps"] = 10
+        changed_config = monitoring_config_from_mapping({
+            "cameras": [changed_gate_a, gate_b],
+        })
+        manager.replace_config(changed_config)
+
+        assert len(created) == 3
+        assert old_gate_a.stopped
+        assert old_gate_a.joined
+        assert manager._workers["gate-a"] is not old_gate_a
+        assert manager._workers["gate-a"].started
+        assert manager._workers["gate-b"] is old_gate_b
+        assert not old_gate_b.stopped
+        assert not old_gate_b.joined
+
+    def test_worker_retries_when_initial_camera_open_fails(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        attempts = 0
+        reconnected = threading.Event()
+
+        class FakeCamera:
+            def __init__(self, **_: object) -> None:
+                self.released = threading.Event()
+
+            def __enter__(self):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise RuntimeError("camera was offline at startup")
+                reconnected.set()
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                self.release()
+
+            def __iter__(self):
+                yield np.zeros((48, 64, 3), dtype=np.uint8), time.monotonic()
+                self.released.wait(timeout=2)
+
+            def release(self) -> None:
+                self.released.set()
+
+        monkeypatch.setattr(monitoring, "OpencvCamera", FakeCamera)
+        payload = _camera_payload()
+        payload["enabled"] = True
+        camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+        worker = monitoring.CameraWorker(
+            camera,
+            event_cooldown_s=10.0,
+            observation_callback=None,
+            reconnect_delay_s=0.01,
+        )
+        capture_thread = threading.Thread(target=worker._capture_frames)
+        capture_thread.start()
+        try:
+            assert reconnected.wait(timeout=1)
+            deadline = time.monotonic() + 1
+            while worker._latest_frame is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert worker._latest_frame is not None
+            assert attempts >= 2
+            assert capture_thread.is_alive()
+        finally:
+            worker.stop()
+            capture_thread.join(timeout=1)
+        assert not capture_thread.is_alive()
+
+    def test_worker_shutdown_interrupts_initial_open_retry_wait(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        failed = threading.Event()
+
+        class OfflineCamera:
+            def __init__(self, **_: object) -> None:
+                pass
+
+            def __enter__(self):
+                failed.set()
+                raise RuntimeError("camera remains offline")
+
+            def __exit__(self, *_: object) -> None:
+                pass
+
+            def release(self) -> None:
+                pass
+
+        monkeypatch.setattr(monitoring, "OpencvCamera", OfflineCamera)
+        payload = _camera_payload()
+        payload["enabled"] = True
+        camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+        worker = monitoring.CameraWorker(
+            camera,
+            event_cooldown_s=10.0,
+            observation_callback=None,
+            reconnect_delay_s=30.0,
+        )
+        capture_thread = threading.Thread(target=worker._capture_frames)
+        capture_thread.start()
+        try:
+            assert failed.wait(timeout=1)
+        finally:
+            worker.stop()
+            capture_thread.join(timeout=1)
+
+        assert not capture_thread.is_alive()
+
+    def test_warehouse_grid_generates_ids_and_persists_manual_corrections(
+        self, tmp_path: pathlib.Path,
+    ) -> None:
+        path = tmp_path / "monitoring.toml"
+        config = monitoring_config_from_mapping({
+            "warehouse": {
+                "rows": 2,
+                "columns": 3,
+                "start_tag_id": 10,
+                "cells": [{"row": 1, "column": 2, "tag_id": 99}],
+            },
+        })
+
+        assert config.warehouse.tag_ids() == (10, 99, 12, 13, 14, 15)
+        save_monitoring_config(path, config)
+        restored = load_monitoring_config(path)
+
+        assert restored.warehouse.rows == 2
+        assert restored.warehouse.tag_ids() == (10, 99, 12, 13, 14, 15)
+
+    def test_warehouse_grid_rejects_duplicate_final_tag_ids(self) -> None:
+        with pytest.raises(ValueError, match="must be unique"):
+            monitoring_config_from_mapping({
+                "warehouse": {
+                    "rows": 1,
+                    "columns": 2,
+                    "start_tag_id": 10,
+                    "cells": [{"row": 1, "column": 1, "tag_id": 11}],
+                },
+            })
+
+
+class TestWarehouseEventStore:
+    def test_records_recent_accepted_observation(self, tmp_path: pathlib.Path) -> None:
+        store = WarehouseEventStore(tmp_path / "warehouse.db")
+        camera = CameraConfig(
+            camera_id="gate-a",
+            label="Cổng A",
+            zone="Nhập hàng",
+            source="rtsp://example.invalid/stream1",
+        )
+        detection = TagDetection(
+            family="tag36h11",
+            tag_id=4,
+            corners_px=np.zeros((4, 2)),
+            center_px=np.zeros(2),
+            hamming=0,
+            decision_margin=88.5,
+            captured_at_s=0.0,
+        )
+
+        store.record(camera, detection)
+        events = store.recent()
+        store.close()
+
+        assert events[0]["camera_id"] == "gate-a"
+        assert events[0]["zone"] == "Nhập hàng"
+        assert events[0]["tag_id"] == 4
+        assert events[0]["decision_margin"] == 88.5
+
+
+class TestTagPresenceIndex:
+    def test_aggregates_known_tags_without_camera_details(self) -> None:
+        index = TagPresenceIndex(3.0, [4, 12])
+        before = index.snapshot()
+        assert before["tags"] == [
+            {"id": 4, "present": False, "updated_at": None},
+            {"id": 12, "present": False, "updated_at": None},
+        ]
+
+        index.observe(TagDetection(
+            family="tag36h11", tag_id=4, corners_px=np.zeros((4, 2)),
+            center_px=np.zeros(2), hamming=0, decision_margin=88.5, captured_at_s=0.0,
+        ))
+        after = index.snapshot()
+        assert after["tags"][0]["id"] == 4
+        assert after["tags"][0]["present"] is True
+        assert "camera_id" not in after["tags"][0]
+
+    def test_reconfigure_replaces_removed_warehouse_ids(self) -> None:
+        index = TagPresenceIndex(3.0, [4, 12])
+        index.configure(3.0, [12, 99])
+
+        assert [tag["id"] for tag in index.snapshot()["tags"]] == [12, 99]
+
+
+class TestWebUi:
+    def test_page_exposes_camera_operations_and_audit_events(self) -> None:
+        assert 'id="cameraZone"' in PAGE
+        assert 'id="eventList"' in PAGE
+        assert 'id="cameraDirectory"' in PAGE
+        assert 'id="detailPreview"' in PAGE
+        assert 'id="warehouseForm"' in PAGE
+        assert 'id="roiReset"' in PAGE
+        assert 'id="roiSetup"' in PAGE
+        assert 'id="roiFinish"' in PAGE
+        assert '<script type="module" src="/assets/app.js"></script>' in PAGE
+        assert "onclick=" not in PAGE
+        assert "<style" not in PAGE
+
+        asset = load_asset("camera-detail.js")
+        assert asset is not None
+        source, content_type = asset
+        javascript = source.decode("utf-8")
+        assert content_type == "text/javascript; charset=utf-8"
+        assert "export class CameraDetail" in javascript
+        assert 'this.mode = "idle"' in javascript
+        assert 'this.mode = "selecting"' in javascript
+        assert "/snapshot.jpg" in javascript
+        assert "pointerdown" in javascript
+        assert "draftRoi" in javascript
+        assert "this.resetButton.hidden = !selecting" in javascript
+        assert javascript.count('this.setupButton.addEventListener("click"') == 1
+        assert javascript.count('this.resetButton.addEventListener("click"') == 1
+
+        stream_asset = load_asset("camera-stream.js")
+        assert stream_asset is not None
+        stream_source = stream_asset[0].decode("utf-8")
+        assert "/stream.mjpg" in stream_source
+        assert "activeCameraIds" in stream_source
+
+    def test_authenticated_config_save_restarts_empty_worker_set(
+        self,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+            camera_admin_token="camera-admin-token-is-separate",
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(application))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with pytest.raises(HTTPError) as error:
+                urlopen(f"{base_url}/api/status", timeout=3)
+            assert error.value.code == 401
+
+            login = Request(
+                f"{base_url}/api/auth/login",
+                data=json.dumps({"token": "test-token-is-long-enough"}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(login, timeout=3) as response:
+                cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+
+            save_payload = json.dumps({
+                "cameras": [_camera_payload()],
+                "warehouse": {
+                    "rows": 1,
+                    "columns": 2,
+                    "start_tag_id": 4,
+                    "cells": [{"row": 1, "column": 2, "tag_id": 12}],
+                },
+            }).encode()
+            unauthorized_save = Request(
+                f"{base_url}/api/config",
+                data=save_payload,
+                headers={"Content-Type": "application/json", "Cookie": cookie},
+            )
+            with pytest.raises(HTTPError) as error:
+                urlopen(unauthorized_save, timeout=3)
+            assert error.value.code == 403
+
+            camera_login = Request(
+                f"{base_url}/api/auth/camera/login",
+                data=json.dumps({"token": "camera-admin-token-is-separate"}).encode(),
+                headers={"Content-Type": "application/json", "Cookie": cookie},
+            )
+            with urlopen(camera_login, timeout=3) as response:
+                camera_cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+
+            save = Request(
+                f"{base_url}/api/config",
+                data=save_payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": f"{cookie}; {camera_cookie}",
+                },
+            )
+            with urlopen(save, timeout=3) as response:
+                saved = json.loads(response.read())
+
+            assert saved["cameras"][0]["zone"] == "Nhập hàng"
+            assert saved["cameras"][0]["source"].startswith("rtsp://")
+            assert load_monitoring_config(config_path).cameras[0].tag_ids == (4, 12)
+
+            redacted_config = Request(
+                f"{base_url}/api/config",
+                headers={"Cookie": cookie},
+            )
+            with urlopen(redacted_config, timeout=3) as response:
+                redacted = json.loads(response.read())
+            assert redacted["cameras"][0]["source"] == ""
+
+            output = Request(
+                f"{base_url}/api/v1/tags/status",
+                headers={"X-Output-Token": "test-token-is-long-enough"},
+            )
+            with urlopen(output, timeout=3) as response:
+                output_body = json.loads(response.read())
+            assert output_body == {
+                "generated_at": output_body["generated_at"],
+                "rows": 1,
+                "columns": 2,
+                "matrix": [["UNKNOWN", "UNKNOWN"]],
+            }
+            assert "tags" not in output_body
+            assert "id" not in json.dumps(output_body)
+
+            stream = Request(
+                f"{base_url}/api/cameras/gate-a/stream.mjpg",
+                headers={"Cookie": cookie},
+            )
+            with pytest.raises(HTTPError) as error:
+                urlopen(stream, timeout=3)
+            assert error.value.code == 404
+
+            with urlopen(f"{base_url}/assets/company-logo.png", timeout=3) as response:
+                assert response.headers["Content-Type"] == "image/png"
+                assert response.read(8).startswith(b"\x89PNG")
+
+            with urlopen(f"{base_url}/assets/camera-detail.js", timeout=3) as response:
+                assert response.headers["Content-Type"] == (
+                    "text/javascript; charset=utf-8"
+                )
+                assert b"export class CameraDetail" in response.read()
+
+            with urlopen(f"{base_url}/assets/camera-access.js", timeout=3) as response:
+                assert response.headers["Content-Type"] == (
+                    "text/javascript; charset=utf-8"
+                )
+                assert b"export class CameraAccess" in response.read()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            application.close()

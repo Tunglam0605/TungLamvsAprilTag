@@ -95,6 +95,7 @@ class PipelineContext:
     tracker: TagTracker
     tf_manager: TfManager
     fps_counter: _FpsCounter
+    console_last_ids: tuple[int, ...] | None = None
 
 
 @dataclass
@@ -158,6 +159,7 @@ def build_pipeline(config_path: str | None,
     # --- Bước 2: Mở camera ---
     camera = OpencvCamera(
         index=config.camera_index,
+        source=config.camera_source,
         width=config.camera_width,
         height=config.camera_height,
         fps=config.camera_fps,
@@ -382,6 +384,13 @@ def process_frame(
     fps = fsc.fps
     latency_ms = latency_s * 1000.0
 
+    if ctx.config.console_report_ids:
+        detected_ids = tuple(det.tag_id for det in detections)
+        if detected_ids != ctx.console_last_ids:
+            ids_text = ", ".join(str(tag_id) for tag_id in detected_ids) or "none"
+            LOGGER.info("AprilTag IDs: %s | FPS %.1f", ids_text, fps)
+            ctx.console_last_ids = detected_ids
+
     LOGGER.debug(
         "Frame %d: %d detection(s), %d pose(s), FPS=%.1f, latency=%.1f ms",
         packet.sequence, len(detections), len(observations), fps, latency_ms,
@@ -460,6 +469,7 @@ def _make_final_view(
         dist_coeffs=ctx.calibration.dist_coeffs if ctx.calibration is not None else None,
         show_fps=ctx.config.display_show_fps,
         show_latency=ctx.config.display_show_latency,
+        show_decision_margin=ctx.config.display_show_decision_margin,
     )
     return display_frame
 

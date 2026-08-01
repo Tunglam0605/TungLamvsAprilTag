@@ -59,6 +59,7 @@ class AppConfig:
     camera_width: int = 640          # Chiều rộng ảnh (pixel)
     camera_height: int = 480         # Chiều cao ảnh (pixel)
     camera_fps: int = 30             # Số khung hình/giây mong muốn
+    camera_source: str = ""          # Nguồn camera tùy chọn: để trống = dùng index, hoặc RTSP URL
 
     # -- AprilTag ----------------------------------------------------------------
     # Thông số cho detector
@@ -87,6 +88,10 @@ class AppConfig:
     display_show_fps: bool = True     # Hiện FPS trên màn hình
     display_show_latency: bool = True # Hiện độ trễ trên màn hình
     display_show_steps: bool = True   # Hiện 4 bước xử lý: raw, grayscale, detection, final
+    display_show_decision_margin: bool = True
+
+    # -- Console ----------------------------------------------------------------
+    console_report_ids: bool = False  # In ID tag thay đổi ra terminal
 
 
 # ---------------------------------------------------------------------------
@@ -131,6 +136,7 @@ def make_default_config() -> str:
     # Cấu trúc sections: mỗi section là một dict con
     sections: dict[str, dict[str, Any]] = {
         "camera": {
+            "source": "",
             "index": 0,
             "width": 640,
             "height": 480,
@@ -156,6 +162,10 @@ def make_default_config() -> str:
             "show_fps": True,
             "show_latency": True,
             "show_steps": True,
+            "show_decision_margin": True,
+        },
+        "console": {
+            "report_ids": False,
         },
     }
 
@@ -216,6 +226,7 @@ def _merge(raw: dict[str, Any]) -> AppConfig:
         kwargs[name] = raw.get(section, {}).get(key, dataclasses.MISSING)
 
     # -- Parse từng section --
+    _get("camera", "source", "camera_source")
     _get("camera", "index")
     _get("camera", "width", "camera_width")
     _get("camera", "height", "camera_height")
@@ -238,6 +249,8 @@ def _merge(raw: dict[str, Any]) -> AppConfig:
     _get("display", "show_fps", "display_show_fps")
     _get("display", "show_latency", "display_show_latency")
     _get("display", "show_steps", "display_show_steps")
+    _get("display", "show_decision_margin", "display_show_decision_margin")
+    _get("console", "report_ids", "console_report_ids")
 
     # Loại bỏ các giá trị MISSING (không có trong TOML) — giữ default từ AppConfig
     present = {k: v for k, v in kwargs.items() if v is not dataclasses.MISSING}

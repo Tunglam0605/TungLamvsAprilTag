@@ -1,0 +1,49 @@
+# Copy to config/monitoring.toml, then add cameras from the WebUI or edit here.
+# Do not commit monitoring.toml when RTSP URLs include credentials.
+
+[webui]
+# Keep loopback-only unless the Pi is behind a trusted LAN, SSH tunnel, or HTTPS proxy.
+bind = "127.0.0.1"
+port = 8080
+
+# At most one audit event per camera/tag during this interval.
+event_cooldown_s = 10.0
+
+# An ID becomes absent after it has not been seen by any camera for this time.
+presence_timeout_s = 3.0
+
+# Optional warehouse map. The WebUI can generate this grid and store only the
+# cells whose physical tag was deliberately changed from the default sequence.
+[warehouse]
+rows = 4
+columns = 6
+start_tag_id = 1
+
+# Example: row 2, column 3 uses tag 42 instead of the sequential value.
+# [[warehouse.cells]]
+# row = 2
+# column = 3
+# tag_id = 42
+
+[[cameras]]
+id = "gate-a"
+label = "Cổng A"
+zone = "Cổng nhập hàng"
+source = "rtsp://user:password@camera-ip:554/stream1"
+width = 1280
+height = 720
+fps = 15
+enabled = true
+# This camera displays only these IDs. Use [] to display every detected tag.
+tag_ids = [0, 4, 12]
+family = "tag36h11"
+threads = 1
+quad_decimate = 1.0
+refine_edges = false
+minimum_decision_margin = 35.0
+# Normalised ROI: detector processes only this region of the full frame.
+# 0/0/1/1 means the complete image; values are fractions, not pixels.
+roi_x = 0.0
+roi_y = 0.0
+roi_width = 1.0
+roi_height = 1.0

@@ -2,6 +2,7 @@
 # Copy this file to config/camera.local.toml and adjust for your hardware.
 #
 # [camera]
+# source = ""  # Empty = use webcam index. Example RTSP: "rtsp://user:password@camera-ip:554/stream1"
 # index = 0
 # width = 640
 # height = 480

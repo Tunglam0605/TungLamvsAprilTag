@@ -24,11 +24,16 @@ Thumbs.db
 
 # Config overrides
 config/*.local.toml
+config/monitoring.toml
+config/*rtsp*.toml
+/pi_rtsp_display.toml
 !config/default.toml
 !config/camera.example.toml
 !config/tags.local.example.toml
+!config/monitoring.example.toml
 
 # Test artifacts
+.coverage
 tests/fixtures/*.jpg
 tests/fixtures/*.png
 !tests/fixtures/.gitkeep
@@ -36,6 +41,11 @@ tests/fixtures/*.png
 # Logs
 *.log
 logs/
+
+# Warehouse observation history
+data/*.db
+data/*.db-shm
+data/*.db-wal
 
 # Calibration files (user-specific)
 calibration/*.toml

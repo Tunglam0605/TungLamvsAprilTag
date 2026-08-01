@@ -8,6 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from tunglam_apriltag.camera import opencv_camera
 from tunglam_apriltag.camera.opencv_camera import OpencvCamera
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.models import FramePacket
@@ -106,6 +107,33 @@ class TestCameraSimulated:
         cam = OpencvCamera(index=9999)
         with pytest.raises(RuntimeError):
             cam.open()
+
+    def test_failed_camera_open_releases_capture(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A failed initial connection must not leak the native capture handle."""
+
+        class ClosedCapture:
+            def __init__(self) -> None:
+                self.released = False
+
+            def set(self, *_: object) -> bool:
+                return False
+
+            def isOpened(self) -> bool:  # noqa: N802 - mirrors OpenCV API
+                return False
+
+            def release(self) -> None:
+                self.released = True
+
+        capture = ClosedCapture()
+        monkeypatch.setattr(opencv_camera.cv2, "VideoCapture", lambda *_: capture)
+        camera = OpencvCamera(index=9999)
+
+        with pytest.raises(RuntimeError, match="Failed to open"):
+            camera.open()
+
+        assert capture.released
 
     def test_opencv_camera_iterator_retries_transient_read_failure(self) -> None:
         """A single failed read should not stop the capture iterator."""

@@ -10,8 +10,8 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 dependencies = [
-    "numpy>=1.24",
-    "opencv-python>=4.8",
+    "numpy>=1.24,<2",
+    "opencv-python>=4.8,<5",
     "pupil-apriltags>=1.0",
     "tomli>=2.0; python_version < '3.11'",
 ]
@@ -25,9 +25,13 @@ dev = [
 
 [project.scripts]
 tunglam-apriltag = "tunglam_apriltag.__main__:main"
+tunglam-apriltag-webui = "tunglam_apriltag.webui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+tunglam_apriltag = ["web_assets/*"]
 
 [tool.ruff]
 target-version = "py39"
