@@ -22,6 +22,9 @@ import cv2
 import numpy as np
 from pupil_apriltags import Detector
 
+from tunglam_apriltag.camera.factory import make_camera_source
+from tunglam_apriltag.config import load_config
+
 LOGGER = logging.getLogger(__name__)
 _WIN = "Focal Finder"
 
@@ -139,28 +142,31 @@ def run_focal_finder(args: argparse.Namespace) -> int:
     tag_size_m = args.tag_size_mm / 1000.0
     distance_m = args.distance_m
 
-    # Open camera from config
-    from tunglam_apriltag.config import load_config
-
     cfg = load_config(args.config)
-    cap = cv2.VideoCapture(cfg.camera_index)
-    if not cap.isOpened():
-        LOGGER.error("Cannot open camera %d", cfg.camera_index)
+    camera = make_camera_source(
+        cfg.camera_source or cfg.camera_index,
+        width=cfg.camera_width,
+        height=cfg.camera_height,
+        fps=cfg.camera_fps,
+    )
+    try:
+        camera.open()
+    except Exception:
+        LOGGER.exception("Cannot open configured camera source")
+        camera.release()
         return 1
 
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.camera_width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.camera_height)
-
     detector = Detector(families=cfg.apriltag_family)
-    w_cam, h_cam = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    w_cam, h_cam = cfg.camera_width, cfg.camera_height
 
     fx_calibrated = None
 
     try:
         while True:
-            ret, frame = cap.read()
-            if not ret:
+            frame, _captured_at_s = camera.read()
+            if frame is None:
                 continue
+            h_cam, w_cam = frame.shape[:2]
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             results = detector.detect(gray)
@@ -232,7 +238,7 @@ def run_focal_finder(args: argparse.Namespace) -> int:
                 cv2.waitKey(2000)
 
     finally:
-        cap.release()
+        camera.release()
         try:
             cv2.destroyWindow(_WIN)
         except cv2.error:

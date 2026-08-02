@@ -20,6 +20,7 @@ import sys
 import cv2
 import numpy as np
 
+from tunglam_apriltag.camera.factory import make_camera_source
 from tunglam_apriltag.config import load_config
 
 LOGGER = logging.getLogger(__name__)
@@ -78,12 +79,17 @@ def _capture_frames(
     ``findChessboardCorners``.
     """
     cfg = load_config(config_path)
-    cap = cv2.VideoCapture(cfg.camera_index)
-    if not cap.isOpened():
-        raise RuntimeError(f"Failed to open camera index {cfg.camera_index}")
-
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.camera_width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.camera_height)
+    camera = make_camera_source(
+        cfg.camera_source or cfg.camera_index,
+        width=cfg.camera_width,
+        height=cfg.camera_height,
+        fps=cfg.camera_fps,
+    )
+    try:
+        camera.open()
+    except Exception:
+        camera.release()
+        raise
 
     captured: list[np.ndarray] = []
     LOGGER.info(
@@ -94,8 +100,8 @@ def _capture_frames(
 
     try:
         while True:
-            ret, frame = cap.read()
-            if not ret:
+            frame, _captured_at_s = camera.read()
+            if frame is None:
                 LOGGER.warning("Failed to read frame")
                 continue
 
@@ -128,7 +134,7 @@ def _capture_frames(
                     break
 
     finally:
-        cap.release()
+        camera.release()
         cv2.destroyWindow(_WINDOW_NAME)
 
     return captured
