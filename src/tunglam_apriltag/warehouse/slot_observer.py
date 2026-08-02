@@ -36,19 +36,6 @@ class TagPresenceIndex:
             if detection.tag_id in self._known_ids:
                 self._seen_at[detection.tag_id] = time.time()
 
-    def snapshot(self) -> dict[str, object]:
-        now = time.time()
-        with self._lock:
-            tags = [
-                {
-                    "id": tag_id,
-                    "present": now - self._seen_at.get(tag_id, float("-inf")) <= self._timeout_s,
-                    "updated_at": _utc(self._seen_at[tag_id]) if tag_id in self._seen_at else None,
-                }
-                for tag_id in sorted(self._known_ids)
-            ]
-        return {"generated_at": _utc(now), "tags": tags}
-
     def warehouse_snapshot(
         self,
         warehouse: Any,

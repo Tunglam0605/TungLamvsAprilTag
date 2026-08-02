@@ -379,14 +379,8 @@ class TestWarehouseEventStore:
 
 
 class TestTagPresenceIndex:
-    def test_aggregates_known_tags_without_camera_details(self) -> None:
-        index = TagPresenceIndex(3.0, [4, 12])
-        before = index.snapshot()
-        assert before["tags"] == [
-            {"id": 4, "present": False, "updated_at": None},
-            {"id": 12, "present": False, "updated_at": None},
-        ]
-
+    def test_reconfigure_removes_state_for_deleted_warehouse_ids(self) -> None:
+        index = TagPresenceIndex(3.0, [4])
         index.observe(
             TagDetection(
                 family="tag36h11",
@@ -398,16 +392,18 @@ class TestTagPresenceIndex:
                 captured_at_s=0.0,
             )
         )
-        after = index.snapshot()
-        assert after["tags"][0]["id"] == 4
-        assert after["tags"][0]["present"] is True
-        assert "camera_id" not in after["tags"][0]
-
-    def test_reconfigure_replaces_removed_warehouse_ids(self) -> None:
-        index = TagPresenceIndex(3.0, [4, 12])
         index.configure(3.0, [12, 99])
+        warehouse = monitoring.WarehouseConfig(rows=1, columns=1, start_tag_id=4)
+        camera = CameraConfig(
+            camera_id="gate-a",
+            label="Cổng A",
+            zone="Nhập hàng",
+            source="rtsp://example.invalid/stream1",
+            tag_ids=(4,),
+        )
 
-        assert [tag["id"] for tag in index.snapshot()["tags"]] == [12, 99]
+        status = index.warehouse_snapshot(warehouse, [camera], {"gate-a": "online"})
+        assert status["matrix"] == [["UNKNOWN"]]
 
     def test_warehouse_marks_missing_relevant_cameras_as_fault(self) -> None:
         index = TagPresenceIndex(3.0, [4])

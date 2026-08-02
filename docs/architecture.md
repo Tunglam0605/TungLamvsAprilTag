@@ -1,72 +1,73 @@
-# AUBOT Vision architecture
+# Warehouse-monitor architecture
 
-The server is divided by responsibility so WebUI work cannot alter image
-processing or the external warehouse contract.
-
-```text
-webui.py                         CLI composition and compatibility exports
-web/http.py                      authenticated HTTP, JSON, MJPEG and static assets
-web/application.py               monitoring, warehouse state and persistence
-web/security.py                  session lifetime, cookies and login throttling
-web/assets.py                    allow-listed package asset loader
-web/page_bundle.py               static HTML entrypoint loader
-web/monitoring.py                RTSP workers and per-camera lifecycle
-web/presence.py                  tag observations -> warehouse matrix state
-web/event_store.py               SQLite audit trail
-
-web_assets/
-├── app.html                     authenticated application structure
-├── login.html                   authentication structure
-├── app.css                      shared tokens, layout and components
-├── login.css                    isolated login presentation
-├── app.js                       application state, routing and polling
-├── api.js                       HTTP client
-├── i18n.js                      Vietnamese/English text and theme
-├── camera-stream.js             preview connection lifecycle
-├── camera-access.js             camera configuration authorization gate
-├── camera-directory.js          camera management cards
-├── camera-detail.js             camera form and the only ROI state machine
-├── warehouse.js                 warehouse editor and matrix monitoring
-└── login.js                     login interaction
-```
-
-Dependency direction is one way:
+## Runtime boundary
 
 ```text
-HTML/CSS -> JavaScript feature modules -> HTTP API
-                                         |
-CLI -> HTTP adapter -> application service -> monitoring + presence + event store
-                                           -> camera/detection
+Web/API
+  -> WebUiApplication
+    -> CameraMonitorManager + warehouse services
+      -> camera sources / SQLite
 ```
 
-## Frontend ownership
+`warehouse` never imports `web`. HTTP, HTML and static assets do not contain
+camera lifecycle or occupancy rules.
 
-Each feature has one owner:
+```text
+camera/
+  base.py             source contract
+  source.py           OpenCV one-shot source
+  ffmpeg_rtsp.py      FFmpeg RTSP one-shot source
+  factory.py          source selection
+  health.py           stale-frame evaluation
+  models.py           camera config and snapshots
+  manager.py          workers, latest-frame processing and reconnect policy
 
-- `app.js` owns the shared state, hash route, polling and connection health.
-- `camera-stream.js` owns which preview streams are open and their revision URL.
-- `camera-directory.js` owns the stable management-card DOM.
-- `camera-detail.js` owns the camera editor and ROI states:
-  `idle -> loading -> selecting -> saving -> idle`.
-- `warehouse.js` owns grid generation, validation, persistence and state display.
-- `i18n.js` owns all application translations and light/dark theme state.
+warehouse/
+  models.py           physical slot grid
+  slot_observer.py    EMPTY / OCCUPIED / UNKNOWN / FAULT evaluation
+  event_store.py      SQLite observation audit trail
 
-Modules receive dependencies through their constructors. They do not replace
-global functions or wrap a previous implementation.
+web/
+  application.py      authenticated application service
+  http.py             HTTP and MJPEG adapter
+  security.py         session and rate-limit policy
+  assets.py           allow-listed package assets
+```
 
-## Guardrails
+`CameraWorker` owns reconnect. Camera sources only open, read once and release;
+there is no nested RTSP reconnect loop. `release()` is idempotent. FFmpeg source
+termination closes its pipe so worker shutdown can unblock a read.
 
-1. `webui.py` must remain a small CLI composition module.
-2. HTML pages must contain no inline script, style or event handler.
-3. Do not introduce `PAGE.replace`, global function overrides or feature code in
-   the HTTP adapter.
-4. Add RTSP behaviour only in `web/monitoring.py` and cover it with a worker test.
-5. Add matrix-state rules only in `web/presence.py`. The public output remains
-   row/column only and must not expose tag or camera identifiers.
-6. Add HTTP endpoints only in `web/http.py`, with authorization and response tests.
-7. A configuration save must refresh the affected camera without requiring F5.
-8. Camera preview is operator-controlled; recognition workers continue in the
-   background while preview is closed.
+## Slot state contract
 
-The architecture tests enforce these boundaries, including zero `PAGE.replace`,
-zero inline handlers and one listener for every ROI action.
+Only explicit `CameraConfig.tag_ids` may influence a warehouse cell. An empty
+list is an unassigned camera. `discovery_mode` may expose detections for setup,
+but cannot call the warehouse observer or event store.
+
+For a slot's assigned cameras:
+
+```text
+visible tag within timeout       -> EMPTY
+previously visible, now missing  -> OCCUPIED
+no previous valid observation    -> UNKNOWN
+no healthy assigned camera       -> FAULT
+```
+
+`health.runtime_state` turns an apparently `online` camera into `stale` when
+the latest processed frame exceeds `camera_stale_after_s`; that leads to
+`FAULT` if every relevant camera is stale or errored.
+
+## Diagnostics boundary
+
+`diagnostics/` contains calibration, pose estimation, pose filtering,
+single-target tracking, TF and desktop rendering. The CLI diagnostic path may
+use them; the production WebUI and warehouse path may not.
+
+## WebUI guardrails
+
+- `webui.py` remains CLI composition only.
+- `web/application.py` has no HTTP or HTML markup.
+- `web/http.py` owns routes and authorization checks.
+- Static pages use external ES modules with one feature owner per module.
+- Camera configuration requires the separate camera-admin authorization.
+- No logs may include raw RTSP credentials; use `redact_camera_source`.

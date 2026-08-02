@@ -32,6 +32,19 @@ def test_web_application_is_independent_of_http_and_html() -> None:
     assert "CameraMonitorManager" in source
 
 
+def test_production_boundaries_exclude_diagnostics_and_web_dependencies() -> None:
+    application = (PACKAGE_ROOT / "web" / "application.py").read_text(encoding="utf-8")
+    camera_manager = (PACKAGE_ROOT / "camera" / "manager.py").read_text(encoding="utf-8")
+    slot_observer = (PACKAGE_ROOT / "warehouse" / "slot_observer.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "tunglam_apriltag.diagnostics" not in application + camera_manager + slot_observer
+    assert "tunglam_apriltag.web" not in slot_observer
+    assert not (PACKAGE_ROOT / "web" / "monitoring.py").exists()
+    assert not (PACKAGE_ROOT / "web" / "presence.py").exists()
+
+
 def test_http_adapter_does_not_own_page_markup() -> None:
     source = (PACKAGE_ROOT / "web" / "http.py").read_text(encoding="utf-8")
 

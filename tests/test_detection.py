@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from tunglam_apriltag.camera import source
+from tunglam_apriltag.camera.ffmpeg_rtsp import FfmpegRtspSource
 from tunglam_apriltag.camera.redaction import redact_camera_source
 from tunglam_apriltag.camera.source import OpenCvCameraSource
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
@@ -163,6 +164,42 @@ class TestCameraSimulated:
         assert redact_camera_source("rtsp://user:secret@example.com:554/stream") == (
             "rtsp://example.com:554/stream"
         )
+
+    def test_ffmpeg_release_is_idempotent_and_closes_output_pipe(self) -> None:
+        class FakeOutput:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self) -> None:
+                self.stdout = FakeOutput()
+                self.terminated = 0
+                self.waited = 0
+                self.finished = False
+
+            def poll(self):
+                return 0 if self.finished else None
+
+            def terminate(self) -> None:
+                self.terminated += 1
+                self.finished = True
+
+            def wait(self, timeout: float) -> None:
+                self.waited += 1
+
+        process = FakeProcess()
+        camera = FfmpegRtspSource("rtsp://example.invalid/stream", width=64, height=48, fps=5)
+        camera._process = process  # noqa: SLF101 - controlled process lifecycle test
+
+        camera.release()
+        camera.release()
+
+        assert process.terminated == 1
+        assert process.waited == 1
+        assert process.stdout.closed
 
 
 # ---------------------------------------------------------------------------

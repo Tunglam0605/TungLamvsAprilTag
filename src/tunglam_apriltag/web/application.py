@@ -137,9 +137,6 @@ class WebUiApplication:
                 camera["source"] = ""
         return mapping
 
-    def jpeg_for(self, camera_id: str) -> bytes | None:
-        return self.manager.jpeg_for(camera_id)
-
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         return self.manager.source_jpeg_for(camera_id)
 

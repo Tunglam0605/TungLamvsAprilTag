@@ -74,12 +74,12 @@ class PipelineContext:
 
     Các trường:
         config: AppConfig — cấu hình từ TOML
-        camera: OpencvCamera — camera đang dùng
+        camera: OpenCvCameraSource — camera đang dùng
         detector: AprilTagDetector — phát hiện tag
         calibration: IntrinsicProfile | None — intrinsic camera
         pose_estimator: PoseEstimator | None — tính pose 3D
     pose_filter_bank: PoseFilterBank — mỗi tag/detection có EMA filter riêng
-        tracker: TagTracker — state machine
+        tracker: SingleTargetTagTracker — state machine diagnostic
         tf_manager: TfManager — world-frame TF
         fps_counter: _FpsCounter — đếm FPS
     """
@@ -307,7 +307,7 @@ def process_frame(
         1. FramePacket → AprilTagDetector.detect() → list[TagDetection]
         2. PoseEstimator.estimate() → TagPose cho mỗi detection
         3. PoseFilter.filter() → làm mượt pose
-        4. TagTracker.update() → cập nhật state machine
+        4. SingleTargetTagTracker.update() → cập nhật state machine diagnostic
         5. Tính FPS + latency
 
     Parameters
@@ -555,7 +555,7 @@ def build_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(
         prog="tunglam-apriltag",
-        description="AprilTag detection and pose estimation pipeline.",
+        description="AprilTag calibration, pose and single-target diagnostic pipeline.",
     )
     parser.add_argument(
         "--config", type=str, default=None,

@@ -37,7 +37,7 @@ class TrackingState(Enum):
 
 
 class SingleTargetTagTracker:
-    """TagTracker — State machine cho theo dõi tag.
+    """SingleTargetTagTracker — state machine cho một tag diagnostic.
 
     Parameters
     ----------

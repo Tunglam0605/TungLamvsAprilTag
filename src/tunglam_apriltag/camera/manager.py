@@ -802,10 +802,6 @@ class CameraMonitorManager:
             )
         return result
 
-    def jpeg_for(self, camera_id: str) -> bytes | None:
-        snapshot = self.snapshot_for(camera_id)
-        return snapshot.jpeg if snapshot is not None else None
-
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a full-frame JPEG only for the ROI configuration screen."""
         with self._lock:
