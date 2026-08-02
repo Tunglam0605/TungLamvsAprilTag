@@ -55,10 +55,32 @@ class WarehouseEventStore:
         self._connection.commit()
         self._lock = threading.Lock()
         self._queue: queue.Queue[tuple[str, tuple[object, ...]] | None] = queue.Queue(queue_size)
+        self._pending_condition = threading.Condition()
+        self._pending = 0
         self._closed = False
-        self.dropped_events = 0
+        self._dropped_events = 0
+        self._last_write_error: str | None = None
         self._writer = threading.Thread(target=self._write_loop, name="warehouse-sqlite-writer")
         self._writer.start()
+
+    @property
+    def writer_alive(self) -> bool:
+        return self._writer.is_alive()
+
+    @property
+    def queue_depth(self) -> int:
+        with self._pending_condition:
+            return self._pending
+
+    @property
+    def dropped_events(self) -> int:
+        with self._pending_condition:
+            return self._dropped_events
+
+    @property
+    def last_write_error(self) -> str | None:
+        with self._pending_condition:
+            return self._last_write_error
 
     def record(self, camera: CameraConfig, detection: TagDetection) -> None:
         self._enqueue(
@@ -160,27 +182,50 @@ class WarehouseEventStore:
             :safe_limit
         ]
 
-    def flush(self) -> None:
-        self._queue.join()
+    def flush(self, timeout_s: float = 2.0) -> bool:
+        """Wait only until the deadline for already accepted writes to finish."""
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._pending_condition:
+            if not self._writer.is_alive():
+                return False
+            while self._pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return False
+                self._pending_condition.wait(timeout=remaining)
+            return True
 
-    def close(self) -> None:
-        if self._closed:
-            return
-        self.flush()
-        self._closed = True
-        self._queue.put(None)
+    def close(self) -> bool:
+        """Stop accepting work and make a bounded best effort to finish it."""
+        with self._pending_condition:
+            if self._closed:
+                return not self._writer.is_alive()
+            self._closed = True
+        flushed = self.flush(timeout_s=2.0)
+        try:
+            self._queue.put(None, timeout=2.0)
+        except queue.Full:
+            LOGGER.warning("Warehouse writer queue did not drain before shutdown")
+            flushed = False
         self._writer.join(timeout=2.0)
+        if self._writer.is_alive():
+            LOGGER.warning("Warehouse SQLite writer did not stop cleanly")
+            return False
         with self._lock:
             self._connection.close()
+        return flushed
 
     def _enqueue(self, kind: str, values: tuple[object, ...]) -> None:
-        if self._closed:
-            return
-        try:
-            self._queue.put_nowait((kind, values))
-        except queue.Full:
-            self.dropped_events += 1
-            LOGGER.warning("Warehouse event queue is full; dropping %s event", kind)
+        with self._pending_condition:
+            if self._closed:
+                return
+            try:
+                self._queue.put_nowait((kind, values))
+            except queue.Full:
+                self._dropped_events += 1
+                LOGGER.warning("Warehouse event queue is full; dropping %s event", kind)
+                return
+            self._pending += 1
 
     def _write_loop(self) -> None:
         while True:
@@ -203,7 +248,13 @@ class WarehouseEventStore:
                             "INSERT INTO camera_health_events VALUES (NULL, ?, ?, ?, ?, ?)", values
                         )
                     self._connection.commit()
-            except sqlite3.Error:
+            except sqlite3.Error as exc:
+                with self._pending_condition:
+                    self._last_write_error = f"{type(exc).__name__}: {exc}"
                 LOGGER.exception("Warehouse SQLite writer failed; camera processing continues")
             finally:
                 self._queue.task_done()
+                if item is not None:
+                    with self._pending_condition:
+                        self._pending -= 1
+                        self._pending_condition.notify_all()
