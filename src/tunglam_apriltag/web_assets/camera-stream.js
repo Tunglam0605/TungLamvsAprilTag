@@ -34,6 +34,12 @@ export class CameraStreams {
     });
   }
 
+  suspend(host) {
+    // Unmount preview cards from a hidden route without changing user intent.
+    host.replaceChildren();
+    delete host.dataset.cameraSignature;
+  }
+
   createCard(camera, detail) {
     const card = document.createElement("article");
     card.className = "camera-card";

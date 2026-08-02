@@ -115,6 +115,7 @@ function showRoute(route) {
     else button.removeAttribute("aria-current");
   });
   if (viewName === "camera-access") cameraAccess.show();
+  if (viewName !== "camera") detail.suspendPreview();
   if (route === "warehouse") warehouse.renderEditor();
   if (viewName === "camera") {
     const cameraId = route === "camera/new"
@@ -156,12 +157,13 @@ function renderOverview() {
     const selected = button.dataset.overviewMode === state.overviewMode;
     button.setAttribute("aria-pressed", String(selected));
   });
-  if (showCameras) {
-    streams.renderGrid(
-      document.getElementById("overviewGrid"),
-      state.status.cameras || [],
-    );
+  const overviewGrid = document.getElementById("overviewGrid");
+  if (!showCameras || state.route !== "overview") {
+    streams.suspend(overviewGrid);
   } else {
+    streams.renderGrid(overviewGrid, state.status.cameras || []);
+  }
+  if (!showCameras) {
     warehouse.renderOverview(state.status.warehouse);
   }
 }

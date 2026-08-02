@@ -140,6 +140,7 @@ def test_frontend_modules_have_single_feature_owners() -> None:
 
 
 def test_webui_contract_supports_fault_and_processing_stale() -> None:
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
     detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
     warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
@@ -156,6 +157,11 @@ def test_webui_contract_supports_fault_and_processing_stale() -> None:
     assert 'this.text("allIds")' in streams
     assert 'this.text("allIds")' in directory
     assert "cameraTags" not in page + detail
+    assert "suspend(host)" in streams
+    assert "host.replaceChildren()" in streams
+    assert "streams.suspend(overviewGrid);" in app
+    assert 'if (viewName !== "camera") detail.suspendPreview();' in app
+    assert "this.streams.suspend(this.preview);" in detail
 
 
 def test_roi_has_one_state_machine_and_one_listener_per_action() -> None:
