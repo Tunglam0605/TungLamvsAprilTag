@@ -13,9 +13,8 @@ kho.
 - Chưa có dữ liệu hoặc không có camera nào được gán slot: `UNKNOWN`.
 - Mọi camera được gán slot đều lỗi, mất kết nối, stale hoặc frozen: `FAULT`.
 
-`tag_ids = []` có nghĩa camera chưa được gán slot nào; nó không phải wildcard.
-Đặt `discovery_mode = true` chỉ để xem tag khi commissioning. Detection từ
-discovery mode không cập nhật trạng thái kho hoặc audit event.
+Mọi camera nhận mọi AprilTag. Slot registry và ROI camera mới quyết định tag
+nào được dùng để cập nhật từng vị trí kho.
 
 ## Production path
 
@@ -79,11 +78,9 @@ start_tag_id = 1
 [[cameras]]
 id = "gate-a"
 source = "rtsp://user:password@camera-ip:554/stream1"
-tag_ids = [1, 2, 3]
-discovery_mode = false
 ```
 
-Gán mỗi slot cần giám sát vào ít nhất một `tag_ids` camera. Khi chỉnh grid kho,
+Gán mỗi slot cần giám sát vào ít nhất một camera view. Khi chỉnh grid kho,
 ID tag trong grid là nguồn chân lý; các observation ngoài grid không thể thay
 đổi matrix kho.
 

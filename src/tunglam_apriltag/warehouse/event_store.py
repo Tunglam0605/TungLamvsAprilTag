@@ -16,6 +16,31 @@ from tunglam_apriltag.warehouse.occupancy_fsm import SlotState
 
 LOGGER = logging.getLogger(__name__)
 
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);
+INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
+CREATE TABLE IF NOT EXISTS observation_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at REAL NOT NULL,
+    camera_id TEXT NOT NULL, camera_label TEXT NOT NULL, zone TEXT NOT NULL,
+    tag_id INTEGER NOT NULL, decision_margin REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS slot_state_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at REAL NOT NULL,
+    slot_id TEXT NOT NULL, old_state TEXT, new_state TEXT NOT NULL,
+    confidence REAL NOT NULL, reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS camera_health_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at REAL NOT NULL,
+    camera_id TEXT NOT NULL, old_state TEXT, new_state TEXT NOT NULL, reason TEXT
+);
+CREATE INDEX IF NOT EXISTS observation_events_recent
+    ON observation_events(observed_at DESC);
+CREATE INDEX IF NOT EXISTS slot_state_events_recent
+    ON slot_state_events(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS camera_health_events_recent
+    ON camera_health_events(occurred_at DESC);
+"""
+
 
 class WarehouseEventStore:
     """Queue writes so camera processing never waits on SQLite I/O."""
@@ -23,45 +48,31 @@ class WarehouseEventStore:
     def __init__(self, path: pathlib.Path | str, queue_size: int = 1000) -> None:
         self.path = pathlib.Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = sqlite3.connect(self.path, check_same_thread=False)
-        self._connection.execute("PRAGMA journal_mode=WAL")
-        self._connection.execute("PRAGMA synchronous=NORMAL")
-        self._connection.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);
-            INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
-            CREATE TABLE IF NOT EXISTS observation_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at REAL NOT NULL,
-                camera_id TEXT NOT NULL, camera_label TEXT NOT NULL, zone TEXT NOT NULL,
-                tag_id INTEGER NOT NULL, decision_margin REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS slot_state_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at REAL NOT NULL,
-                slot_id TEXT NOT NULL, old_state TEXT, new_state TEXT NOT NULL,
-                confidence REAL NOT NULL, reason TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS camera_health_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at REAL NOT NULL,
-                camera_id TEXT NOT NULL, old_state TEXT, new_state TEXT NOT NULL, reason TEXT
-            );
-            CREATE INDEX IF NOT EXISTS observation_events_recent
-                ON observation_events(observed_at DESC);
-            CREATE INDEX IF NOT EXISTS slot_state_events_recent
-                ON slot_state_events(occurred_at DESC);
-            CREATE INDEX IF NOT EXISTS camera_health_events_recent
-                ON camera_health_events(occurred_at DESC);
-            """
-        )
-        self._connection.commit()
-        self._lock = threading.Lock()
+        self._writer_connection = self._connect()
+        self._writer_connection.executescript(_SCHEMA)
+        self._writer_connection.commit()
+        self._reader_connection = self._connect()
+        self._writer_lock = threading.Lock()
+        self._reader_lock = threading.Lock()
         self._queue: queue.Queue[tuple[str, tuple[object, ...]] | None] = queue.Queue(queue_size)
         self._pending_condition = threading.Condition()
         self._pending = 0
         self._closed = False
         self._dropped_events = 0
         self._last_write_error: str | None = None
-        self._writer = threading.Thread(target=self._write_loop, name="warehouse-sqlite-writer")
+        self._writer = threading.Thread(
+            target=self._write_loop,
+            name="warehouse-sqlite-writer",
+            daemon=True,
+        )
         self._writer.start()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, check_same_thread=False)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=1000")
+        return connection
 
     @property
     def writer_alive(self) -> bool:
@@ -119,14 +130,20 @@ class WarehouseEventStore:
         self._enqueue("health", (time.time(), camera_id, old_state, new_state, reason))
 
     def recent(self, limit: int = 30) -> list[dict[str, Any]]:
-        self.flush()
+        if not self.flush(timeout_s=2.0):
+            LOGGER.warning("Warehouse recent-event read skipped because writer did not flush")
+            return []
         safe_limit = max(1, min(int(limit), 200))
-        with self._lock:
-            rows = self._connection.execute(
-                """SELECT observed_at, camera_id, camera_label, zone, tag_id, decision_margin
-                   FROM observation_events ORDER BY observed_at DESC LIMIT ?""",
-                (safe_limit,),
-            ).fetchall()
+        try:
+            with self._reader_lock:
+                rows = self._reader_connection.execute(
+                    """SELECT observed_at, camera_id, camera_label, zone, tag_id, decision_margin
+                       FROM observation_events ORDER BY observed_at DESC LIMIT ?""",
+                    (safe_limit,),
+                ).fetchall()
+        except sqlite3.Error:
+            LOGGER.exception("Warehouse recent-event read failed")
+            return []
         return [
             {
                 "observed_at": observed_at,
@@ -140,44 +157,50 @@ class WarehouseEventStore:
         ]
 
     def events(self, event_type: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-        self.flush()
+        if not self.flush(timeout_s=2.0):
+            LOGGER.warning("Warehouse state-event read skipped because writer did not flush")
+            return []
         safe_limit = max(1, min(int(limit), 200))
         selected = {event_type} if event_type else {"slot", "camera"}
         events: list[dict[str, Any]] = []
-        with self._lock:
-            if "slot" in selected:
-                events.extend(
-                    {
-                        "type": "slot",
-                        "occurred_at": row[0],
-                        "slot_id": row[1],
-                        "old_state": row[2],
-                        "new_state": row[3],
-                        "confidence": row[4],
-                        "reason": row[5],
-                    }
-                    for row in self._connection.execute(
-                        "SELECT occurred_at,slot_id,old_state,new_state,confidence,reason "
-                        "FROM slot_state_events ORDER BY occurred_at DESC LIMIT ?",
-                        (safe_limit,),
+        try:
+            with self._reader_lock:
+                if "slot" in selected:
+                    events.extend(
+                        {
+                            "type": "slot",
+                            "occurred_at": row[0],
+                            "slot_id": row[1],
+                            "old_state": row[2],
+                            "new_state": row[3],
+                            "confidence": row[4],
+                            "reason": row[5],
+                        }
+                        for row in self._reader_connection.execute(
+                            "SELECT occurred_at,slot_id,old_state,new_state,confidence,reason "
+                            "FROM slot_state_events ORDER BY occurred_at DESC LIMIT ?",
+                            (safe_limit,),
+                        )
                     )
-                )
-            if "camera" in selected:
-                events.extend(
-                    {
-                        "type": "camera",
-                        "occurred_at": row[0],
-                        "camera_id": row[1],
-                        "old_state": row[2],
-                        "new_state": row[3],
-                        "reason": row[4],
-                    }
-                    for row in self._connection.execute(
-                        "SELECT occurred_at,camera_id,old_state,new_state,reason "
-                        "FROM camera_health_events ORDER BY occurred_at DESC LIMIT ?",
-                        (safe_limit,),
+                if "camera" in selected:
+                    events.extend(
+                        {
+                            "type": "camera",
+                            "occurred_at": row[0],
+                            "camera_id": row[1],
+                            "old_state": row[2],
+                            "new_state": row[3],
+                            "reason": row[4],
+                        }
+                        for row in self._reader_connection.execute(
+                            "SELECT occurred_at,camera_id,old_state,new_state,reason "
+                            "FROM camera_health_events ORDER BY occurred_at DESC LIMIT ?",
+                            (safe_limit,),
+                        )
                     )
-                )
+        except sqlite3.Error:
+            LOGGER.exception("Warehouse state-event read failed")
+            return []
         return sorted(events, key=lambda event: float(event["occurred_at"]), reverse=True)[
             :safe_limit
         ]
@@ -208,12 +231,15 @@ class WarehouseEventStore:
             LOGGER.warning("Warehouse writer queue did not drain before shutdown")
             flushed = False
         self._writer.join(timeout=2.0)
-        if self._writer.is_alive():
+        writer_stopped = not self._writer.is_alive()
+        if writer_stopped:
+            with self._writer_lock:
+                self._writer_connection.close()
+        else:
             LOGGER.warning("Warehouse SQLite writer did not stop cleanly")
-            return False
-        with self._lock:
-            self._connection.close()
-        return flushed
+        with self._reader_lock:
+            self._reader_connection.close()
+        return flushed and writer_stopped
 
     def _enqueue(self, kind: str, values: tuple[object, ...]) -> None:
         with self._pending_condition:
@@ -234,20 +260,20 @@ class WarehouseEventStore:
                 if item is None:
                     return
                 kind, values = item
-                with self._lock:
+                with self._writer_lock:
                     if kind == "observation":
-                        self._connection.execute(
+                        self._writer_connection.execute(
                             "INSERT INTO observation_events VALUES (NULL, ?, ?, ?, ?, ?, ?)", values
                         )
                     elif kind == "slot":
-                        self._connection.execute(
+                        self._writer_connection.execute(
                             "INSERT INTO slot_state_events VALUES (NULL, ?, ?, ?, ?, ?, ?)", values
                         )
                     else:
-                        self._connection.execute(
+                        self._writer_connection.execute(
                             "INSERT INTO camera_health_events VALUES (NULL, ?, ?, ?, ?, ?)", values
                         )
-                    self._connection.commit()
+                    self._writer_connection.commit()
             except sqlite3.Error as exc:
                 with self._pending_condition:
                     self._last_write_error = f"{type(exc).__name__}: {exc}"

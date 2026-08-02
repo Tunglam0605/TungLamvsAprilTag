@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time
 from collections import defaultdict
@@ -16,8 +17,16 @@ from tunglam_apriltag.warehouse.occupancy_fsm import (
 from tunglam_apriltag.warehouse.registry import SlotRegistry
 
 
+@dataclasses.dataclass(frozen=True)
+class SlotTransition:
+    """One stable warehouse-state change produced by the domain engine."""
+
+    previous: SlotState | None
+    current: SlotState
+
+
 class SlotStateEngine:
-    """Fuse latest per-camera evidence for each configured physical slot."""
+    """Fuse fresh evidence once per camera frame for each physical slot."""
 
     def __init__(self, registry: SlotRegistry, policy: OccupancyPolicy | None = None) -> None:
         self.registry = registry
@@ -29,58 +38,83 @@ class SlotStateEngine:
         }
         self._evidence: dict[str, dict[str, SlotObservation]] = defaultdict(dict)
         self._states: dict[str, SlotState] = {}
+        self._last_applied_signatures: dict[str, tuple[tuple[str, int], ...]] = {}
+        self._applied_evidence_ids: dict[str, set[tuple[str, int]]] = defaultdict(set)
         self._lock = threading.RLock()
 
     def record(
         self, observation: SlotObservation, *, healthy_camera_ids: tuple[str, ...]
     ) -> SlotState:
+        """Apply at most one aggregate vote for newly received frame identities."""
         with self._lock:
             slot = self.registry.by_id(observation.slot_id)
             if not slot.monitored:
                 return self._unassigned_state(slot.slot_id)
-            self._evidence[observation.slot_id][observation.camera_id] = observation
+
+            previous_evidence = self._evidence[slot.slot_id].get(observation.camera_id)
+            if (
+                previous_evidence is None
+                or observation.frame_sequence >= previous_evidence.frame_sequence
+            ):
+                self._evidence[slot.slot_id][observation.camera_id] = observation
+
             relevant = tuple(
                 view.camera_id for view in slot.views if view.camera_id in healthy_camera_ids
             )
             evidence = self._fresh_evidence(slot.slot_id, relevant, observation.processed_at)
-            if evidence:
-                visible = tuple(
-                    item
-                    for item in evidence
-                    if item.visible
-                    and item.decision_margin is not None
-                    and item.decision_margin >= self.policy.minimum_decision_margin
-                )
-                fused_evidence = visible or evidence
-            elif relevant:
-                # A healthy but not-yet-observed camera cannot create missing
-                # evidence.  Preserve the last safe state until a fresh cycle.
-                return self.state(slot.slot_id) or self._unassigned_state(slot.slot_id)
-            else:
-                fused_evidence = ()
-            state = self._fsms[slot.slot_id].apply(
-                fused_evidence,
+            if relevant and len(evidence) != len(relevant):
+                return self._current_or_snapshot(slot.slot_id, observation.processed_at, relevant)
+
+            signature = self._signature(evidence)
+            if signature == self._last_applied_signatures.get(slot.slot_id):
+                return self._current_or_snapshot(slot.slot_id, observation.processed_at, relevant)
+            self._last_applied_signatures[slot.slot_id] = signature
+
+            applied = self._applied_evidence_ids[slot.slot_id]
+            new_evidence = tuple(
+                item for item in evidence if (item.camera_id, item.frame_sequence) not in applied
+            )
+            if not new_evidence and relevant:
+                return self._current_or_snapshot(slot.slot_id, observation.processed_at, relevant)
+
+            fused = self._aggregate(new_evidence)
+            current = self._fsms[slot.slot_id].apply(
+                (fused,) if fused is not None else (),
                 healthy_camera_ids=relevant,
                 now=observation.processed_at,
             )
-            self._states[slot.slot_id] = state
-            return state
+            self._states[slot.slot_id] = current
+            applied.update((item.camera_id, item.frame_sequence) for item in new_evidence)
+            applied.intersection_update(self._signature(evidence))
+            return current
 
-    def camera_unhealthy(self, camera_id: str, *, healthy_camera_ids: tuple[str, ...]) -> None:
-        now = time.monotonic()
+    def camera_unhealthy(
+        self,
+        camera_id: str,
+        *,
+        healthy_camera_ids: tuple[str, ...],
+        now: float | None = None,
+    ) -> tuple[SlotTransition, ...]:
+        """Apply unsafe camera state and return only stable-state transitions."""
+        current_time = time.monotonic() if now is None else now
+        transitions: list[SlotTransition] = []
         with self._lock:
             for slot, _view in self.registry.views_for_camera(camera_id):
                 relevant = tuple(
                     view.camera_id for view in slot.views if view.camera_id in healthy_camera_ids
                 )
-                evidence = self._fresh_evidence(slot.slot_id, relevant, now)
-                if relevant and not evidence:
+                if relevant:
+                    # A health event is not a successful observation cycle.  Do
+                    # not replay old evidence or infer a missing tag from it.
                     continue
-                self._states[slot.slot_id] = self._fsms[slot.slot_id].apply(
-                    evidence,
-                    healthy_camera_ids=relevant,
-                    now=now,
+                previous = self._states.get(slot.slot_id)
+                current = self._fsms[slot.slot_id].apply(
+                    (), healthy_camera_ids=(), now=current_time
                 )
+                self._states[slot.slot_id] = current
+                if previous is None or previous.stable_state != current.stable_state:
+                    transitions.append(SlotTransition(previous, current))
+        return tuple(transitions)
 
     def state(self, slot_id: str) -> SlotState | None:
         with self._lock:
@@ -91,11 +125,23 @@ class SlotStateEngine:
 
     def states(self) -> tuple[SlotState, ...]:
         with self._lock:
-            return tuple(
-                self.state(slot.slot_id)
-                for slot in self.registry.slots
-                if self.state(slot.slot_id) is not None
-            )
+            states: list[SlotState] = []
+            for slot in self.registry.slots:
+                state = (
+                    self._unassigned_state(slot.slot_id)
+                    if not slot.monitored
+                    else self._states.get(slot.slot_id)
+                )
+                if state is not None:
+                    states.append(state)
+            return tuple(states)
+
+    def _current_or_snapshot(
+        self, slot_id: str, now: float, healthy_camera_ids: tuple[str, ...]
+    ) -> SlotState:
+        return self._states.get(slot_id) or self._fsms[slot_id].snapshot(
+            "insufficient_observations", now, healthy_camera_ids
+        )
 
     def _fresh_evidence(
         self, slot_id: str, camera_ids: tuple[str, ...], now: float
@@ -106,6 +152,28 @@ class SlotStateEngine:
             if (item := self._evidence[slot_id].get(camera_id)) is not None
             and now - item.processed_at <= self.policy.camera_evidence_max_age_s
         )
+
+    @staticmethod
+    def _signature(evidence: tuple[SlotObservation, ...]) -> tuple[tuple[str, int], ...]:
+        return tuple(sorted((item.camera_id, item.frame_sequence) for item in evidence))
+
+    def _aggregate(self, evidence: tuple[SlotObservation, ...]) -> SlotObservation | None:
+        if not evidence:
+            return None
+        visible = tuple(
+            item
+            for item in evidence
+            if item.visible
+            and item.decision_margin is not None
+            and item.decision_margin >= self.policy.minimum_decision_margin
+        )
+        selected = max(
+            visible or evidence,
+            key=lambda item: (item.processed_at, item.camera_id, item.frame_sequence),
+        )
+        if visible:
+            return selected
+        return dataclasses.replace(selected, visible=False, decision_margin=None)
 
     @staticmethod
     def _unassigned_state(slot_id: str) -> SlotState:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hmac
 import threading
 import time
@@ -42,6 +43,14 @@ def _slot_registry(config: MonitoringConfig) -> SlotRegistry:
     return SlotRegistry.from_legacy(config.warehouse, config.cameras)
 
 
+@dataclasses.dataclass(frozen=True)
+class WarehouseRuntime:
+    """One immutable pairing of registry and the state bound to that registry."""
+
+    registry: SlotRegistry
+    engine: SlotStateEngine
+
+
 class WebUiApplication:
     """Authenticated application service; it has no HTTP or HTML dependency."""
 
@@ -66,8 +75,9 @@ class WebUiApplication:
         self.event_store = WarehouseEventStore(database_path)
         config = load_monitoring_config(self.config_path)
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
-        self.slot_registry = _slot_registry(config)
-        self.slot_engine = SlotStateEngine(self.slot_registry)
+        registry = _slot_registry(config)
+        self._warehouse_runtime_lock = threading.RLock()
+        self._warehouse_runtime = WarehouseRuntime(registry, SlotStateEngine(registry))
         self._camera_runtime_lock = threading.RLock()
         self._camera_runtime_states = {
             camera.camera_id: "starting" if camera.enabled else "disabled"
@@ -87,6 +97,18 @@ class WebUiApplication:
     def close(self) -> None:
         self.manager.close()
         self.event_store.close()
+
+    @property
+    def slot_registry(self) -> SlotRegistry:
+        """Compatibility accessor for callers that only need the registry."""
+        with self._warehouse_runtime_lock:
+            return self._warehouse_runtime.registry
+
+    @property
+    def slot_engine(self) -> SlotStateEngine:
+        """Compatibility accessor for callers that only need the state engine."""
+        with self._warehouse_runtime_lock:
+            return self._warehouse_runtime.engine
 
     def authorized(self, cookie_header: str | None) -> bool:
         return self.sessions.authorized(cookie_header)
@@ -183,13 +205,21 @@ class WebUiApplication:
                 "slots": slots,
             }
         )
+        new_registry = _slot_registry(candidate)
+        new_runtime = WarehouseRuntime(new_registry, SlotStateEngine(new_registry))
+        current_states = {
+            camera["id"]: camera["state"] for camera in self.manager.status()
+        }
         save_monitoring_config(self.config_path, candidate)
         self.presence.configure(candidate.presence_timeout_s, _configured_tag_ids(candidate))
-        self.slot_registry = _slot_registry(candidate)
-        self.slot_engine = SlotStateEngine(self.slot_registry)
+        with self._warehouse_runtime_lock:
+            self._warehouse_runtime = new_runtime
         with self._camera_runtime_lock:
             self._camera_runtime_states = {
-                camera.camera_id: "starting" if camera.enabled else "disabled"
+                camera.camera_id: current_states.get(
+                    camera.camera_id,
+                    "starting" if camera.enabled else "disabled",
+                )
                 for camera in candidate.cameras
             }
         if candidate.cameras == current.cameras:
@@ -213,12 +243,16 @@ class WebUiApplication:
 
     def slots(self) -> list[dict[str, object]]:
         """Authenticated slot detail view; never includes camera source URLs."""
-        return [self._slot_detail(slot.slot_id) for slot in self.slot_registry.slots]
+        with self._warehouse_runtime_lock:
+            runtime = self._warehouse_runtime
+        return [self._slot_detail(slot.slot_id, runtime) for slot in runtime.registry.slots]
 
     def slot(self, slot_id: str) -> dict[str, object] | None:
-        if slot_id not in {slot.slot_id for slot in self.slot_registry.slots}:
+        with self._warehouse_runtime_lock:
+            runtime = self._warehouse_runtime
+        if slot_id not in {slot.slot_id for slot in runtime.registry.slots}:
             return None
-        return self._slot_detail(slot_id)
+        return self._slot_detail(slot_id, runtime)
 
     def camera_health(self) -> list[dict[str, object]]:
         return [
@@ -251,10 +285,12 @@ class WebUiApplication:
             "event_queue_depth": self.event_store.queue_depth,
             "event_writer_alive": self.event_store.writer_alive,
             "dropped_events": self.event_store.dropped_events,
+            "last_write_error": self.event_store.last_write_error,
             "cameras": [
                 {
                     "id": camera["id"],
-                    "capture_fps": camera["fps"],
+                    "state": camera["state"],
+                    "capture_fps": None,
                     "processing_fps": camera["fps"],
                     "last_frame_at": camera["last_frame_at"],
                     "last_processed_frame_at": camera["last_processed_frame_at"],
@@ -287,9 +323,11 @@ class WebUiApplication:
                 "matrix": [],
                 "summary": _summary([]),
             }
+        with self._warehouse_runtime_lock:
+            runtime = self._warehouse_runtime
         state_by_position = {
-            (slot.row, slot.column): self.slot_engine.state(slot.slot_id)
-            for slot in self.slot_registry.slots
+            (slot.row, slot.column): runtime.engine.state(slot.slot_id)
+            for slot in runtime.registry.slots
         }
         matrix = []
         for row in range(1, warehouse.rows + 1):
@@ -328,7 +366,9 @@ class WebUiApplication:
                 for camera_id, state in self._camera_runtime_states.items()
                 if state == "online"
             )
-        for slot, view in self.slot_registry.views_for_camera(camera.camera_id):
+        with self._warehouse_runtime_lock:
+            runtime = self._warehouse_runtime
+        for slot, view in runtime.registry.views_for_camera(camera.camera_id):
             matching = next(
                 (
                     detection
@@ -351,8 +391,8 @@ class WebUiApplication:
                         abs(matching.corners_px[1][1] - matching.corners_px[2][1]),
                     )
                 )
-            previous = self.slot_engine.state(slot.slot_id)
-            current = self.slot_engine.record(
+            previous = runtime.engine.state(slot.slot_id)
+            current = runtime.engine.record(
                 SlotObservation(
                     slot_id=slot.slot_id,
                     tag_id=slot.tag_id,
@@ -380,7 +420,6 @@ class WebUiApplication:
         occurred_at: float,
     ) -> None:
         """Receive lifecycle changes from the supervisor, never HTTP polling."""
-        del occurred_at
         with self._camera_runtime_lock:
             self._camera_runtime_states[camera_id] = new_state
             healthy = tuple(
@@ -390,11 +429,24 @@ class WebUiApplication:
             )
         self.event_store.record_camera_health(camera_id, old_state, new_state, reason)
         if new_state != "online":
-            self.slot_engine.camera_unhealthy(camera_id, healthy_camera_ids=healthy)
+            with self._warehouse_runtime_lock:
+                runtime = self._warehouse_runtime
+            transitions = runtime.engine.camera_unhealthy(
+                camera_id, healthy_camera_ids=healthy, now=occurred_at
+            )
+            for transition in transitions:
+                self.event_store.record_slot_transition(
+                    transition.previous, transition.current
+                )
 
-    def _slot_detail(self, slot_id: str) -> dict[str, object]:
-        slot = self.slot_registry.by_id(slot_id)
-        state = self.slot_engine.state(slot_id)
+    def _slot_detail(
+        self, slot_id: str, runtime: WarehouseRuntime | None = None
+    ) -> dict[str, object]:
+        if runtime is None:
+            with self._warehouse_runtime_lock:
+                runtime = self._warehouse_runtime
+        slot = runtime.registry.by_id(slot_id)
+        state = runtime.engine.state(slot_id)
         if state is None:
             return {
                 "slot_id": slot_id,

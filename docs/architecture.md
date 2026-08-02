@@ -40,9 +40,8 @@ termination closes its pipe so worker shutdown can unblock a read.
 
 ## Slot state contract
 
-Only explicit `CameraConfig.tag_ids` may influence a warehouse cell. An empty
-list is an unassigned camera. `discovery_mode` may expose detections for setup,
-but cannot call the warehouse observer or event store.
+Every camera worker forwards every detected tag. Explicit slot registry views
+and their ROIs determine which observations may influence a warehouse cell.
 
 For a slot's assigned cameras:
 

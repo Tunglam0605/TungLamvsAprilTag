@@ -169,21 +169,6 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
             warehouse,
             cells=tuple(WarehouseCell(slot.row, slot.column, slot.tag_id) for slot in slots),
         )
-        cameras = tuple(
-            dataclasses.replace(
-                camera,
-                tag_ids=tuple(
-                    sorted(
-                        set(camera.tag_ids).union(
-                            slot.tag_id
-                            for slot in slots
-                            if any(view.camera_id == camera.camera_id for view in slot.views)
-                        )
-                    )
-                ),
-            )
-            for camera in cameras
-        )
     return MonitoringConfig(
         bind=bind,
         port=port,

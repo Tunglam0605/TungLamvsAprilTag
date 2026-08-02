@@ -25,6 +25,7 @@ from tunglam_apriltag.camera.manager import (
 from tunglam_apriltag.models import TagDetection
 from tunglam_apriltag.warehouse import slot_observer
 from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
+from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.web.assets import load_asset
 from tunglam_apriltag.webui import PAGE, WebUiApplication, make_handler
@@ -56,6 +57,23 @@ def _detection(tag_id: int = 4) -> TagDetection:
     )
 
 
+def _slot_config(slot_id: str = "A01") -> dict:
+    return {
+        "schema_version": 2,
+        "warehouse": {"rows": 1, "columns": 1, "start_tag_id": 4},
+        "cameras": [_camera_payload()],
+        "slots": [
+            {
+                "id": slot_id,
+                "row": 1,
+                "column": 1,
+                "tag_id": 4,
+                "views": [{"camera_id": "gate-a"}],
+            }
+        ],
+    }
+
+
 class TestMonitoringConfig:
     def test_round_trip_preserves_camera_policy(self, tmp_path: pathlib.Path) -> None:
         path = tmp_path / "monitoring.toml"
@@ -85,7 +103,7 @@ class TestMonitoringConfig:
         assert restored.cameras[0].zone == "Nhập hàng"
         assert restored.cameras[0].tag_ids == (4, 12)
         assert restored.cameras[0].accepts(4)
-        assert not restored.cameras[0].accepts(99)
+        assert restored.cameras[0].accepts(99)
 
     def test_camera_id_and_tag_ids_are_validated(self) -> None:
         payload = _camera_payload()
@@ -108,17 +126,17 @@ class TestMonitoringConfig:
         with pytest.raises(ValueError, match="inside the source frame"):
             monitoring_config_from_mapping({"cameras": [payload]})
 
-    def test_empty_tag_assignment_is_not_a_warehouse_wildcard(self) -> None:
+    def test_every_camera_accepts_all_tag_ids(self) -> None:
         payload = _camera_payload()
         payload["tag_ids"] = []
         camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
 
-        assert not camera.accepts(4)
-        assert not camera.detects(4)
+        assert camera.accepts(4)
+        assert camera.detects(4)
 
         payload["discovery_mode"] = True
         discovery_camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
-        assert not discovery_camera.accepts(4)
+        assert discovery_camera.accepts(4)
         assert discovery_camera.detects(4)
 
     def test_schema_v2_slots_round_trip_and_preserve_camera_source(
@@ -467,7 +485,7 @@ class TestMonitoringConfig:
             process_thread.join(timeout=1)
         assert not process_thread.is_alive()
 
-    def test_discovery_detection_does_not_call_presence_or_audit(
+    def test_detection_calls_presence_and_audit_for_every_tag(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -498,7 +516,7 @@ class TestMonitoringConfig:
         )
 
         assert snapshot.detected == ({"id": 4, "margin": 88.5},)
-        assert callbacks == []
+        assert callbacks == ["presence", "audit"]
 
     def test_warehouse_grid_generates_ids_and_persists_manual_corrections(
         self,
@@ -680,6 +698,122 @@ class TestTagPresenceIndex:
 
 
 class TestWebUi:
+    def test_camera_fault_transition_is_persisted(self, tmp_path: pathlib.Path) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(
+            config_path,
+            monitoring_config_from_mapping(_slot_config()),
+        )
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        try:
+            for sequence in range(1, 4):
+                now = float(sequence)
+                application.slot_engine.record(
+                    SlotObservation(
+                        "A01", 4, "gate-a", True, 80.0, 20.0, now, now, sequence, 0.0
+                    ),
+                    healthy_camera_ids=("gate-a",),
+                )
+
+            application._record_health_transition("gate-a", "online", "stale", None, 4.0)
+            application._record_health_transition("gate-a", "stale", "stale", None, 5.0)
+            application._record_health_transition("gate-a", "stale", "online", None, 6.0)
+            application._record_cycle(application.manager.config.cameras[0], [], 7.0, 7)
+            for sequence in range(8, 11):
+                application._record_cycle(
+                    application.manager.config.cameras[0], [_detection()], float(sequence), sequence
+                )
+
+            transitions = [
+                (event["old_state"], event["new_state"])
+                for event in application.event_store.events("slot")
+            ]
+            assert transitions.count(("EMPTY", "FAULT")) == 1
+            assert transitions.count(("FAULT", "UNKNOWN")) == 1
+            assert transitions.count(("UNKNOWN", "EMPTY")) == 1
+        finally:
+            application.close()
+
+    def test_warehouse_runtime_swap_is_atomic(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(
+            config_path,
+            monitoring_config_from_mapping(_slot_config()),
+        )
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        runtime = application._warehouse_runtime  # noqa: SLF001 - atomic swap regression
+        entered = threading.Barrier(2)
+        release = threading.Event()
+        errors: list[Exception] = []
+        original = runtime.registry.views_for_camera
+
+        def blocked_views(camera_id: str):
+            views = original(camera_id)
+            entered.wait(timeout=1)
+            assert release.wait(timeout=1)
+            return views
+
+        monkeypatch.setattr(runtime.registry, "views_for_camera", blocked_views)
+
+        def record_cycle() -> None:
+            try:
+                application._record_cycle(application.manager.config.cameras[0], [], 1.0, 1)
+            except Exception as exc:  # pragma: no cover - assertion below captures the thread error
+                errors.append(exc)
+
+        worker = threading.Thread(target=record_cycle)
+        worker.start()
+        try:
+            entered.wait(timeout=1)
+            application.save_cameras({"slots": _slot_config("B01")["slots"]})
+            release.set()
+            worker.join(timeout=1)
+
+            assert not errors
+            assert not worker.is_alive()
+            assert application.slot("A01") is None
+            assert application.slot("B01") is not None
+            assert application.slot_engine.registry is application.slot_registry
+        finally:
+            release.set()
+            worker.join(timeout=1)
+            application.close()
+
+    def test_slot_config_change_does_not_restart_unchanged_workers(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(
+            config_path,
+            monitoring_config_from_mapping(_slot_config()),
+        )
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        updates: list[object] = []
+        restarts: list[object] = []
+        monkeypatch.setattr(application.manager, "update_config", updates.append)
+        monkeypatch.setattr(application.manager, "replace_config", restarts.append)
+        try:
+            application.save_cameras({"slots": _slot_config("B01")["slots"]})
+
+            assert len(updates) == 1
+            assert restarts == []
+        finally:
+            application.close()
+
     def test_schema_v2_slots_can_be_saved_through_api(self, tmp_path: pathlib.Path) -> None:
         config_path = tmp_path / "monitoring.toml"
         application = WebUiApplication(
@@ -722,18 +856,58 @@ class TestWebUi:
     def test_metrics_excludes_camera_source_and_reports_writer_health(
         self, tmp_path: pathlib.Path
     ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(
+            config_path,
+            monitoring_config_from_mapping(_slot_config()),
+        )
         application = WebUiApplication(
-            tmp_path / "monitoring.toml",
+            config_path,
             "test-token-is-long-enough",
             database_path=tmp_path / "warehouse.db",
         )
         try:
             metrics = application.metrics()
 
-            assert {"uptime_s", "event_queue_depth", "event_writer_alive", "dropped_events"} <= set(
-                metrics
-            )
+            assert {
+                "uptime_s",
+                "event_queue_depth",
+                "event_writer_alive",
+                "dropped_events",
+                "last_write_error",
+            } <= set(metrics)
             assert "source" not in json.dumps(metrics)
+            assert metrics["cameras"] == [
+                {
+                    **metrics["cameras"][0],
+                    "state": "disabled",
+                    "capture_fps": None,
+                    "processing_fps": 0.0,
+                }
+            ]
+        finally:
+            application.close()
+
+    def test_metrics_reports_writer_failure(self, tmp_path: pathlib.Path) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(
+            config_path,
+            monitoring_config_from_mapping(_slot_config()),
+        )
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        try:
+            with application.event_store._writer_lock:  # noqa: SLF001 - failure regression
+                application.event_store._writer_connection.close()  # noqa: SLF001
+            application.event_store.record(application.manager.config.cameras[0], _detection())
+
+            assert application.event_store.flush(timeout_s=1.0)
+            metrics = application.metrics()
+            assert metrics["last_write_error"]
+            assert "ProgrammingError" in metrics["last_write_error"]
         finally:
             application.close()
 

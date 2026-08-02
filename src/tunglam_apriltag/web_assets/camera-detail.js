@@ -131,7 +131,6 @@ export class CameraDetail {
     document.getElementById("cameraSource").value = camera.source;
     document.getElementById("cameraProfile").value = `${camera.width}x${camera.height}`;
     document.getElementById("cameraFps").value = String(camera.fps);
-    document.getElementById("cameraTags").value = (camera.tag_ids || []).join(", ");
     document.getElementById("cameraEnabled").checked = camera.enabled;
   }
 
@@ -203,16 +202,6 @@ export class CameraDetail {
     const [width, height] = document.getElementById("cameraProfile").value
       .split("x")
       .map(Number);
-    const tagText = document.getElementById("cameraTags").value.trim();
-    const tagIds = tagText
-      ? tagText.split(",").map(value => Number(value.trim()))
-      : [];
-    if (
-      tagIds.some(value => !Number.isInteger(value) || value < 0)
-      || new Set(tagIds).size !== tagIds.length
-    ) {
-      throw new Error(this.text("invalidTagIds"));
-    }
     const id = previous?.id || this.uniqueCameraId(label);
     return {
       id,
@@ -223,7 +212,9 @@ export class CameraDetail {
       height,
       fps: Number(document.getElementById("cameraFps").value),
       enabled: document.getElementById("cameraEnabled").checked,
-      tag_ids: tagIds,
+      // Retain legacy configuration data without using it as a detection
+      // filter. Slot views and ROIs are the authoritative assignment model.
+      tag_ids: previous?.tag_ids || [],
       discovery_mode: previous?.discovery_mode || false,
       family: previous?.family || "tag36h11",
       threads: previous?.threads || 1,

@@ -57,11 +57,7 @@ width = 1280
 height = 720
 fps = 15
 enabled = true
-# This camera can update only these warehouse slots. [] means no slot assignment.
-tag_ids = [0, 4, 12]
-# Discovery may show all detected tags for commissioning, but never updates
-# warehouse presence or audit events.
-discovery_mode = false
+# Every detected tag is routed through the slot registry and its camera views.
 family = "tag36h11"
 threads = 1
 quad_decimate = 1.0

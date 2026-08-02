@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import time
 
 import pytest
 
@@ -276,3 +277,119 @@ def test_event_writer_close_has_bounded_timeout(tmp_path: pathlib.Path) -> None:
 
     assert store.flush(timeout_s=0.1)
     assert store.close() is True
+
+
+def test_duplicate_observation_does_not_advance_fsm() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=3,
+        minimum_visible_votes=3,
+        visible_window_frames=5,
+    )
+    engine = SlotStateEngine(_registry(), policy)
+    observation = _observation(True, 1.0)
+
+    first = engine.record(observation, healthy_camera_ids=("cam-a",))
+    duplicate = engine.record(observation, healthy_camera_ids=("cam-a",))
+
+    assert first.stable_state == "UNKNOWN"
+    assert duplicate.stable_state == "UNKNOWN"
+    assert duplicate.changed_at == first.changed_at
+    assert engine._fsms["A01"]._empty_frames == 1  # noqa: SLF001 - vote regression
+
+
+def test_old_visible_evidence_is_not_recounted_by_other_camera_cycles() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-b")),
+            )
+        ],
+        camera_ids=("cam-a", "cam-b"),
+        rows=1,
+        columns=1,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=3,
+        minimum_visible_votes=3,
+        visible_window_frames=5,
+        camera_evidence_max_age_s=1.0,
+    )
+    engine = SlotStateEngine(registry, policy)
+    healthy = ("cam-a", "cam-b")
+    engine.record(_observation(True, 1.0), healthy_camera_ids=healthy)
+    state = engine.record(
+        SlotObservation("A01", 4, "cam-b", False, None, None, 1.0, 1.0, 1, 0.0),
+        healthy_camera_ids=healthy,
+    )
+
+    for sequence in range(2, 21):
+        now = 1.0 + sequence / 100.0
+        state = engine.record(
+            SlotObservation("A01", 4, "cam-b", False, None, None, now, now, sequence, 0.0),
+            healthy_camera_ids=healthy,
+        )
+
+    assert state.stable_state != "EMPTY"
+
+
+def test_new_visible_frame_sequences_advance_confirmation() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=3,
+        minimum_visible_votes=3,
+        visible_window_frames=5,
+    )
+    engine = SlotStateEngine(_registry(), policy)
+
+    for sequence in range(1, 4):
+        now = float(sequence)
+        state = engine.record(
+            SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, now, now, sequence, 0.0),
+            healthy_camera_ids=("cam-a",),
+        )
+
+    assert state.stable_state == "EMPTY"
+
+
+def test_camera_fault_returns_slot_transition() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(_registry(), policy)
+    engine.record(_observation(True, 1.0), healthy_camera_ids=("cam-a",))
+
+    transitions = engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=2.0)
+
+    assert len(transitions) == 1
+    assert transitions[0].previous is not None
+    assert transitions[0].previous.stable_state == "EMPTY"
+    assert transitions[0].current.stable_state == "FAULT"
+    assert engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=3.0) == ()
+
+
+def test_event_reads_return_without_blocking_after_flush_timeout(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = WarehouseEventStore(tmp_path / "warehouse.db")
+    monkeypatch.setattr(store, "flush", lambda timeout_s=2.0: False)
+
+    assert store.recent() == []
+    assert store.events() == []
+    store.close()
+
+
+def test_event_reads_return_when_writer_has_stopped(tmp_path: pathlib.Path) -> None:
+    store = WarehouseEventStore(tmp_path / "warehouse.db")
+    store._queue.put(None)  # noqa: SLF001 - simulate an unexpected writer exit
+    store._writer.join(timeout=1.0)  # noqa: SLF001 - simulate an unexpected writer exit
+
+    started = time.monotonic()
+    assert store.recent() == []
+    assert store.events() == []
+    assert time.monotonic() - started < 0.25
+    assert store.close() is False

@@ -15,7 +15,6 @@ export class CameraDirectory {
       camera.width,
       camera.height,
       camera.fps,
-      camera.tag_ids,
     ]));
     if (signature !== this.signature) {
       this.signature = signature;
@@ -77,9 +76,7 @@ export class CameraDirectory {
       height: camera.height,
       fps: Number(runtime?.fps || camera.fps).toFixed(1),
     });
-    card.querySelector("[data-directory-ids]").textContent = camera.tag_ids.length
-      ? this.text("allowedIds", {ids: camera.tag_ids.join(", ")})
-      : this.text("noSlotAssignment");
+    card.querySelector("[data-directory-ids]").textContent = this.text("allIds");
     card.querySelector("button").textContent = this.text("edit");
   }
 }

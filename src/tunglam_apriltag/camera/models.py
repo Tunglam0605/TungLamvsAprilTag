@@ -8,7 +8,7 @@ from typing import Any
 
 @dataclasses.dataclass(frozen=True)
 class CameraConfig:
-    """One independently monitored camera and its explicit slot assignments."""
+    """One independently monitored camera; slot membership is defined by the registry."""
 
     camera_id: str
     label: str
@@ -31,12 +31,14 @@ class CameraConfig:
     roi_height: float = 1.0
 
     def accepts(self, tag_id: int) -> bool:
-        """Return whether the tag may update warehouse state."""
-        return tag_id in self.tag_ids
+        """All camera workers forward every detected AprilTag to slot routing."""
+        del tag_id
+        return True
 
     def detects(self, tag_id: int) -> bool:
-        """Return whether a tag may be shown during commissioning."""
-        return self.discovery_mode or self.accepts(tag_id)
+        """All detected tags are available for monitoring and commissioning."""
+        del tag_id
+        return True
 
     def roi_bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
         """Return safe pixel bounds for this camera's normalised ROI."""

@@ -83,9 +83,7 @@ export class CameraStreams {
       height: configured.height,
       fps: Number(camera.fps || configured.fps).toFixed(1),
     });
-    card.querySelector(".camera-ids").textContent = configured.tag_ids?.length
-      ? this.text("allowedIds", {ids: configured.tag_ids.join(", ")})
-      : this.text("noSlotAssignment");
+    card.querySelector(".camera-ids").textContent = this.text("allIds");
 
     const active = this.activeCameraIds.has(camera.id);
     card.classList.toggle("live-active", active);
