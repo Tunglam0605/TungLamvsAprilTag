@@ -628,6 +628,8 @@ class CameraWorker:
         event_cooldown_s: float,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None,
         audit_callback: Callable[[CameraConfig, TagDetection], None] | None,
+        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int], None]
+        | None = None,
         *,
         reconnect_delay_s: float = 2.0,
         processing_failure_limit: int = 3,
@@ -639,6 +641,7 @@ class CameraWorker:
         self._event_cooldown_s = event_cooldown_s
         self._presence_callback = presence_callback
         self._audit_callback = audit_callback
+        self._cycle_callback = cycle_callback
         self._reconnect_delay_s = max(0.0, reconnect_delay_s)
         self._processing_failure_limit = max(1, processing_failure_limit)
         self._processing_retry_delay_s = max(0.0, processing_retry_delay_s)
@@ -907,6 +910,8 @@ class CameraWorker:
             detection for detection in detections if self.config.accepts(detection.tag_id)
         ]
         self._report_observations(accepted_detections, monotonic_now)
+        if self._cycle_callback is not None:
+            self._cycle_callback(self.config, detections, monotonic_now, sequence)
         jpeg = None
         if self._has_preview_clients():
             ok, encoded = cv2.imencode(
@@ -1013,11 +1018,14 @@ class CameraMonitorManager:
         config: MonitoringConfig,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
         audit_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
+        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int], None]
+        | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._config = config
         self._presence_callback = presence_callback
         self._audit_callback = audit_callback
+        self._cycle_callback = cycle_callback
         self._workers: dict[str, CameraWorker] = {}
         # Browser preview connections outlive a worker restart.  Keep their
         # counts at manager level so a camera configuration/ROI save can hand
@@ -1041,6 +1049,7 @@ class CameraMonitorManager:
                         self._config.event_cooldown_s,
                         self._presence_callback,
                         self._audit_callback,
+                        self._cycle_callback,
                         processing_failure_limit=self._config.camera_processing_failure_limit,
                         processing_retry_delay_s=self._config.camera_processing_retry_delay_s,
                         frozen_difference_threshold=(
@@ -1237,6 +1246,7 @@ class CameraMonitorManager:
             config.event_cooldown_s,
             self._presence_callback,
             self._audit_callback,
+            self._cycle_callback,
             processing_failure_limit=config.camera_processing_failure_limit,
             processing_retry_delay_s=config.camera_processing_retry_delay_s,
             frozen_difference_threshold=config.camera_frozen_difference_threshold,

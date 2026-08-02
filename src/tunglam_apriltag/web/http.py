@@ -68,11 +68,7 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             if not 0 <= length <= 1_000_000:
                 raise ValueError("Request body is too large")
             try:
-                data = (
-                    json.loads(self.rfile.read(length).decode("utf-8"))
-                    if length
-                    else {}
-                )
+                data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ValueError("Request body must be JSON") from exc
             if not isinstance(data, dict):
@@ -134,10 +130,7 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     snapshot = application.snapshot_for(camera_id)
                     if snapshot is None:
                         return
-                    if (
-                        snapshot.jpeg is None
-                        or snapshot.last_frame_at == last_frame_at
-                    ):
+                    if snapshot.jpeg is None or snapshot.last_frame_at == last_frame_at:
                         time.sleep(0.02)
                         continue
                     jpeg = snapshot.jpeg
@@ -173,7 +166,12 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 if application.output_authorized(
                     self.headers.get("X-Output-Token"),
                 ):
-                    self._send_json(HTTPStatus.OK, application.output_status())
+                    output = (
+                        application.legacy_output_status()
+                        if path == "/api/v1/tags/status"
+                        else application.output_status()
+                    )
+                    self._send_json(HTTPStatus.OK, output)
                 else:
                     self._send_json(
                         HTTPStatus.UNAUTHORIZED,
@@ -213,14 +211,14 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             if path.startswith(prefix) and path.endswith(stream_suffix):
                 if not self._require_authorized():
                     return
-                camera_id = unquote(path[len(prefix):-len(stream_suffix)])
+                camera_id = unquote(path[len(prefix) : -len(stream_suffix)])
                 self._stream_mjpeg(camera_id)
                 return
             snapshot_suffix = "/snapshot.jpg"
             if path.startswith(prefix) and path.endswith(snapshot_suffix):
                 if not self._require_authorized():
                     return
-                camera_id = unquote(path[len(prefix):-len(snapshot_suffix)])
+                camera_id = unquote(path[len(prefix) : -len(snapshot_suffix)])
                 jpeg = application.source_jpeg_for(camera_id)
                 if jpeg is None:
                     self._send_json(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +19,26 @@ from tunglam_apriltag.camera.manager import (
 )
 from tunglam_apriltag.models import TagDetection
 from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
+from tunglam_apriltag.warehouse.observations import SlotObservation
+from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
+from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 
 
 def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
     return config.warehouse.tag_ids()
+
+
+def _slot_registry(config: MonitoringConfig) -> SlotRegistry:
+    if config.slots:
+        return SlotRegistry(
+            config.slots,
+            camera_ids=(camera.camera_id for camera in config.cameras),
+            rows=config.warehouse.rows,
+            columns=config.warehouse.columns,
+        )
+    return SlotRegistry.from_legacy(config.warehouse, config.cameras)
 
 
 class WebUiApplication:
@@ -49,10 +64,13 @@ class WebUiApplication:
         self.event_store = WarehouseEventStore(database_path)
         config = load_monitoring_config(self.config_path)
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
+        self.slot_registry = _slot_registry(config)
+        self.slot_engine = SlotStateEngine(self.slot_registry)
         self.manager = CameraMonitorManager(
             config,
             presence_callback=self._record_presence,
             audit_callback=self._record_audit,
+            cycle_callback=self._record_cycle,
         )
 
     def start(self) -> None:
@@ -102,7 +120,16 @@ class WebUiApplication:
 
     def output_status(self) -> dict[str, object]:
         """Public matrix contract, deliberately without tag or camera identifiers."""
-        return self._warehouse_status(self.manager.status())
+        return {"schema_version": 2, **self._warehouse_status(self.manager.status())}
+
+    def legacy_output_status(self) -> dict[str, object]:
+        """Schema-v1 output retained for existing `/api/v1/tags/status` clients."""
+        cameras = self.manager.status()
+        return self.presence.warehouse_snapshot(
+            self.manager.config.warehouse,
+            self.manager.config.cameras,
+            {camera["id"]: camera["state"] for camera in cameras},
+        )
 
     def output_authorized(self, token: str | None) -> bool:
         return bool(token) and hmac.compare_digest(token, self.output_token)
@@ -145,6 +172,8 @@ class WebUiApplication:
         )
         save_monitoring_config(self.config_path, candidate)
         self.presence.configure(candidate.presence_timeout_s, _configured_tag_ids(candidate))
+        self.slot_registry = _slot_registry(candidate)
+        self.slot_engine = SlotStateEngine(self.slot_registry)
         if candidate.cameras == current.cameras:
             self.manager.update_config(candidate)
         else:
@@ -165,11 +194,37 @@ class WebUiApplication:
         return self.manager.add_preview_client(camera_id, delta)
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
-        return self.presence.warehouse_snapshot(
-            self.manager.config.warehouse,
-            self.manager.config.cameras,
-            {camera["id"]: camera["state"] for camera in cameras},
-        )
+        warehouse = self.manager.config.warehouse
+        if not warehouse.configured:
+            return {
+                "generated_at": _utc(),
+                "rows": 0,
+                "columns": 0,
+                "matrix": [],
+                "summary": _summary([]),
+            }
+        healthy_ids = tuple(camera["id"] for camera in cameras if camera["state"] == "online")
+        for camera in cameras:
+            if camera["state"] != "online":
+                self.slot_engine.camera_unhealthy(camera["id"], healthy_camera_ids=healthy_ids)
+        state_by_position = {
+            (slot.row, slot.column): self.slot_engine.state(slot.slot_id)
+            for slot in self.slot_registry.slots
+        }
+        matrix = []
+        for row in range(1, warehouse.rows + 1):
+            states = []
+            for column in range(1, warehouse.columns + 1):
+                slot_state = state_by_position.get((row, column))
+                states.append(slot_state.stable_state if slot_state is not None else "UNKNOWN")
+            matrix.append(states)
+        return {
+            "generated_at": _utc(),
+            "rows": warehouse.rows,
+            "columns": warehouse.columns,
+            "matrix": matrix,
+            "summary": _summary(matrix),
+        }
 
     def _record_presence(self, camera: CameraConfig, detection: TagDetection) -> None:
         del camera
@@ -177,3 +232,64 @@ class WebUiApplication:
 
     def _record_audit(self, camera: CameraConfig, detection: TagDetection) -> None:
         self.event_store.record(camera, detection)
+
+    def _record_cycle(
+        self,
+        camera: CameraConfig,
+        detections: list[TagDetection],
+        processed_at: float,
+        sequence: int,
+    ) -> None:
+        """Associate one successful camera cycle with each explicit slot ROI."""
+        healthy = (camera.camera_id,)
+        for slot, view in self.slot_registry.views_for_camera(camera.camera_id):
+            matching = next(
+                (
+                    detection
+                    for detection in detections
+                    if detection.tag_id == slot.tag_id
+                    and view.contains(
+                        float(detection.center_px[0]),
+                        float(detection.center_px[1]),
+                        camera.width,
+                        camera.height,
+                    )
+                ),
+                None,
+            )
+            pixel_size = None
+            if matching is not None:
+                pixel_size = float(
+                    max(
+                        abs(matching.corners_px[0][0] - matching.corners_px[1][0]),
+                        abs(matching.corners_px[1][1] - matching.corners_px[2][1]),
+                    )
+                )
+            self.slot_engine.record(
+                SlotObservation(
+                    slot_id=slot.slot_id,
+                    tag_id=slot.tag_id,
+                    camera_id=camera.camera_id,
+                    visible=matching is not None,
+                    decision_margin=(
+                        float(matching.decision_margin) if matching is not None else None
+                    ),
+                    pixel_size=pixel_size,
+                    captured_at=(matching.captured_at_s if matching is not None else processed_at),
+                    processed_at=processed_at,
+                    frame_sequence=sequence,
+                    frame_age_ms=0.0,
+                ),
+                healthy_camera_ids=healthy,
+            )
+
+
+def _utc() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(time.time(), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _summary(matrix: list[list[str]]) -> dict[str, int]:
+    flat = [state for row in matrix for state in row]
+    return {state.lower(): flat.count(state) for state in ("EMPTY", "OCCUPIED", "UNKNOWN", "FAULT")}
