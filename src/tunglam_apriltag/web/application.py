@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,7 @@ class WebUiApplication:
         camera_admin_token: str | None = None,
     ) -> None:
         self.config_path = Path(config_path).resolve()
+        self._started_at = time.monotonic()
         self.output_token = output_token or token
         self.sessions = SessionStore(token, session_seconds)
         self.camera_admin_sessions = SessionStore(
@@ -66,12 +68,17 @@ class WebUiApplication:
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         self.slot_registry = _slot_registry(config)
         self.slot_engine = SlotStateEngine(self.slot_registry)
-        self._camera_health_states: dict[str, str] = {}
+        self._camera_runtime_lock = threading.RLock()
+        self._camera_runtime_states = {
+            camera.camera_id: "starting" if camera.enabled else "disabled"
+            for camera in config.cameras
+        }
         self.manager = CameraMonitorManager(
             config,
             presence_callback=self._record_presence,
             audit_callback=self._record_audit,
             cycle_callback=self._record_cycle,
+            health_transition_callback=self._record_health_transition,
         )
 
     def start(self) -> None:
@@ -148,15 +155,20 @@ class WebUiApplication:
         if not isinstance(cameras, list):
             raise ValueError("Request must contain a cameras list")
         warehouse = payload.get("warehouse", current_mapping["warehouse"])
+        slots = payload.get("slots", current_mapping["slots"])
+        schema_version = payload.get(
+            "schema_version", 2 if slots else current.schema_version
+        )
         candidate = monitoring_config_from_mapping(
             {
-                "schema_version": current.schema_version,
+                "schema_version": schema_version,
                 "webui": {
                     "bind": current.bind,
                     "port": current.port,
                     "event_cooldown_s": current.event_cooldown_s,
                     "presence_timeout_s": current.presence_timeout_s,
                     "camera_stale_after_s": current.camera_stale_after_s,
+                    "camera_startup_grace_s": current.camera_startup_grace_s,
                     "camera_processing_stale_after_s": current.camera_processing_stale_after_s,
                     "camera_read_timeout_s": current.camera_read_timeout_s,
                     "camera_frozen_after_s": current.camera_frozen_after_s,
@@ -168,14 +180,18 @@ class WebUiApplication:
                 },
                 "cameras": cameras,
                 "warehouse": warehouse,
-                "slots": current_mapping["slots"],
+                "slots": slots,
             }
         )
         save_monitoring_config(self.config_path, candidate)
         self.presence.configure(candidate.presence_timeout_s, _configured_tag_ids(candidate))
         self.slot_registry = _slot_registry(candidate)
         self.slot_engine = SlotStateEngine(self.slot_registry)
-        self._camera_health_states = {}
+        with self._camera_runtime_lock:
+            self._camera_runtime_states = {
+                camera.camera_id: "starting" if camera.enabled else "disabled"
+                for camera in candidate.cameras
+            }
         if candidate.cameras == current.cameras:
             self.manager.update_config(candidate)
         else:
@@ -225,10 +241,43 @@ class WebUiApplication:
             for camera in self.manager.status()
         ]
 
+    def metrics(self) -> dict[str, object]:
+        """Return operational health without exposing camera connection details."""
+        now = time.time()
+        cameras = self.manager.status()
+        return {
+            "uptime_s": round(time.monotonic() - self._started_at, 3),
+            "active_camera_count": sum(camera["enabled"] for camera in cameras),
+            "event_queue_depth": self.event_store.queue_depth,
+            "event_writer_alive": self.event_store.writer_alive,
+            "dropped_events": self.event_store.dropped_events,
+            "cameras": [
+                {
+                    "id": camera["id"],
+                    "capture_fps": camera["fps"],
+                    "processing_fps": camera["fps"],
+                    "last_frame_at": camera["last_frame_at"],
+                    "last_processed_frame_at": camera["last_processed_frame_at"],
+                    "frame_age_ms": _age_ms(camera["last_frame_at"], now),
+                    "processing_age_ms": _age_ms(
+                        camera["last_processed_frame_at"], now
+                    ),
+                    "reconnect_count": camera["reconnect_count"],
+                    "consecutive_processing_failures": camera[
+                        "consecutive_processing_failures"
+                    ],
+                    "capture_thread_alive": camera["capture_thread_alive"],
+                    "processing_thread_alive": camera["processing_thread_alive"],
+                }
+                for camera in cameras
+            ],
+        }
+
     def events(self, event_type: str | None, limit: int) -> list[dict[str, Any]]:
         return self.event_store.events(event_type, limit)
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
+        del cameras
         warehouse = self.manager.config.warehouse
         if not warehouse.configured:
             return {
@@ -238,15 +287,6 @@ class WebUiApplication:
                 "matrix": [],
                 "summary": _summary([]),
             }
-        healthy_ids = tuple(camera["id"] for camera in cameras if camera["state"] == "online")
-        for camera in cameras:
-            old_state = self._camera_health_states.get(camera["id"])
-            self.event_store.record_camera_health(
-                camera["id"], old_state, camera["state"], camera.get("error")
-            )
-            self._camera_health_states[camera["id"]] = camera["state"]
-            if camera["state"] != "online":
-                self.slot_engine.camera_unhealthy(camera["id"], healthy_camera_ids=healthy_ids)
         state_by_position = {
             (slot.row, slot.column): self.slot_engine.state(slot.slot_id)
             for slot in self.slot_registry.slots
@@ -281,7 +321,13 @@ class WebUiApplication:
         sequence: int,
     ) -> None:
         """Associate one successful camera cycle with each explicit slot ROI."""
-        healthy = (camera.camera_id,)
+        with self._camera_runtime_lock:
+            self._camera_runtime_states[camera.camera_id] = "online"
+            healthy = tuple(
+                camera_id
+                for camera_id, state in self._camera_runtime_states.items()
+                if state == "online"
+            )
         for slot, view in self.slot_registry.views_for_camera(camera.camera_id):
             matching = next(
                 (
@@ -325,6 +371,27 @@ class WebUiApplication:
             )
             self.event_store.record_slot_transition(previous, current)
 
+    def _record_health_transition(
+        self,
+        camera_id: str,
+        old_state: str | None,
+        new_state: str,
+        reason: str | None,
+        occurred_at: float,
+    ) -> None:
+        """Receive lifecycle changes from the supervisor, never HTTP polling."""
+        del occurred_at
+        with self._camera_runtime_lock:
+            self._camera_runtime_states[camera_id] = new_state
+            healthy = tuple(
+                identifier
+                for identifier, state in self._camera_runtime_states.items()
+                if state == "online"
+            )
+        self.event_store.record_camera_health(camera_id, old_state, new_state, reason)
+        if new_state != "online":
+            self.slot_engine.camera_unhealthy(camera_id, healthy_camera_ids=healthy)
+
     def _slot_detail(self, slot_id: str) -> dict[str, object]:
         slot = self.slot_registry.by_id(slot_id)
         state = self.slot_engine.state(slot_id)
@@ -333,7 +400,7 @@ class WebUiApplication:
                 "slot_id": slot_id,
                 "state": "UNKNOWN",
                 "confidence": 0.0,
-                "reason": "startup_unconfirmed",
+                "reason": "camera_unassigned" if not slot.monitored else "startup_unconfirmed",
                 "changed_at": None,
                 "last_observation_at": None,
                 "cameras": [view.camera_id for view in slot.views],
@@ -358,3 +425,7 @@ def _utc() -> str:
 def _summary(matrix: list[list[str]]) -> dict[str, int]:
     flat = [state for row in matrix for state in row]
     return {state.lower(): flat.count(state) for state in ("EMPTY", "OCCUPIED", "UNKNOWN", "FAULT")}
+
+
+def _age_ms(timestamp: float | None, now: float) -> float | None:
+    return None if timestamp is None else max(0.0, (now - timestamp) * 1000)

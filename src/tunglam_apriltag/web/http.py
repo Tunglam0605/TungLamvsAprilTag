@@ -210,6 +210,10 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 if self._require_authorized():
                     self._send_json(HTTPStatus.OK, {"cameras": application.camera_health()})
                 return
+            if path == "/api/v1/metrics":
+                if self._require_authorized():
+                    self._send_json(HTTPStatus.OK, application.metrics())
+                return
             if path == "/api/v1/slots":
                 if self._require_authorized():
                     self._send_json(
