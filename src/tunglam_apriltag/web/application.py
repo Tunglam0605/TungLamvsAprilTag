@@ -127,6 +127,8 @@ class WebUiApplication:
                 "event_cooldown_s": current.event_cooldown_s,
                 "presence_timeout_s": current.presence_timeout_s,
                 "camera_stale_after_s": current.camera_stale_after_s,
+                "camera_processing_stale_after_s": current.camera_processing_stale_after_s,
+                "camera_read_timeout_s": current.camera_read_timeout_s,
                 "camera_frozen_after_s": current.camera_frozen_after_s,
                 "camera_frozen_difference_threshold": (
                     current.camera_frozen_difference_threshold

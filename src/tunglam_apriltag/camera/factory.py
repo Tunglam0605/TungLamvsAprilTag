@@ -15,6 +15,7 @@ def make_camera_source(
     width: int,
     height: int,
     fps: int,
+    read_timeout_s: float = 5.0,
 ) -> CameraSource:
     """Create a source without adding a second reconnect loop."""
     if (
@@ -22,5 +23,11 @@ def make_camera_source(
         and source.lower().startswith("rtsp://")
         and shutil.which("ffmpeg") is not None
     ):
-        return FfmpegRtspSource(source, width=width, height=height, fps=fps)
+        return FfmpegRtspSource(
+            source,
+            width=width,
+            height=height,
+            fps=fps,
+            read_timeout_s=read_timeout_s,
+        )
     return OpenCvCameraSource(source, width=width, height=height, fps=fps)

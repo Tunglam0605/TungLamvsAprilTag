@@ -215,6 +215,7 @@ class TestMonitoringConfig:
 
         assert len(created) == 2
         assert created[-1].preview_clients == 1
+        manager.close()
 
     def test_reconfigure_restarts_only_the_changed_camera(
         self,
@@ -270,6 +271,7 @@ class TestMonitoringConfig:
         assert manager._workers["gate-b"] is old_gate_b
         assert not old_gate_b.stopped
         assert not old_gate_b.joined
+        manager.close()
 
     def test_worker_retries_when_initial_camera_open_fails(
         self,

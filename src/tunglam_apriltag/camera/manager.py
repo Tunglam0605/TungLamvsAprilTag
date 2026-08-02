@@ -19,7 +19,7 @@ import numpy as np
 from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.factory import make_camera_source
 from tunglam_apriltag.camera.health import FrameHealth, runtime_state
-from tunglam_apriltag.camera.models import CameraConfig, CameraSnapshot
+from tunglam_apriltag.camera.models import CameraConfig, CameraSnapshot, CameraWorkerHealth
 from tunglam_apriltag.compat.toml import load as load_toml
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.models import FramePacket, TagDetection
@@ -40,6 +40,8 @@ class MonitoringConfig:
     event_cooldown_s: float = 10.0
     presence_timeout_s: float = 3.0
     camera_stale_after_s: float = 5.0
+    camera_processing_stale_after_s: float = 3.0
+    camera_read_timeout_s: float = 5.0
     camera_frozen_after_s: float = 0.0
     camera_frozen_difference_threshold: float = 2.0
     camera_processing_failure_limit: int = 3
@@ -83,6 +85,21 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
     camera_stale_after_s = _number(
         webui.get("camera_stale_after_s", raw.get("camera_stale_after_s", 5.0)),
         "webui.camera_stale_after_s",
+        minimum=0.1,
+        maximum=3600.0,
+    )
+    camera_processing_stale_after_s = _number(
+        webui.get(
+            "camera_processing_stale_after_s",
+            raw.get("camera_processing_stale_after_s", 3.0),
+        ),
+        "webui.camera_processing_stale_after_s",
+        minimum=0.1,
+        maximum=3600.0,
+    )
+    camera_read_timeout_s = _number(
+        webui.get("camera_read_timeout_s", raw.get("camera_read_timeout_s", 5.0)),
+        "webui.camera_read_timeout_s",
         minimum=0.1,
         maximum=3600.0,
     )
@@ -134,6 +151,8 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         event_cooldown_s=event_cooldown_s,
         presence_timeout_s=presence_timeout_s,
         camera_stale_after_s=camera_stale_after_s,
+        camera_processing_stale_after_s=camera_processing_stale_after_s,
+        camera_read_timeout_s=camera_read_timeout_s,
         camera_frozen_after_s=camera_frozen_after_s,
         camera_frozen_difference_threshold=camera_frozen_difference_threshold,
         camera_processing_failure_limit=camera_processing_failure_limit,
@@ -152,6 +171,8 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "event_cooldown_s": config.event_cooldown_s,
             "presence_timeout_s": config.presence_timeout_s,
             "camera_stale_after_s": config.camera_stale_after_s,
+            "camera_processing_stale_after_s": config.camera_processing_stale_after_s,
+            "camera_read_timeout_s": config.camera_read_timeout_s,
             "camera_frozen_after_s": config.camera_frozen_after_s,
             "camera_frozen_difference_threshold": config.camera_frozen_difference_threshold,
             "camera_processing_failure_limit": config.camera_processing_failure_limit,
@@ -387,6 +408,8 @@ def _toml_text(config: MonitoringConfig) -> str:
         f"event_cooldown_s = {config.event_cooldown_s}",
         f"presence_timeout_s = {config.presence_timeout_s}",
         f"camera_stale_after_s = {config.camera_stale_after_s}",
+        f"camera_processing_stale_after_s = {config.camera_processing_stale_after_s}",
+        f"camera_read_timeout_s = {config.camera_read_timeout_s}",
         f"camera_frozen_after_s = {config.camera_frozen_after_s}",
         f"camera_frozen_difference_threshold = {config.camera_frozen_difference_threshold}",
         f"camera_processing_failure_limit = {config.camera_processing_failure_limit}",
@@ -462,6 +485,7 @@ class CameraWorker:
         processing_failure_limit: int = 3,
         processing_retry_delay_s: float = 0.05,
         frozen_difference_threshold: float = 2.0,
+        read_timeout_s: float = 5.0,
     ) -> None:
         self.config = config
         self._event_cooldown_s = event_cooldown_s
@@ -470,10 +494,13 @@ class CameraWorker:
         self._reconnect_delay_s = max(0.0, reconnect_delay_s)
         self._processing_failure_limit = max(1, processing_failure_limit)
         self._processing_retry_delay_s = max(0.0, processing_retry_delay_s)
+        self._read_timeout_s = max(0.1, read_timeout_s)
         self._last_reported: dict[int, float] = {}
         self._consecutive_processing_failures = 0
         self._last_processing_error: str | None = None
         self._last_processed_frame_at: float | None = None
+        self._reconnect_count = 0
+        self._restart_requested = threading.Event()
         self._frame_health = FrameHealth(frozen_difference_threshold)
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
@@ -486,12 +513,10 @@ class CameraWorker:
         self._capture_thread = threading.Thread(
             target=self._capture_frames,
             name=f"apriltag-capture-{config.camera_id}",
-            daemon=True,
         )
         self._process_thread = threading.Thread(
             target=self._process_frames,
             name=f"apriltag-process-{config.camera_id}",
-            daemon=True,
         )
         self._snapshot = CameraSnapshot(None, (), None, 0.0, "starting", None)
 
@@ -510,11 +535,22 @@ class CameraWorker:
     def join(self, timeout: float = 2.0) -> None:
         deadline = time.monotonic() + timeout
         for thread in (self._capture_thread, self._process_thread):
-            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            if thread.ident is not None:
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     def snapshot(self) -> CameraSnapshot:
         with self._lock:
             return self._snapshot
+
+    def health(self) -> CameraWorkerHealth:
+        """Return lifecycle evidence without exposing worker thread objects."""
+        return CameraWorkerHealth(
+            capture_thread_alive=self._capture_thread.is_alive(),
+            processing_thread_alive=self._process_thread.is_alive(),
+            restart_requested=self._restart_requested.is_set(),
+            reconnect_count=self._reconnect_count,
+            last_processing_error=self._last_processing_error,
+        )
 
     def source_jpeg(self) -> bytes | None:
         """Encode the newest full frame for ROI setup on demand.
@@ -552,11 +588,13 @@ class CameraWorker:
         sequence = 0
         try:
             while not self._stop_event.is_set():
+                self._frame_health.reset()
                 camera = make_camera_source(
                     self.config.source,
                     width=self.config.width,
                     height=self.config.height,
                     fps=self.config.fps,
+                    read_timeout_s=self._read_timeout_s,
                 )
                 self._camera = camera
                 failure: Exception | None = None
@@ -596,6 +634,7 @@ class CameraWorker:
                 if self._stop_event.is_set():
                     break
                 if failure is not None:
+                    self._reconnect_count += 1
                     self._report_camera_error(failure)
                 LOGGER.info(
                     "Camera %s will reconnect in %.1f seconds",
@@ -618,13 +657,18 @@ class CameraWorker:
         measured_fps = 0.0
         next_process_at = 0.0
         last_sequence = 0
-        detector = AprilTagDetector(
-            family=self.config.family,
-            threads=self.config.threads,
-            quad_decimate=self.config.quad_decimate,
-            refine_edges=self.config.refine_edges,
-            minimum_decision_margin=self.config.minimum_decision_margin,
-        )
+        try:
+            detector = AprilTagDetector(
+                family=self.config.family,
+                threads=self.config.threads,
+                quad_decimate=self.config.quad_decimate,
+                refine_edges=self.config.refine_edges,
+                minimum_decision_margin=self.config.minimum_decision_margin,
+            )
+        except Exception as exc:
+            self._handle_processing_error(exc)
+            self._restart_requested.set()
+            return
         while not self._stop_event.is_set():
             frame_data = self._next_frame(last_sequence)
             if frame_data is None:
@@ -659,6 +703,8 @@ class CameraWorker:
                 # Do not discard the first replacement frame solely because
                 # the failed frame consumed this cycle's rate-limit slot.
                 next_process_at = 0.0
+                if self._restart_requested.is_set():
+                    break
                 self._stop_event.wait(self._processing_retry_delay_s)
                 continue
 
@@ -762,9 +808,10 @@ class CameraWorker:
         )
         if self._consecutive_processing_failures == self._processing_failure_limit:
             LOGGER.error(
-                "Camera %s reached the processing failure limit; continuing with backoff",
+                "Camera %s reached the processing failure limit; requesting restart",
                 self.config.camera_id,
             )
+            self._restart_requested.set()
 
     def _report_camera_error(self, exc: Exception) -> None:
         if not self._stop_event.is_set():
@@ -829,6 +876,8 @@ class CameraMonitorManager:
         # them to the newly created worker instead of leaving its JPEG output
         # disabled until the user refreshes the page.
         self._preview_clients: dict[str, int] = {}
+        self._supervisor_stop = threading.Event()
+        self._supervisor_thread: threading.Thread | None = None
 
     @property
     def config(self) -> MonitoringConfig:
@@ -849,12 +898,20 @@ class CameraMonitorManager:
                         frozen_difference_threshold=(
                             self._config.camera_frozen_difference_threshold
                         ),
+                        read_timeout_s=self._config.camera_read_timeout_s,
                     )
                     self._workers[camera.camera_id] = worker
                     preview_clients = self._preview_clients.get(camera.camera_id, 0)
                     if preview_clients:
                         worker.add_preview_client(preview_clients)
                     worker.start()
+            if self._supervisor_thread is None:
+                self._supervisor_stop.clear()
+                self._supervisor_thread = threading.Thread(
+                    target=self._supervise,
+                    name="apriltag-camera-supervisor",
+                )
+                self._supervisor_thread.start()
 
     def replace_config(self, config: MonitoringConfig) -> None:
         """Apply camera changes without interrupting unchanged workers."""
@@ -870,6 +927,7 @@ class CameraMonitorManager:
                 != self._config.camera_processing_retry_delay_s
                 or config.camera_frozen_difference_threshold
                 != self._config.camera_frozen_difference_threshold
+                or config.camera_read_timeout_s != self._config.camera_read_timeout_s
             )
             retained_workers = {
                 camera_id: worker
@@ -904,15 +962,21 @@ class CameraMonitorManager:
             self._config = config
 
     def close(self) -> None:
+        self._supervisor_stop.set()
+        supervisor = self._supervisor_thread
+        if supervisor is not None and supervisor.ident is not None:
+            supervisor.join(timeout=2.0)
         with self._lock:
             workers = tuple(self._workers.values())
             self._workers = {}
+            self._supervisor_thread = None
         for worker in workers:
             worker.stop()
         for worker in workers:
             worker.join()
 
     def status(self) -> list[dict[str, Any]]:
+        self._restart_unhealthy_workers()
         with self._lock:
             monitoring_config = self._config
             config_by_id = {
@@ -934,6 +998,7 @@ class CameraMonitorManager:
                     None,
                 )
             )
+            health = self._worker_health(worker)
             result.append(
                 {
                     "id": camera_config.camera_id,
@@ -947,15 +1012,102 @@ class CameraMonitorManager:
                         stale_after_s=monitoring_config.camera_stale_after_s,
                         last_content_change_at=snapshot.last_content_change_at,
                         frozen_after_s=monitoring_config.camera_frozen_after_s,
+                        last_processed_frame_at=snapshot.last_processed_frame_at,
+                        processing_stale_after_s=(
+                            monitoring_config.camera_processing_stale_after_s
+                        ),
+                        processing_thread_alive=(
+                            health.processing_thread_alive if health is not None else False
+                        ),
                     ),
                     "error": snapshot.error,
                     "fps": round(snapshot.fps, 1),
                     "last_frame_at": snapshot.last_frame_at,
+                    "last_processed_frame_at": snapshot.last_processed_frame_at,
+                    "consecutive_processing_failures": snapshot.consecutive_processing_failures,
+                    "reconnect_count": health.reconnect_count if health is not None else 0,
+                    "capture_thread_alive": (
+                        health.capture_thread_alive if health is not None else False
+                    ),
+                    "processing_thread_alive": (
+                        health.processing_thread_alive if health is not None else False
+                    ),
                     "detections": list(snapshot.detected),
                     "has_frame": snapshot.jpeg is not None,
                 }
             )
         return result
+
+    def _supervise(self) -> None:
+        """Restart failed/stale workers without relying on a browser status poll."""
+        while not self._supervisor_stop.wait(timeout=0.25):
+            self._restart_unhealthy_workers()
+
+    def _restart_unhealthy_workers(self) -> None:
+        with self._lock:
+            config = self._config
+            workers = dict(self._workers)
+        for camera_id, worker in workers.items():
+            health = self._worker_health(worker)
+            if health is None:
+                continue
+            snapshot = worker.snapshot()
+            state = runtime_state(
+                snapshot.state,
+                snapshot.last_frame_at,
+                stale_after_s=config.camera_stale_after_s,
+                last_content_change_at=snapshot.last_content_change_at,
+                frozen_after_s=config.camera_frozen_after_s,
+                last_processed_frame_at=snapshot.last_processed_frame_at,
+                processing_stale_after_s=config.camera_processing_stale_after_s,
+                processing_thread_alive=health.processing_thread_alive,
+            )
+            if (
+                health.restart_requested
+                or not health.capture_thread_alive
+                or not health.processing_thread_alive
+                or state in {"stale", "processing_stale"}
+            ):
+                self._restart_worker(camera_id, worker)
+
+    def _restart_worker(self, camera_id: str, old_worker: CameraWorker) -> None:
+        """Replace one unhealthy worker while preserving preview subscriptions."""
+        with self._lock:
+            if self._workers.get(camera_id) is not old_worker:
+                return
+            camera = next(
+                (item for item in self._config.cameras if item.camera_id == camera_id),
+                None,
+            )
+            if camera is None or not camera.enabled:
+                return
+            self._workers.pop(camera_id)
+            preview_clients = self._preview_clients.get(camera_id, 0)
+            config = self._config
+        old_worker.stop()
+        old_worker.join()
+        replacement = CameraWorker(
+            camera,
+            config.event_cooldown_s,
+            self._presence_callback,
+            self._audit_callback,
+            processing_failure_limit=config.camera_processing_failure_limit,
+            processing_retry_delay_s=config.camera_processing_retry_delay_s,
+            frozen_difference_threshold=config.camera_frozen_difference_threshold,
+            read_timeout_s=config.camera_read_timeout_s,
+        )
+        if preview_clients:
+            replacement.add_preview_client(preview_clients)
+        with self._lock:
+            if self._supervisor_stop.is_set() or self._workers.get(camera_id) is not None:
+                return
+            self._workers[camera_id] = replacement
+        replacement.start()
+
+    @staticmethod
+    def _worker_health(worker: object | None) -> CameraWorkerHealth | None:
+        health = getattr(worker, "health", None)
+        return health() if callable(health) else None
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a full-frame JPEG only for the ROI configuration screen."""

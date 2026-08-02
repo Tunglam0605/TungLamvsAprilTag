@@ -61,3 +61,14 @@ class CameraSnapshot:
     last_content_change_at: float | None = None
     last_processed_frame_at: float | None = None
     consecutive_processing_failures: int = 0
+
+
+@dataclasses.dataclass(frozen=True)
+class CameraWorkerHealth:
+    """Public, immutable lifecycle evidence for one camera worker."""
+
+    capture_thread_alive: bool
+    processing_thread_alive: bool
+    restart_requested: bool
+    reconnect_count: int
+    last_processing_error: str | None

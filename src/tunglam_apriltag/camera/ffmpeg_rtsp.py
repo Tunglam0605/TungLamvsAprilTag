@@ -18,11 +18,20 @@ LOGGER = logging.getLogger(__name__)
 class FfmpegRtspSource(CameraSource):
     """Receive scaled BGR frames from one FFmpeg RTSP process."""
 
-    def __init__(self, source: str, *, width: int, height: int, fps: int) -> None:
+    def __init__(
+        self,
+        source: str,
+        *,
+        width: int,
+        height: int,
+        fps: int,
+        read_timeout_s: float = 5.0,
+    ) -> None:
         self._source = source
         self._width = width
         self._height = height
         self._fps = fps
+        self._read_timeout_us = max(0, round(read_timeout_s * 1_000_000))
         self._frame_size = width * height * 3
         self._process: subprocess.Popen[bytes] | None = None
         self._lock = threading.Lock()
@@ -40,6 +49,8 @@ class FfmpegRtspSource(CameraSource):
             "nobuffer",
             "-flags",
             "low_delay",
+            "-rw_timeout",
+            str(self._read_timeout_us),
             "-i",
             self._source,
             "-an",
