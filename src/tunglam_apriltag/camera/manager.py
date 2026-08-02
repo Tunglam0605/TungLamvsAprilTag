@@ -41,6 +41,7 @@ class MonitoringConfig:
     event_cooldown_s: float = 10.0
     presence_timeout_s: float = 3.0
     camera_stale_after_s: float = 5.0
+    camera_startup_grace_s: float = 10.0
     camera_processing_stale_after_s: float = 3.0
     camera_read_timeout_s: float = 5.0
     camera_frozen_after_s: float = 0.0
@@ -88,6 +89,12 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
     camera_stale_after_s = _number(
         webui.get("camera_stale_after_s", raw.get("camera_stale_after_s", 5.0)),
         "webui.camera_stale_after_s",
+        minimum=0.1,
+        maximum=3600.0,
+    )
+    camera_startup_grace_s = _number(
+        webui.get("camera_startup_grace_s", raw.get("camera_startup_grace_s", 10.0)),
+        "webui.camera_startup_grace_s",
         minimum=0.1,
         maximum=3600.0,
     )
@@ -183,6 +190,7 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         event_cooldown_s=event_cooldown_s,
         presence_timeout_s=presence_timeout_s,
         camera_stale_after_s=camera_stale_after_s,
+        camera_startup_grace_s=camera_startup_grace_s,
         camera_processing_stale_after_s=camera_processing_stale_after_s,
         camera_read_timeout_s=camera_read_timeout_s,
         camera_frozen_after_s=camera_frozen_after_s,
@@ -206,6 +214,7 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "event_cooldown_s": config.event_cooldown_s,
             "presence_timeout_s": config.presence_timeout_s,
             "camera_stale_after_s": config.camera_stale_after_s,
+            "camera_startup_grace_s": config.camera_startup_grace_s,
             "camera_processing_stale_after_s": config.camera_processing_stale_after_s,
             "camera_read_timeout_s": config.camera_read_timeout_s,
             "camera_frozen_after_s": config.camera_frozen_after_s,
@@ -531,6 +540,7 @@ def _toml_text(config: MonitoringConfig) -> str:
         f"event_cooldown_s = {config.event_cooldown_s}",
         f"presence_timeout_s = {config.presence_timeout_s}",
         f"camera_stale_after_s = {config.camera_stale_after_s}",
+        f"camera_startup_grace_s = {config.camera_startup_grace_s}",
         f"camera_processing_stale_after_s = {config.camera_processing_stale_after_s}",
         f"camera_read_timeout_s = {config.camera_read_timeout_s}",
         f"camera_frozen_after_s = {config.camera_frozen_after_s}",
@@ -650,6 +660,7 @@ class CameraWorker:
         self._consecutive_processing_failures = 0
         self._last_processing_error: str | None = None
         self._last_processed_frame_at: float | None = None
+        self._started_at: float | None = None
         self._reconnect_count = 0
         self._restart_requested = threading.Event()
         self._frame_health = FrameHealth(frozen_difference_threshold)
@@ -672,6 +683,7 @@ class CameraWorker:
         self._snapshot = CameraSnapshot(None, (), None, 0.0, "starting", None)
 
     def start(self) -> None:
+        self._started_at = time.monotonic()
         self._capture_thread.start()
         self._process_thread.start()
 
@@ -701,6 +713,7 @@ class CameraWorker:
             restart_requested=self._restart_requested.is_set(),
             reconnect_count=self._reconnect_count,
             last_processing_error=self._last_processing_error,
+            started_at=self._started_at,
         )
 
     def source_jpeg(self) -> bytes | None:
@@ -1020,12 +1033,17 @@ class CameraMonitorManager:
         audit_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
         cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int], None]
         | None = None,
+        health_transition_callback: (
+            Callable[[str, str | None, str, str | None, float], None] | None
+        ) = None,
     ) -> None:
         self._lock = threading.RLock()
         self._config = config
         self._presence_callback = presence_callback
         self._audit_callback = audit_callback
         self._cycle_callback = cycle_callback
+        self._health_transition_callback = health_transition_callback
+        self._health_states: dict[str, str] = {}
         self._workers: dict[str, CameraWorker] = {}
         # Browser preview connections outlive a worker restart.  Keep their
         # counts at manager level so a camera configuration/ROI save can hand
@@ -1133,7 +1151,6 @@ class CameraMonitorManager:
             worker.join()
 
     def status(self) -> list[dict[str, Any]]:
-        self._restart_unhealthy_workers()
         with self._lock:
             monitoring_config = self._config
             config_by_id = {camera.camera_id: camera for camera in monitoring_config.cameras}
@@ -1161,20 +1178,7 @@ class CameraMonitorManager:
                     "zone": camera_config.zone,
                     "enabled": camera_config.enabled,
                     "tag_ids": list(camera_config.tag_ids),
-                    "state": runtime_state(
-                        snapshot.state,
-                        snapshot.last_frame_at,
-                        stale_after_s=monitoring_config.camera_stale_after_s,
-                        last_content_change_at=snapshot.last_content_change_at,
-                        frozen_after_s=monitoring_config.camera_frozen_after_s,
-                        last_processed_frame_at=snapshot.last_processed_frame_at,
-                        processing_stale_after_s=(
-                            monitoring_config.camera_processing_stale_after_s
-                        ),
-                        processing_thread_alive=(
-                            health.processing_thread_alive if health is not None else False
-                        ),
-                    ),
+                    "state": self._runtime_state(snapshot, health, monitoring_config),
                     "error": snapshot.error,
                     "fps": round(snapshot.fps, 1),
                     "last_frame_at": snapshot.last_frame_at,
@@ -1207,16 +1211,8 @@ class CameraMonitorManager:
             if health is None:
                 continue
             snapshot = worker.snapshot()
-            state = runtime_state(
-                snapshot.state,
-                snapshot.last_frame_at,
-                stale_after_s=config.camera_stale_after_s,
-                last_content_change_at=snapshot.last_content_change_at,
-                frozen_after_s=config.camera_frozen_after_s,
-                last_processed_frame_at=snapshot.last_processed_frame_at,
-                processing_stale_after_s=config.camera_processing_stale_after_s,
-                processing_thread_alive=health.processing_thread_alive,
-            )
+            state = self._runtime_state(snapshot, health, config)
+            self._emit_health_transition(camera_id, state, snapshot.error)
             if (
                 health.restart_requested
                 or not health.capture_thread_alive
@@ -1224,6 +1220,52 @@ class CameraMonitorManager:
                 or state in {"stale", "processing_stale"}
             ):
                 self._restart_worker(camera_id, worker)
+
+    @staticmethod
+    def _runtime_state(
+        snapshot: CameraSnapshot,
+        health: CameraWorkerHealth | None,
+        config: MonitoringConfig,
+    ) -> str:
+        """Derive an externally visible state without restarting a slow start."""
+        state = runtime_state(
+            snapshot.state,
+            snapshot.last_frame_at,
+            stale_after_s=config.camera_stale_after_s,
+            last_content_change_at=snapshot.last_content_change_at,
+            frozen_after_s=config.camera_frozen_after_s,
+            last_processed_frame_at=snapshot.last_processed_frame_at,
+            processing_stale_after_s=config.camera_processing_stale_after_s,
+            processing_thread_alive=(
+                health.processing_thread_alive if health is not None else False
+            ),
+        )
+        if (
+            state == "starting"
+            and snapshot.last_frame_at is None
+            and health is not None
+            and health.started_at is not None
+            and time.monotonic() - health.started_at >= config.camera_startup_grace_s
+        ):
+            return "stale"
+        return state
+
+    def _emit_health_transition(
+        self, camera_id: str, state: str, reason: str | None
+    ) -> None:
+        """Persisted observers must never be able to stop the supervisor."""
+        with self._lock:
+            old_state = self._health_states.get(camera_id)
+            if old_state == state:
+                return
+            self._health_states[camera_id] = state
+        if self._health_transition_callback is not None:
+            try:
+                self._health_transition_callback(
+                    camera_id, old_state, state, reason, time.monotonic()
+                )
+            except Exception:
+                LOGGER.exception("Camera health transition callback failed")
 
     def _restart_worker(self, camera_id: str, old_worker: CameraWorker) -> None:
         """Replace one unhealthy worker while preserving preview subscriptions."""

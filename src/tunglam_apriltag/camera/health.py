@@ -58,7 +58,7 @@ def runtime_state(
     Frozen detection is opt-in: a non-positive ``frozen_after_s`` disables it
     because a legitimately static warehouse scene can otherwise be ambiguous.
     """
-    if state in {"disabled", "stopped", "error", "reconnecting"}:
+    if state in {"disabled", "stopped", "error", "reconnecting", "starting"}:
         return state
     current_time = time.time() if now is None else now
     if last_frame_at is None or current_time - last_frame_at > stale_after_s:

@@ -72,3 +72,4 @@ class CameraWorkerHealth:
     restart_requested: bool
     reconnect_count: int
     last_processing_error: str | None
+    started_at: float | None = None

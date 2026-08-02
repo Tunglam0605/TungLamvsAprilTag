@@ -16,6 +16,9 @@ presence_timeout_s = 3.0
 # A camera is stale when no newly received frame arrives in this interval.
 camera_stale_after_s = 5.0
 
+# Allow slow RTSP negotiation before the supervisor declares startup failure.
+camera_startup_grace_s = 10.0
+
 # Capture can still be current while detection is blocked or has crashed.
 camera_processing_stale_after_s = 3.0
 
