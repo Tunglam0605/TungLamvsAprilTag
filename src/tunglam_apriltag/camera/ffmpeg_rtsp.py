@@ -49,7 +49,10 @@ class FfmpegRtspSource(CameraSource):
             "nobuffer",
             "-flags",
             "low_delay",
-            "-rw_timeout",
+            # ``-timeout`` is the RTSP input option supported by current
+            # Windows FFmpeg builds.  ``-rw_timeout`` makes FFmpeg exit
+            # before opening the stream on FFmpeg 8.x.
+            "-timeout",
             str(self._read_timeout_us),
             "-i",
             self._source,

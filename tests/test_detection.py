@@ -201,6 +201,26 @@ class TestCameraSimulated:
         assert process.waited == 1
         assert process.stdout.closed
 
+    def test_ffmpeg_rtsp_command_uses_supported_input_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        command: list[str] = []
+
+        class FakeProcess:
+            stdout = object()
+
+        def fake_popen(args: list[str], **_kwargs: object) -> FakeProcess:
+            command.extend(args)
+            return FakeProcess()
+
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
+        camera = FfmpegRtspSource("rtsp://example.invalid/stream", width=64, height=48, fps=5)
+
+        camera.open()
+
+        assert "-timeout" in command
+        assert "-rw_timeout" not in command
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
