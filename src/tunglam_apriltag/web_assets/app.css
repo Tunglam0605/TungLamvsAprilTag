@@ -485,7 +485,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--surface-soft);
   color: var(--text);
 }
-.field-grid { display: grid; gap: 10px; }
+.field-grid { display: grid; gap: 10px; align-items: start; }
 .two-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .roi-settings { margin: 3px 0 13px; padding-top: 2px; }
