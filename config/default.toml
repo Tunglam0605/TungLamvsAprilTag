@@ -1,5 +1,5 @@
 [camera]
-source = "rtsp://user:password@camera-ip:554/stream1"
+source = ""
 index = 0
 width = 640
 height = 480

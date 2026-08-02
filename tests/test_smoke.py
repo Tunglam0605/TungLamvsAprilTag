@@ -61,7 +61,7 @@ class TestConfigLoader:
         cfg_path = pathlib.Path(__file__).resolve().parent.parent / "config" / "default.toml"
         config = load_config(cfg_path)
         assert isinstance(config, AppConfig)
-        assert config.camera_source == "rtsp://user:password@camera-ip:554/stream1"
+        assert config.camera_source == ""
         assert config.camera_index == 0
         assert config.camera_width == 640
         assert config.camera_height == 480
