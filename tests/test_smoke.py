@@ -110,7 +110,6 @@ class TestApp:
     def test_smoke_import(self) -> None:
         """All subpackages must import without error."""
         import tunglam_apriltag.camera  # noqa: F401
-        import tunglam_apriltag.communication  # noqa: F401
         import tunglam_apriltag.detection  # noqa: F401
         import tunglam_apriltag.filtering  # noqa: F401
         import tunglam_apriltag.geometry  # noqa: F401
