@@ -12,12 +12,13 @@ và vẽ TRỰC TIẾP lên mảng numpy của ảnh (in-place).
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import logging
 
 import cv2  # Vẽ hình, chữ lên ảnh
 import numpy as np  # Mảng số
 
-from tunglam_apriltag.geometry.transforms import rotation_matrix_to_euler
+from tunglam_apriltag.diagnostics.transforms import rotation_matrix_to_euler
 from tunglam_apriltag.models import TagDetection, TagPose
 
 LOGGER = logging.getLogger(__name__)

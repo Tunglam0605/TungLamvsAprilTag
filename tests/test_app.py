@@ -51,9 +51,9 @@ class TestFpsCounter:
 class TestTrackerLOST:
     def test_lost_pose_is_none(self) -> None:
         """Khi vào LOST, pose phải là None (không giữ pose cũ)."""
-        from tunglam_apriltag.tracking.tag_tracker import TagTracker
+        from tunglam_apriltag.diagnostics.single_target_tracker import SingleTargetTagTracker
 
-        tracker = TagTracker(lost_timeout_s=0.5)
+        tracker = SingleTargetTagTracker(lost_timeout_s=0.5)
         import numpy as np
         det = TagDetection(
             family="tag36h11", tag_id=1,
@@ -82,7 +82,7 @@ class TestDisplayFlags:
         """draw_detections phải chấp nhận show_fps và show_latency."""
         import numpy as np
 
-        from tunglam_apriltag.visualization.overlay import draw_detections
+        from tunglam_apriltag.diagnostics.overlay import draw_detections
 
         frame = np.full((480, 640, 3), 128, dtype=np.uint8)
         # Không raise

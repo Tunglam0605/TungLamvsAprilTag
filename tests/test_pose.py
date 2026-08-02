@@ -8,9 +8,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tunglam_apriltag.geometry.calibration import IntrinsicProfile
-from tunglam_apriltag.geometry.pose_estimator import PoseEstimator
-from tunglam_apriltag.geometry.transforms import (
+from tunglam_apriltag.diagnostics.calibration import IntrinsicProfile
+from tunglam_apriltag.diagnostics.pose_estimator import PoseEstimator
+from tunglam_apriltag.diagnostics.transforms import (
     compose_transform,
     is_valid_rotation_matrix,
     quaternion_to_rotation_matrix,

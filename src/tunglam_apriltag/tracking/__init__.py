@@ -1,1 +1,0 @@
-"""Tag tracking state machine."""

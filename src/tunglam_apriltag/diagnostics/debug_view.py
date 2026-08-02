@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import logging
 from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
 
-from tunglam_apriltag.geometry.transforms import rotation_matrix_to_euler
+from tunglam_apriltag.diagnostics.overlay import draw_detections
+from tunglam_apriltag.diagnostics.transforms import rotation_matrix_to_euler
 from tunglam_apriltag.models import TagDetection, TagPose
-from tunglam_apriltag.visualization.overlay import draw_detections
 
 if TYPE_CHECKING:
     from tunglam_apriltag.app import FrameResult, PipelineContext

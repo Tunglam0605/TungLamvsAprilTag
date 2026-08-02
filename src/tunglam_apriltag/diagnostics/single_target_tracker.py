@@ -19,6 +19,7 @@ Nếu age_s > lost_timeout_s → LOST.
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import logging
 import time
 from enum import Enum
@@ -35,7 +36,7 @@ class TrackingState(Enum):
     LOST = "LOST"             # Đã mất tag
 
 
-class TagTracker:
+class SingleTargetTagTracker:
     """TagTracker — State machine cho theo dõi tag.
 
     Parameters

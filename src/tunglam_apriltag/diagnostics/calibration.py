@@ -18,6 +18,7 @@ Không bao giờ được dùng intrinsic giả.
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import logging
 import pathlib
 from typing import Any

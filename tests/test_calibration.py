@@ -10,7 +10,7 @@ import pathlib
 import numpy as np
 import pytest
 
-from tunglam_apriltag.geometry.calibration import (
+from tunglam_apriltag.diagnostics.calibration import (
     IntrinsicProfile,
     is_calibration_valid,
     load_intrinsic,

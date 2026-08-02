@@ -27,13 +27,14 @@ Chi tiết:
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import logging
 
 import cv2  # cv2.solvePnP — thuật toán chính
 import numpy as np
 
-from tunglam_apriltag.geometry.calibration import IntrinsicProfile
-from tunglam_apriltag.geometry.transforms import (
+from tunglam_apriltag.diagnostics.calibration import IntrinsicProfile
+from tunglam_apriltag.diagnostics.transforms import (
     is_valid_rotation_matrix,
     rvec_to_rotation_matrix,
 )

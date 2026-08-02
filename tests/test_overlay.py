@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from tunglam_apriltag.diagnostics.overlay import draw_detections
 from tunglam_apriltag.models import TagDetection, TagPose
-from tunglam_apriltag.visualization.overlay import draw_detections
 
 
 def _make_detection(
@@ -76,7 +76,7 @@ class TestOverlay:
 
     def test_duplicate_ids_use_aligned_poses(self, monkeypatch) -> None:
         """Multiple printed tags can share one ID; axes must use the matching pose by index."""
-        from tunglam_apriltag.visualization import overlay
+        from tunglam_apriltag.diagnostics import overlay
 
         frame = np.full((480, 640, 3), 128, dtype=np.uint8)
         dets = [

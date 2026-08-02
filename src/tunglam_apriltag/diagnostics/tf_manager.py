@@ -24,11 +24,12 @@ Công thức biến đổi:
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import logging
 
 import numpy as np
 
-from tunglam_apriltag.geometry.transforms import compose_transform
+from tunglam_apriltag.diagnostics.transforms import compose_transform
 from tunglam_apriltag.models import TagPose
 
 LOGGER = logging.getLogger(__name__)

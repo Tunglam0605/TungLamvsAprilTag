@@ -8,18 +8,24 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tunglam_apriltag.filtering.pose_filter import PoseFilter
-from tunglam_apriltag.filtering.pose_filter_bank import PoseFilterBank
-from tunglam_apriltag.geometry.transforms import is_valid_rotation_matrix, rvec_to_rotation_matrix
+from tunglam_apriltag.diagnostics.pose_filter import PoseFilter
+from tunglam_apriltag.diagnostics.pose_filter_bank import PoseFilterBank
+from tunglam_apriltag.diagnostics.single_target_tracker import (
+    SingleTargetTagTracker,
+    TrackingState,
+)
+from tunglam_apriltag.diagnostics.transforms import (
+    is_valid_rotation_matrix,
+    rvec_to_rotation_matrix,
+)
 from tunglam_apriltag.models import TagDetection, TagPose
-from tunglam_apriltag.tracking.tag_tracker import TagTracker, TrackingState
 
 # ---------------------------------------------------------------------------
 # Tracking state machine
 # ---------------------------------------------------------------------------
 
 
-class TestTagTracker:
+class TestSingleTargetTagTracker:
     def _make_detection(self, tag_id: int = 0, margin: float = 50.0) -> TagDetection:
         return TagDetection(
             family="tag36h11",
@@ -49,13 +55,13 @@ class TestTagTracker:
     # -- Initial state -------------------------------------------------------
 
     def test_initial_state_is_searching(self) -> None:
-        tracker = TagTracker()
+        tracker = SingleTargetTagTracker()
         assert tracker.state == TrackingState.SEARCHING
 
     # -- SEARCHING → TRACKING -----------------------------------------------
 
     def test_detection_transitions_to_tracking(self) -> None:
-        tracker = TagTracker()
+        tracker = SingleTargetTagTracker()
         det = self._make_detection(tag_id=1)
         result = tracker.update([det], [], now=100.0)
         assert result.state == "TRACKING"
@@ -63,7 +69,7 @@ class TestTagTracker:
         assert result.detection.tag_id == 1
 
     def test_searching_stays_searching_without_detection(self) -> None:
-        tracker = TagTracker()
+        tracker = SingleTargetTagTracker()
         result = tracker.update([], [], now=100.0)
         assert result.state == "SEARCHING"
         assert result.detection is None
@@ -71,14 +77,14 @@ class TestTagTracker:
     # -- TRACKING → TRACKING (continued) ------------------------------------
 
     def test_tracking_continues_with_detection(self) -> None:
-        tracker = TagTracker()
+        tracker = SingleTargetTagTracker()
         tracker.update([self._make_detection(tag_id=1)], [], now=100.0)
         result = tracker.update([self._make_detection(tag_id=1)], [], now=101.0)
         assert result.state == "TRACKING"
         assert result.age_s == 0.0
 
     def test_tracker_locks_initial_target_id(self) -> None:
-        tracker = TagTracker()
+        tracker = SingleTargetTagTracker()
         tracker.update([self._make_detection(tag_id=1, margin=40.0)], [], now=100.0)
         result = tracker.update([
             self._make_detection(tag_id=1, margin=40.0),
@@ -92,7 +98,7 @@ class TestTagTracker:
     # -- TRACKING → LOST (timeout) ------------------------------------------
 
     def test_lost_after_timeout(self) -> None:
-        tracker = TagTracker(lost_timeout_s=0.5)
+        tracker = SingleTargetTagTracker(lost_timeout_s=0.5)
         tracker.update([self._make_detection(tag_id=1)], [], now=100.0)
         result = tracker.update([], [], now=101.0)  # 1 s > 0.5 s timeout
         assert result.state == "LOST"
@@ -100,7 +106,7 @@ class TestTagTracker:
         assert result.age_s > 0.0
 
     def test_not_lost_before_timeout(self) -> None:
-        tracker = TagTracker(lost_timeout_s=1.0)
+        tracker = SingleTargetTagTracker(lost_timeout_s=1.0)
         tracker.update([self._make_detection(tag_id=1)], [], now=100.0)
         result = tracker.update([], [], now=100.3)  # 0.3 s < 1.0 s
         assert result.state == "TRACKING"
@@ -108,7 +114,7 @@ class TestTagTracker:
     # -- LOST → TRACKING (re-acquire) ----------------------------------------
 
     def test_reacquire_after_loss(self) -> None:
-        tracker = TagTracker(lost_timeout_s=0.5)
+        tracker = SingleTargetTagTracker(lost_timeout_s=0.5)
         tracker.update([self._make_detection(tag_id=1)], [], now=100.0)
         tracker.update([], [], now=101.0)  # → LOST
         result = tracker.update([self._make_detection(tag_id=1)], [], now=102.0)
@@ -116,7 +122,7 @@ class TestTagTracker:
         assert result.detection is not None
 
     def test_lost_tracker_does_not_reacquire_different_target(self) -> None:
-        tracker = TagTracker(lost_timeout_s=0.5)
+        tracker = SingleTargetTagTracker(lost_timeout_s=0.5)
         tracker.update([self._make_detection(tag_id=1)], [], now=100.0)
         tracker.update([], [], now=101.0)
         result = tracker.update([self._make_detection(tag_id=2, margin=90.0)], [], now=102.0)
@@ -128,7 +134,7 @@ class TestTagTracker:
     # -- Pose jump outlier rejection -----------------------------------------
 
     def test_large_pose_jump_rejected(self) -> None:
-        tracker = TagTracker(maximum_pose_jump_m=0.30)
+        tracker = SingleTargetTagTracker(maximum_pose_jump_m=0.30)
         pose1 = self._make_pose(tag_id=1, z=1.0)
         pose2 = self._make_pose(tag_id=1, z=1.5)  # 0.5 m jump > 0.3
         det = self._make_detection(tag_id=1)

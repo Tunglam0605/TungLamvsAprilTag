@@ -29,6 +29,7 @@ Các khái niệm cơ bản:
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import cv2  # cv2.Rodrigues — chuyển rvec ↔ rotation matrix
 import numpy as np
 

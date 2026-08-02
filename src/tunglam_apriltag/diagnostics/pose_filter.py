@@ -19,11 +19,12 @@ SLERP, vì cộng trực tiếp từng phần tử ma trận xoay có thể làm
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 import logging
 
 import numpy as np
 
-from tunglam_apriltag.geometry.transforms import (
+from tunglam_apriltag.diagnostics.transforms import (
     quaternion_to_rotation_matrix,
     rotation_matrix_to_quaternion,
     slerp_quaternion,

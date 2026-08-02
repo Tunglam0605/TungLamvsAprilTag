@@ -111,7 +111,4 @@ class TestApp:
         """All subpackages must import without error."""
         import tunglam_apriltag.camera  # noqa: F401
         import tunglam_apriltag.detection  # noqa: F401
-        import tunglam_apriltag.filtering  # noqa: F401
-        import tunglam_apriltag.geometry  # noqa: F401
-        import tunglam_apriltag.tracking  # noqa: F401
-        import tunglam_apriltag.visualization  # noqa: F401
+        import tunglam_apriltag.diagnostics  # noqa: F401

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+# Diagnostics-only module.
 from collections.abc import Hashable
 
-from tunglam_apriltag.filtering.pose_filter import PoseFilter
+from tunglam_apriltag.diagnostics.pose_filter import PoseFilter
 from tunglam_apriltag.models import TagPose
 
 PoseFilterKey = Hashable
@@ -43,4 +44,3 @@ class PoseFilterBank:
     def keys(self) -> set[PoseFilterKey]:
         """Các key hiện có filter."""
         return set(self._filters)
-
