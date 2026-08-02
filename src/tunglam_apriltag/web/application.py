@@ -120,25 +120,29 @@ class WebUiApplication:
         if not isinstance(cameras, list):
             raise ValueError("Request must contain a cameras list")
         warehouse = payload.get("warehouse", current_mapping["warehouse"])
-        candidate = monitoring_config_from_mapping({
-            "webui": {
-                "bind": current.bind,
-                "port": current.port,
-                "event_cooldown_s": current.event_cooldown_s,
-                "presence_timeout_s": current.presence_timeout_s,
-                "camera_stale_after_s": current.camera_stale_after_s,
-                "camera_processing_stale_after_s": current.camera_processing_stale_after_s,
-                "camera_read_timeout_s": current.camera_read_timeout_s,
-                "camera_frozen_after_s": current.camera_frozen_after_s,
-                "camera_frozen_difference_threshold": (
-                    current.camera_frozen_difference_threshold
-                ),
-                "camera_processing_failure_limit": current.camera_processing_failure_limit,
-                "camera_processing_retry_delay_s": current.camera_processing_retry_delay_s,
-            },
-            "cameras": cameras,
-            "warehouse": warehouse,
-        })
+        candidate = monitoring_config_from_mapping(
+            {
+                "schema_version": current.schema_version,
+                "webui": {
+                    "bind": current.bind,
+                    "port": current.port,
+                    "event_cooldown_s": current.event_cooldown_s,
+                    "presence_timeout_s": current.presence_timeout_s,
+                    "camera_stale_after_s": current.camera_stale_after_s,
+                    "camera_processing_stale_after_s": current.camera_processing_stale_after_s,
+                    "camera_read_timeout_s": current.camera_read_timeout_s,
+                    "camera_frozen_after_s": current.camera_frozen_after_s,
+                    "camera_frozen_difference_threshold": (
+                        current.camera_frozen_difference_threshold
+                    ),
+                    "camera_processing_failure_limit": current.camera_processing_failure_limit,
+                    "camera_processing_retry_delay_s": current.camera_processing_retry_delay_s,
+                },
+                "cameras": cameras,
+                "warehouse": warehouse,
+                "slots": current_mapping["slots"],
+            }
+        )
         save_monitoring_config(self.config_path, candidate)
         self.presence.configure(candidate.presence_timeout_s, _configured_tag_ids(candidate))
         if candidate.cameras == current.cameras:

@@ -121,6 +121,45 @@ class TestMonitoringConfig:
         assert not discovery_camera.accepts(4)
         assert discovery_camera.detects(4)
 
+    def test_schema_v2_slots_round_trip_and_preserve_camera_source(
+        self,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        path = tmp_path / "monitoring.toml"
+        config = monitoring_config_from_mapping(
+            {
+                "schema_version": 2,
+                "warehouse": {"rows": 1, "columns": 1},
+                "cameras": [_camera_payload()],
+                "slots": [
+                    {
+                        "id": "A01",
+                        "row": 1,
+                        "column": 1,
+                        "tag_id": 4,
+                        "views": [
+                            {
+                                "camera_id": "gate-a",
+                                "roi_x": 0.1,
+                                "roi_y": 0.1,
+                                "roi_width": 0.2,
+                                "roi_height": 0.2,
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+
+        save_monitoring_config(path, config)
+        restored = load_monitoring_config(path)
+
+        assert restored.schema_version == 2
+        assert restored.slots[0].slot_id == "A01"
+        assert restored.slots[0].views[0].camera_id == "gate-a"
+        assert restored.cameras[0].source == "rtsp://example.invalid/stream1"
+        assert restored.cameras[0].accepts(4)
+
     def test_runtime_health_marks_old_frames_stale(self) -> None:
         assert runtime_state("online", 100.0, stale_after_s=5.0, now=106.0) == "stale"
         assert runtime_state("online", 100.0, stale_after_s=5.0, now=104.0) == "online"
@@ -555,12 +594,9 @@ class TestTagPresenceIndex:
             clock[0] = float(second)
             worker._report_observations([_detection()], now=float(second))
             assert index._seen_at[4] == float(second)
-            assert (
-                index.warehouse_snapshot(warehouse, [camera], {"gate-a": "online"})[
-                    "matrix"
-                ]
-                == [["EMPTY"]]
-            )
+            assert index.warehouse_snapshot(warehouse, [camera], {"gate-a": "online"})[
+                "matrix"
+            ] == [["EMPTY"]]
 
         assert audits == [0, 10, 20]
 
@@ -582,22 +618,16 @@ class TestTagPresenceIndex:
         index.observe(_detection())
 
         clock[0] = 4.0
-        assert (
-            index.warehouse_snapshot(warehouse, [camera], {"gate-a": "online"})[
-                "matrix"
-            ]
-            == [["OCCUPIED"]]
-        )
+        assert index.warehouse_snapshot(warehouse, [camera], {"gate-a": "online"})["matrix"] == [
+            ["OCCUPIED"]
+        ]
         for unhealthy_state in ("stale", "frozen"):
             clock[0] = 1.0
-            assert (
-                index.warehouse_snapshot(
-                    warehouse,
-                    [camera],
-                    {"gate-a": unhealthy_state},
-                )["matrix"]
-                == [["FAULT"]]
-            )
+            assert index.warehouse_snapshot(
+                warehouse,
+                [camera],
+                {"gate-a": unhealthy_state},
+            )["matrix"] == [["FAULT"]]
 
     def test_reconfigure_removes_state_for_deleted_warehouse_ids(self) -> None:
         index = TagPresenceIndex(3.0, [4])

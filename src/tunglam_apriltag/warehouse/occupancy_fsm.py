@@ -1,0 +1,155 @@
+"""Safety-first occupancy state machine for one independently observed slot."""
+
+from __future__ import annotations
+
+import dataclasses
+from collections import deque
+from enum import Enum
+
+from tunglam_apriltag.warehouse.observations import SlotObservation
+
+
+class OccupancyState(str, Enum):
+    UNKNOWN = "UNKNOWN"
+    EMPTY_CANDIDATE = "EMPTY_CANDIDATE"
+    EMPTY = "EMPTY"
+    OCCUPIED_CANDIDATE = "OCCUPIED_CANDIDATE"
+    OCCUPIED = "OCCUPIED"
+    FAULT = "FAULT"
+
+
+@dataclasses.dataclass(frozen=True)
+class OccupancyPolicy:
+    empty_confirm_frames: int = 3
+    occupied_confirm_s: float = 2.0
+    visible_window_frames: int = 5
+    minimum_visible_votes: int = 3
+    recovery_confirm_frames: int = 2
+    minimum_decision_margin: float = 35.0
+
+
+@dataclasses.dataclass(frozen=True)
+class SlotState:
+    slot_id: str
+    state: OccupancyState
+    stable_state: str
+    confidence: float
+    reason: str
+    changed_at: float
+    last_observation_at: float | None
+    observation_age_ms: float | None
+    source_camera_ids: tuple[str, ...]
+
+
+class SlotOccupancyFsm:
+    """Apply complete healthy-camera cycles, never inferring occupied on failure."""
+
+    def __init__(self, slot_id: str, policy: OccupancyPolicy) -> None:
+        self.slot_id = slot_id
+        self.policy = policy
+        self._state = OccupancyState.UNKNOWN
+        self._changed_at = 0.0
+        self._last_observation_at: float | None = None
+        self._visible_votes: deque[bool] = deque(maxlen=policy.visible_window_frames)
+        self._empty_frames = 0
+        self._missing_since: float | None = None
+        self._recovering_after_fault = False
+
+    def apply(
+        self,
+        observations: tuple[SlotObservation, ...],
+        *,
+        healthy_camera_ids: tuple[str, ...],
+        now: float,
+    ) -> SlotState:
+        if not healthy_camera_ids:
+            self._visible_votes.clear()
+            self._empty_frames = 0
+            self._missing_since = None
+            self._recovering_after_fault = True
+            self._transition(OccupancyState.FAULT, now)
+            return self.snapshot("all_cameras_unhealthy", now, ())
+        visible = [
+            item
+            for item in observations
+            if item.visible
+            and item.decision_margin is not None
+            and item.decision_margin >= self.policy.minimum_decision_margin
+        ]
+        if observations:
+            self._last_observation_at = max(item.processed_at for item in observations)
+        if visible:
+            self._visible_votes.append(True)
+            self._missing_since = None
+            if self._state is OccupancyState.OCCUPIED_CANDIDATE:
+                self._empty_frames = self.policy.empty_confirm_frames
+                self._transition(OccupancyState.EMPTY, now)
+                return self.snapshot("tag_visible_confirmed", now, healthy_camera_ids)
+            self._empty_frames += 1
+            required = (
+                self.policy.recovery_confirm_frames
+                if self._recovering_after_fault
+                else self.policy.empty_confirm_frames
+            )
+            required_votes = min(
+                required,
+                self.policy.minimum_visible_votes,
+                len(self._visible_votes),
+            )
+            if self._empty_frames >= required and sum(self._visible_votes) >= required_votes:
+                self._transition(OccupancyState.EMPTY, now)
+                self._recovering_after_fault = False
+                return self.snapshot("tag_visible_confirmed", now, healthy_camera_ids)
+            self._transition(OccupancyState.EMPTY_CANDIDATE, now)
+            return self.snapshot("startup_unconfirmed", now, healthy_camera_ids)
+        self._visible_votes.append(False)
+        self._empty_frames = 0
+        if self._state is OccupancyState.FAULT:
+            self._transition(OccupancyState.UNKNOWN, now)
+            return self.snapshot("recovering_after_fault", now, healthy_camera_ids)
+        if self._state not in {OccupancyState.EMPTY, OccupancyState.OCCUPIED_CANDIDATE}:
+            self._transition(OccupancyState.UNKNOWN, now)
+            return self.snapshot("insufficient_observations", now, healthy_camera_ids)
+        self._missing_since = self._missing_since or now
+        if now - self._missing_since >= self.policy.occupied_confirm_s:
+            self._transition(OccupancyState.OCCUPIED, now)
+            return self.snapshot("tag_missing_confirmed", now, healthy_camera_ids)
+        self._transition(OccupancyState.OCCUPIED_CANDIDATE, now)
+        return self.snapshot("insufficient_observations", now, healthy_camera_ids)
+
+    def snapshot(self, reason: str, now: float, source_camera_ids: tuple[str, ...]) -> SlotState:
+        stable = (
+            self._state.value
+            if self._state
+            in {
+                OccupancyState.UNKNOWN,
+                OccupancyState.EMPTY,
+                OccupancyState.OCCUPIED,
+                OccupancyState.FAULT,
+            }
+            else ("EMPTY" if self._state is OccupancyState.OCCUPIED_CANDIDATE else "UNKNOWN")
+        )
+        age_ms = (
+            None
+            if self._last_observation_at is None
+            else max(0.0, now - self._last_observation_at) * 1000
+        )
+        confidence = min(1.0, sum(self._visible_votes) / max(1, self.policy.minimum_visible_votes))
+        if stable in {"OCCUPIED", "FAULT"}:
+            confidence = 1.0
+        return SlotState(
+            self.slot_id,
+            self._state,
+            stable,
+            confidence,
+            reason,
+            self._changed_at,
+            self._last_observation_at,
+            age_ms,
+            source_camera_ids,
+        )
+
+    def _transition(self, state: OccupancyState, now: float) -> None:
+        if self._state is not state:
+            self._state = state
+            self._changed_at = now

@@ -24,6 +24,7 @@ from tunglam_apriltag.compat.toml import load as load_toml
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.models import FramePacket, TagDetection
 from tunglam_apriltag.warehouse.models import WarehouseCell, WarehouseConfig
+from tunglam_apriltag.warehouse.registry import SlotCameraView, SlotConfig, SlotRegistry
 
 LOGGER = logging.getLogger(__name__)
 _CAMERA_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -46,8 +47,10 @@ class MonitoringConfig:
     camera_frozen_difference_threshold: float = 2.0
     camera_processing_failure_limit: int = 3
     camera_processing_retry_delay_s: float = 0.05
+    schema_version: int = 1
     cameras: tuple[CameraConfig, ...] = ()
     warehouse: WarehouseConfig = WarehouseConfig()
+    slots: tuple[SlotConfig, ...] = ()
 
 
 def load_monitoring_config(path: pathlib.Path | str) -> MonitoringConfig:
@@ -137,6 +140,7 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         maximum=60.0,
     )
 
+    schema_version = _integer(raw.get("schema_version", 1), "schema_version", minimum=1, maximum=2)
     supplied_cameras = raw.get("cameras", [])
     if not isinstance(supplied_cameras, list):
         raise ValueError("[[cameras]] entries must be a list")
@@ -145,6 +149,34 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
     if len(camera_ids) != len(set(camera_ids)):
         raise ValueError("Camera IDs must be unique")
     warehouse = _warehouse_from_mapping(raw.get("warehouse", {}))
+    slots = _slots_from_mapping(
+        raw.get("slots", []),
+        camera_ids=set(camera_ids),
+        rows=warehouse.rows,
+        columns=warehouse.columns,
+    )
+    if slots:
+        if schema_version < 2:
+            raise ValueError("[[slots]] requires schema_version = 2")
+        warehouse = dataclasses.replace(
+            warehouse,
+            cells=tuple(WarehouseCell(slot.row, slot.column, slot.tag_id) for slot in slots),
+        )
+        cameras = tuple(
+            dataclasses.replace(
+                camera,
+                tag_ids=tuple(
+                    sorted(
+                        set(camera.tag_ids).union(
+                            slot.tag_id
+                            for slot in slots
+                            if any(view.camera_id == camera.camera_id for view in slot.views)
+                        )
+                    )
+                ),
+            )
+            for camera in cameras
+        )
     return MonitoringConfig(
         bind=bind,
         port=port,
@@ -157,14 +189,17 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         camera_frozen_difference_threshold=camera_frozen_difference_threshold,
         camera_processing_failure_limit=camera_processing_failure_limit,
         camera_processing_retry_delay_s=camera_processing_retry_delay_s,
+        schema_version=schema_version,
         cameras=cameras,
         warehouse=warehouse,
+        slots=slots,
     )
 
 
 def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
     """Return the JSON-safe shape used by the WebUI API."""
     return {
+        "schema_version": config.schema_version,
         "webui": {
             "bind": config.bind,
             "port": config.port,
@@ -212,6 +247,27 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 },
             }
             for camera in config.cameras
+        ],
+        "slots": [
+            {
+                "id": slot.slot_id,
+                "row": slot.row,
+                "column": slot.column,
+                "tag_id": slot.tag_id,
+                "enabled": slot.enabled,
+                "views": [
+                    {
+                        "camera_id": view.camera_id,
+                        "roi_x": view.roi_x,
+                        "roi_y": view.roi_y,
+                        "roi_width": view.roi_width,
+                        "roi_height": view.roi_height,
+                        "priority": view.priority,
+                    }
+                    for view in slot.views
+                ],
+            }
+            for slot in config.slots
         ],
     }
 
@@ -367,6 +423,71 @@ def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
     return warehouse
 
 
+def _slots_from_mapping(
+    value: Any,
+    *,
+    camera_ids: set[str],
+    rows: int,
+    columns: int,
+) -> tuple[SlotConfig, ...]:
+    if not isinstance(value, list):
+        raise ValueError("[[slots]] entries must be a list")
+    slots: list[SlotConfig] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            raise ValueError("Each [[slots]] entry must be a table")
+        views_raw = item.get("views", [])
+        if not isinstance(views_raw, list):
+            raise ValueError("slot.views must be a list")
+        views = []
+        for view in views_raw:
+            if not isinstance(view, Mapping):
+                raise ValueError("Each [[slots.views]] entry must be a table")
+            views.append(
+                SlotCameraView(
+                    camera_id=_string(view.get("camera_id"), "slot.view.camera_id", max_length=40),
+                    roi_x=_number(
+                        view.get("roi_x", 0.0), "slot.view.roi_x", minimum=0.0, maximum=1.0
+                    ),
+                    roi_y=_number(
+                        view.get("roi_y", 0.0), "slot.view.roi_y", minimum=0.0, maximum=1.0
+                    ),
+                    roi_width=_number(
+                        view.get("roi_width", 1.0),
+                        "slot.view.roi_width",
+                        minimum=0.001,
+                        maximum=1.0,
+                    ),
+                    roi_height=_number(
+                        view.get("roi_height", 1.0),
+                        "slot.view.roi_height",
+                        minimum=0.001,
+                        maximum=1.0,
+                    ),
+                    priority=_integer(
+                        view.get("priority", 0), "slot.view.priority", minimum=0, maximum=1000
+                    ),
+                )
+            )
+        slots.append(
+            SlotConfig(
+                slot_id=_string(item.get("id"), "slot.id", max_length=80),
+                row=_integer(item.get("row"), "slot.row", minimum=1, maximum=max(rows, 1)),
+                column=_integer(
+                    item.get("column"), "slot.column", minimum=1, maximum=max(columns, 1)
+                ),
+                tag_id=_integer(
+                    item.get("tag_id"), "slot.tag_id", minimum=0, maximum=2_147_483_647
+                ),
+                enabled=_boolean(item.get("enabled", True), "slot.enabled"),
+                views=tuple(views),
+            )
+        )
+    if slots:
+        SlotRegistry(slots, camera_ids=camera_ids, rows=rows, columns=columns)
+    return tuple(slots)
+
+
 def _string(value: Any, name: str, *, max_length: int) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string")
@@ -401,6 +522,8 @@ def _toml_text(config: MonitoringConfig) -> str:
     lines = [
         "# Managed by TungLamvsAprilTag WebUI.",
         "# Keep this file private when camera sources contain credentials.",
+        f"schema_version = {config.schema_version}",
+        "",
         "[webui]",
         f"bind = {_toml_string(config.bind)}",
         f"port = {config.port}",
@@ -461,6 +584,31 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"roi_height = {camera.roi_height}",
             ]
         )
+    for slot in config.slots:
+        lines.extend(
+            [
+                "",
+                "[[slots]]",
+                f"id = {_toml_string(slot.slot_id)}",
+                f"row = {slot.row}",
+                f"column = {slot.column}",
+                f"tag_id = {slot.tag_id}",
+                f"enabled = {'true' if slot.enabled else 'false'}",
+            ]
+        )
+        for view in slot.views:
+            lines.extend(
+                [
+                    "",
+                    "[[slots.views]]",
+                    f"camera_id = {_toml_string(view.camera_id)}",
+                    f"roi_x = {view.roi_x}",
+                    f"roi_y = {view.roi_y}",
+                    f"roi_width = {view.roi_width}",
+                    f"roi_height = {view.roi_height}",
+                    f"priority = {view.priority}",
+                ]
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -979,9 +1127,7 @@ class CameraMonitorManager:
         self._restart_unhealthy_workers()
         with self._lock:
             monitoring_config = self._config
-            config_by_id = {
-                camera.camera_id: camera for camera in monitoring_config.cameras
-            }
+            config_by_id = {camera.camera_id: camera for camera in monitoring_config.cameras}
             workers = dict(self._workers)
         result = []
         for camera_id, camera_config in config_by_id.items():
