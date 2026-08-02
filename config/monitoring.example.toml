@@ -2,7 +2,8 @@
 # Do not commit monitoring.toml when RTSP URLs include credentials.
 
 [webui]
-# Keep loopback-only unless the Pi is behind a trusted LAN, SSH tunnel, or HTTPS proxy.
+# This central-PC service should stay loopback-only unless protected by a
+# trusted LAN, SSH tunnel, or HTTPS proxy.
 bind = "127.0.0.1"
 port = 8080
 
@@ -11,6 +12,18 @@ event_cooldown_s = 10.0
 
 # An ID becomes absent after it has not been seen by any camera for this time.
 presence_timeout_s = 3.0
+
+# A camera is stale when no newly received frame arrives in this interval.
+camera_stale_after_s = 5.0
+
+# Frozen-stream detection is disabled by default: a static warehouse scene is
+# not enough evidence on its own. Enable only after validating the camera feed.
+camera_frozen_after_s = 0.0
+camera_frozen_difference_threshold = 2.0
+
+# Consecutive processing errors remain FAULT-safe and retry after this delay.
+camera_processing_failure_limit = 3
+camera_processing_retry_delay_s = 0.05
 
 # Optional warehouse map. The WebUI can generate this grid and store only the
 # cells whose physical tag was deliberately changed from the default sequence.
@@ -29,6 +42,7 @@ start_tag_id = 1
 id = "gate-a"
 label = "Cổng A"
 zone = "Cổng nhập hàng"
+# Placeholder only: keep real RTSP credentials in uncommitted monitoring.toml.
 source = "rtsp://user:password@camera-ip:554/stream1"
 width = 1280
 height = 720
@@ -36,7 +50,8 @@ fps = 15
 enabled = true
 # This camera can update only these warehouse slots. [] means no slot assignment.
 tag_ids = [0, 4, 12]
-# Discovery may show all detected tags for commissioning, but never updates warehouse state.
+# Discovery may show all detected tags for commissioning, but never updates
+# warehouse presence or audit events.
 discovery_mode = false
 family = "tag36h11"
 threads = 1

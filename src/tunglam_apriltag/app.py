@@ -1,4 +1,4 @@
-"""app.py — File chính của ứng dụng, điều phối toàn bộ pipeline.
+"""Desktop diagnostic application for calibration, pose and single-tag tracking.
 
 Việc phối hợp tất cả module:
     Camera → Detector → Pose Estimator → Tracker → Overlay → Hiển thị

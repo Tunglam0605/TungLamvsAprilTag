@@ -18,7 +18,7 @@ camera/
   source.py           OpenCV one-shot source
   ffmpeg_rtsp.py      FFmpeg RTSP one-shot source
   factory.py          source selection
-  health.py           stale-frame evaluation
+  health.py           stale/frozen-frame evaluation
   models.py           camera config and snapshots
   manager.py          workers, latest-frame processing and reconnect policy
 
@@ -54,8 +54,11 @@ no healthy assigned camera       -> FAULT
 ```
 
 `health.runtime_state` turns an apparently `online` camera into `stale` when
-the latest processed frame exceeds `camera_stale_after_s`; that leads to
-`FAULT` if every relevant camera is stale or errored.
+no newly received frame arrives within `camera_stale_after_s`. It can also
+report `frozen` when advancing frames repeat their lightweight content
+fingerprint beyond `camera_frozen_after_s`. Frozen detection is disabled by
+default because a static warehouse scene can be legitimate. Either state leads
+to `FAULT` if every relevant camera is unhealthy.
 
 ## Diagnostics boundary
 

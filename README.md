@@ -11,7 +11,7 @@ kho.
 - Tag đã từng được nhìn thấy nhưng không còn thấy quá `presence_timeout_s`,
   trong khi một camera được gán slot vẫn khỏe: `OCCUPIED`.
 - Chưa có dữ liệu hoặc không có camera nào được gán slot: `UNKNOWN`.
-- Mọi camera được gán slot đều lỗi, mất kết nối hoặc frame quá cũ: `FAULT`.
+- Mọi camera được gán slot đều lỗi, mất kết nối, stale hoặc frozen: `FAULT`.
 
 `tag_ids = []` có nghĩa camera chưa được gán slot nào; nó không phải wildcard.
 Đặt `discovery_mode = true` chỉ để xem tag khi commissioning. Detection từ
@@ -68,6 +68,8 @@ việc detection chạy nền.
 [webui]
 presence_timeout_s = 3.0
 camera_stale_after_s = 5.0
+# Disabled by default because a static warehouse view can be legitimate.
+camera_frozen_after_s = 0.0
 
 [warehouse]
 rows = 4
