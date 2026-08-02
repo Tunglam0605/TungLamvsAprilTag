@@ -19,96 +19,16 @@ import numpy as np
 from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.factory import make_camera_source
 from tunglam_apriltag.camera.health import runtime_state
+from tunglam_apriltag.camera.models import CameraConfig, CameraSnapshot
 from tunglam_apriltag.compat.toml import load as load_toml
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.models import FramePacket, TagDetection
+from tunglam_apriltag.warehouse.models import WarehouseCell, WarehouseConfig
 
 LOGGER = logging.getLogger(__name__)
 _CAMERA_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 CAMERA_RESOLUTION_PRESETS = ((960, 540), (1280, 720), (1920, 1080))
 CAMERA_FPS_PRESETS = (5, 10, 15)
-
-
-@dataclasses.dataclass(frozen=True)
-class CameraConfig:
-    """One independently monitored camera and its allowed AprilTag IDs."""
-
-    camera_id: str
-    label: str
-    zone: str
-    source: str
-    width: int = 1280
-    height: int = 720
-    fps: int = 15
-    enabled: bool = True
-    tag_ids: tuple[int, ...] = ()
-    discovery_mode: bool = False
-    family: str = "tag36h11"
-    threads: int = 1
-    quad_decimate: float = 1.0
-    refine_edges: bool = False
-    minimum_decision_margin: float = 35.0
-    roi_x: float = 0.0
-    roi_y: float = 0.0
-    roi_width: float = 1.0
-    roi_height: float = 1.0
-
-    def accepts(self, tag_id: int) -> bool:
-        """Return whether this camera is configured to observe ``tag_id``.
-
-        An empty assignment means this camera cannot affect warehouse state.
-        """
-        return tag_id in self.tag_ids
-
-    def detects(self, tag_id: int) -> bool:
-        """Return whether a tag is shown to commissioning diagnostics."""
-        return self.discovery_mode or self.accepts(tag_id)
-
-    def roi_bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
-        """Return safe pixel bounds for this camera's normalised ROI."""
-        height, width = frame_shape[:2]
-        x0 = min(width - 1, max(0, round(self.roi_x * width)))
-        y0 = min(height - 1, max(0, round(self.roi_y * height)))
-        x1 = min(width, max(x0 + 1, round((self.roi_x + self.roi_width) * width)))
-        y1 = min(height, max(y0 + 1, round((self.roi_y + self.roi_height) * height)))
-        return x0, y0, x1, y1
-
-
-@dataclasses.dataclass(frozen=True)
-class WarehouseCell:
-    """One manually overridden tag ID in the warehouse grid (1-based)."""
-
-    row: int
-    column: int
-    tag_id: int
-
-
-@dataclasses.dataclass(frozen=True)
-class WarehouseConfig:
-    """Operator-maintained physical layout used to name every expected tag."""
-
-    rows: int = 0
-    columns: int = 0
-    start_tag_id: int = 1
-    cells: tuple[WarehouseCell, ...] = ()
-
-    @property
-    def configured(self) -> bool:
-        return self.rows > 0 and self.columns > 0
-
-    def tag_ids(self) -> tuple[int, ...]:
-        """Return final IDs in row-major order, including manual corrections."""
-        if not self.configured:
-            return ()
-        overrides = {(cell.row, cell.column): cell.tag_id for cell in self.cells}
-        return tuple(
-            overrides.get(
-                (row, column),
-                self.start_tag_id + (row - 1) * self.columns + (column - 1),
-            )
-            for row in range(1, self.rows + 1)
-            for column in range(1, self.columns + 1)
-        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,18 +42,6 @@ class MonitoringConfig:
     camera_stale_after_s: float = 5.0
     cameras: tuple[CameraConfig, ...] = ()
     warehouse: WarehouseConfig = WarehouseConfig()
-
-
-@dataclasses.dataclass(frozen=True)
-class CameraSnapshot:
-    """A thread-safe view of the most recent processed camera frame."""
-
-    jpeg: bytes | None
-    detected: tuple[dict[str, Any], ...]
-    last_frame_at: float | None
-    fps: float
-    state: str
-    error: str | None
 
 
 def load_monitoring_config(path: pathlib.Path | str) -> MonitoringConfig:
@@ -853,10 +761,13 @@ class CameraMonitorManager:
 
     def status(self) -> list[dict[str, Any]]:
         with self._lock:
-            config_by_id = {camera.camera_id: camera for camera in self._config.cameras}
+            monitoring_config = self._config
+            config_by_id = {
+                camera.camera_id: camera for camera in monitoring_config.cameras
+            }
             workers = dict(self._workers)
         result = []
-        for camera_id, config in config_by_id.items():
+        for camera_id, camera_config in config_by_id.items():
             worker = workers.get(camera_id)
             snapshot = (
                 worker.snapshot()
@@ -872,15 +783,15 @@ class CameraMonitorManager:
             )
             result.append(
                 {
-                    "id": config.camera_id,
-                    "label": config.label,
-                    "zone": config.zone,
-                    "enabled": config.enabled,
-                    "tag_ids": list(config.tag_ids),
+                    "id": camera_config.camera_id,
+                    "label": camera_config.label,
+                    "zone": camera_config.zone,
+                    "enabled": camera_config.enabled,
+                    "tag_ids": list(camera_config.tag_ids),
                     "state": runtime_state(
                         snapshot.state,
                         snapshot.last_frame_at,
-                        stale_after_s=self._config.camera_stale_after_s,
+                        stale_after_s=monitoring_config.camera_stale_after_s,
                     ),
                     "error": snapshot.error,
                     "fps": round(snapshot.fps, 1),

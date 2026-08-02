@@ -1,0 +1,60 @@
+"""Camera configuration and immutable runtime snapshots."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+
+
+@dataclasses.dataclass(frozen=True)
+class CameraConfig:
+    """One independently monitored camera and its explicit slot assignments."""
+
+    camera_id: str
+    label: str
+    zone: str
+    source: str
+    width: int = 1280
+    height: int = 720
+    fps: int = 15
+    enabled: bool = True
+    tag_ids: tuple[int, ...] = ()
+    discovery_mode: bool = False
+    family: str = "tag36h11"
+    threads: int = 1
+    quad_decimate: float = 1.0
+    refine_edges: bool = False
+    minimum_decision_margin: float = 35.0
+    roi_x: float = 0.0
+    roi_y: float = 0.0
+    roi_width: float = 1.0
+    roi_height: float = 1.0
+
+    def accepts(self, tag_id: int) -> bool:
+        """Return whether the tag may update warehouse state."""
+        return tag_id in self.tag_ids
+
+    def detects(self, tag_id: int) -> bool:
+        """Return whether a tag may be shown during commissioning."""
+        return self.discovery_mode or self.accepts(tag_id)
+
+    def roi_bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
+        """Return safe pixel bounds for this camera's normalised ROI."""
+        height, width = frame_shape[:2]
+        x0 = min(width - 1, max(0, round(self.roi_x * width)))
+        y0 = min(height - 1, max(0, round(self.roi_y * height)))
+        x1 = min(width, max(x0 + 1, round((self.roi_x + self.roi_width) * width)))
+        y1 = min(height, max(y0 + 1, round((self.roi_y + self.roi_height) * height)))
+        return x0, y0, x1, y1
+
+
+@dataclasses.dataclass(frozen=True)
+class CameraSnapshot:
+    """A thread-safe view of the most recent processed camera frame."""
+
+    jpeg: bytes | None
+    detected: tuple[dict[str, Any], ...]
+    last_frame_at: float | None
+    fps: float
+    state: str
+    error: str | None
