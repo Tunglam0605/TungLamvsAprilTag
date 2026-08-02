@@ -58,3 +58,6 @@ class CameraSnapshot:
     fps: float
     state: str
     error: str | None
+    last_content_change_at: float | None = None
+    last_processed_frame_at: float | None = None
+    consecutive_processing_failures: int = 0

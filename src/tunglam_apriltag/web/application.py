@@ -8,6 +8,7 @@ from typing import Any
 
 from tunglam_apriltag import __version__
 from tunglam_apriltag.camera.manager import (
+    CameraConfig,
     CameraMonitorManager,
     MonitoringConfig,
     load_monitoring_config,
@@ -15,6 +16,7 @@ from tunglam_apriltag.camera.manager import (
     monitoring_config_to_mapping,
     save_monitoring_config,
 )
+from tunglam_apriltag.models import TagDetection
 from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
@@ -47,7 +49,11 @@ class WebUiApplication:
         self.event_store = WarehouseEventStore(database_path)
         config = load_monitoring_config(self.config_path)
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
-        self.manager = CameraMonitorManager(config, self._record_observation)
+        self.manager = CameraMonitorManager(
+            config,
+            presence_callback=self._record_presence,
+            audit_callback=self._record_audit,
+        )
 
     def start(self) -> None:
         self.manager.start()
@@ -121,6 +127,12 @@ class WebUiApplication:
                 "event_cooldown_s": current.event_cooldown_s,
                 "presence_timeout_s": current.presence_timeout_s,
                 "camera_stale_after_s": current.camera_stale_after_s,
+                "camera_frozen_after_s": current.camera_frozen_after_s,
+                "camera_frozen_difference_threshold": (
+                    current.camera_frozen_difference_threshold
+                ),
+                "camera_processing_failure_limit": current.camera_processing_failure_limit,
+                "camera_processing_retry_delay_s": current.camera_processing_retry_delay_s,
             },
             "cameras": cameras,
             "warehouse": warehouse,
@@ -153,6 +165,9 @@ class WebUiApplication:
             {camera["id"]: camera["state"] for camera in cameras},
         )
 
-    def _record_observation(self, camera: Any, detection: Any) -> None:
+    def _record_presence(self, camera: CameraConfig, detection: TagDetection) -> None:
+        del camera
         self.presence.observe(detection)
+
+    def _record_audit(self, camera: CameraConfig, detection: TagDetection) -> None:
         self.event_store.record(camera, detection)

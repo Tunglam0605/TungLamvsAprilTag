@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from tunglam_apriltag.camera import manager as monitoring
-from tunglam_apriltag.camera.health import runtime_state
+from tunglam_apriltag.camera.health import FrameHealth, runtime_state
 from tunglam_apriltag.camera.manager import (
     CameraConfig,
     CameraMonitorManager,
@@ -23,6 +23,7 @@ from tunglam_apriltag.camera.manager import (
     save_monitoring_config,
 )
 from tunglam_apriltag.models import TagDetection
+from tunglam_apriltag.warehouse import slot_observer
 from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.web.assets import load_asset
@@ -43,13 +44,32 @@ def _camera_payload(camera_id: str = "gate-a") -> dict:
     }
 
 
+def _detection(tag_id: int = 4) -> TagDetection:
+    return TagDetection(
+        family="tag36h11",
+        tag_id=tag_id,
+        corners_px=np.zeros((4, 2)),
+        center_px=np.zeros(2),
+        hamming=0,
+        decision_margin=88.5,
+        captured_at_s=0.0,
+    )
+
+
 class TestMonitoringConfig:
     def test_round_trip_preserves_camera_policy(self, tmp_path: pathlib.Path) -> None:
         path = tmp_path / "monitoring.toml"
         config = monitoring_config_from_mapping(
             {
-                "webui": {"bind": "127.0.0.1", "port": 8080},
-                "event_cooldown_s": 12.0,
+                "webui": {
+                    "bind": "127.0.0.1",
+                    "port": 8080,
+                    "event_cooldown_s": 12.0,
+                    "camera_frozen_after_s": 30.0,
+                    "camera_frozen_difference_threshold": 4.0,
+                    "camera_processing_failure_limit": 5,
+                    "camera_processing_retry_delay_s": 0.1,
+                },
                 "cameras": [_camera_payload()],
             }
         )
@@ -58,6 +78,10 @@ class TestMonitoringConfig:
         restored = load_monitoring_config(path)
 
         assert restored.event_cooldown_s == 12.0
+        assert restored.camera_frozen_after_s == 30.0
+        assert restored.camera_frozen_difference_threshold == 4.0
+        assert restored.camera_processing_failure_limit == 5
+        assert restored.camera_processing_retry_delay_s == 0.1
         assert restored.cameras[0].zone == "Nhập hàng"
         assert restored.cameras[0].tag_ids == (4, 12)
         assert restored.cameras[0].accepts(4)
@@ -101,6 +125,41 @@ class TestMonitoringConfig:
         assert runtime_state("online", 100.0, stale_after_s=5.0, now=106.0) == "stale"
         assert runtime_state("online", 100.0, stale_after_s=5.0, now=104.0) == "online"
 
+    def test_runtime_health_marks_repeating_fresh_frames_frozen_only_when_enabled(self) -> None:
+        health = FrameHealth(difference_threshold=2.0)
+        unchanged = np.zeros((48, 64, 3), dtype=np.uint8)
+        changed = np.full((48, 64, 3), 255, dtype=np.uint8)
+
+        health.observe(unchanged, sequence=1, observed_at=100.0)
+        health.observe(unchanged, sequence=2, observed_at=104.0)
+        assert health.last_frame_at == 104.0
+        assert health.last_content_change_at == 100.0
+        assert (
+            runtime_state(
+                "online",
+                health.last_frame_at,
+                stale_after_s=5.0,
+                last_content_change_at=health.last_content_change_at,
+                frozen_after_s=5.0,
+                now=108.0,
+            )
+            == "frozen"
+        )
+        assert (
+            runtime_state(
+                "online",
+                health.last_frame_at,
+                stale_after_s=5.0,
+                last_content_change_at=health.last_content_change_at,
+                frozen_after_s=0.0,
+                now=108.0,
+            )
+            == "online"
+        )
+
+        health.observe(changed, sequence=3, observed_at=109.0)
+        assert health.last_content_change_at == 109.0
+
     def test_camera_roi_is_normalised_and_converts_to_pixel_bounds(self) -> None:
         payload = _camera_payload()
         payload["roi"] = {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.4}
@@ -115,7 +174,7 @@ class TestMonitoringConfig:
         created: list[object] = []
 
         class FakeWorker:
-            def __init__(self, config: CameraConfig, *_: object) -> None:
+            def __init__(self, config: CameraConfig, *_: object, **__: object) -> None:
                 self.config = config
                 self.preview_clients = 0
                 created.append(self)
@@ -164,7 +223,7 @@ class TestMonitoringConfig:
         created: list[object] = []
 
         class FakeWorker:
-            def __init__(self, config: CameraConfig, *_: object) -> None:
+            def __init__(self, config: CameraConfig, *_: object, **__: object) -> None:
                 self.config = config
                 self.started = False
                 self.stopped = False
@@ -250,7 +309,8 @@ class TestMonitoringConfig:
         worker = monitoring.CameraWorker(
             camera,
             event_cooldown_s=10.0,
-            observation_callback=None,
+            presence_callback=None,
+            audit_callback=None,
             reconnect_delay_s=0.01,
         )
         capture_thread = threading.Thread(target=worker._capture_frames)
@@ -299,7 +359,8 @@ class TestMonitoringConfig:
         worker = monitoring.CameraWorker(
             camera,
             event_cooldown_s=10.0,
-            observation_callback=None,
+            presence_callback=None,
+            audit_callback=None,
             reconnect_delay_s=30.0,
         )
         capture_thread = threading.Thread(target=worker._capture_frames)
@@ -311,6 +372,92 @@ class TestMonitoringConfig:
             capture_thread.join(timeout=1)
 
         assert not capture_thread.is_alive()
+
+    def test_worker_recovers_after_one_processing_failure(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        failed = threading.Event()
+        recovered = threading.Event()
+
+        class FakeDetector:
+            calls = 0
+
+            def __init__(self, **_: object) -> None:
+                pass
+
+            def detect(self, _packet: object) -> list[TagDetection]:
+                type(self).calls += 1
+                if type(self).calls == 1:
+                    failed.set()
+                    raise ValueError("bad frame")
+                recovered.set()
+                return []
+
+        monkeypatch.setattr(monitoring, "AprilTagDetector", FakeDetector)
+        payload = _camera_payload()
+        payload["enabled"] = True
+        camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+        worker = monitoring.CameraWorker(
+            camera,
+            event_cooldown_s=10.0,
+            presence_callback=None,
+            audit_callback=None,
+            processing_retry_delay_s=0.001,
+        )
+        process_thread = threading.Thread(target=worker._process_frames)
+        process_thread.start()
+        try:
+            with worker._frame_ready:
+                worker._latest_frame = (np.zeros((48, 64, 3), dtype=np.uint8), 0.0, 1)
+                worker._frame_ready.notify()
+            assert failed.wait(timeout=1)
+
+            with worker._frame_ready:
+                worker._latest_frame = (np.zeros((48, 64, 3), dtype=np.uint8), 0.1, 2)
+                worker._frame_ready.notify()
+            assert recovered.wait(timeout=1)
+            assert process_thread.is_alive()
+            snapshot = worker.snapshot()
+            assert snapshot.state == "online"
+            assert snapshot.consecutive_processing_failures == 0
+        finally:
+            worker.stop()
+            process_thread.join(timeout=1)
+        assert not process_thread.is_alive()
+
+    def test_discovery_detection_does_not_call_presence_or_audit(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        callbacks: list[str] = []
+
+        class FakeDetector:
+            def detect(self, _packet: object) -> list[TagDetection]:
+                return [_detection()]
+
+        payload = _camera_payload()
+        payload["tag_ids"] = []
+        payload["discovery_mode"] = True
+        camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+        worker = monitoring.CameraWorker(
+            camera,
+            event_cooldown_s=10.0,
+            presence_callback=lambda *_: callbacks.append("presence"),
+            audit_callback=lambda *_: callbacks.append("audit"),
+        )
+
+        snapshot = worker._process_one_frame(
+            FakeDetector(),
+            np.zeros((48, 64, 3), dtype=np.uint8),
+            0.0,
+            1,
+            1.0,
+            0.0,
+        )
+
+        assert snapshot.detected == ({"id": 4, "margin": 88.5},)
+        assert callbacks == []
 
     def test_warehouse_grid_generates_ids_and_persists_manual_corrections(
         self,
@@ -379,6 +526,77 @@ class TestWarehouseEventStore:
 
 
 class TestTagPresenceIndex:
+    def test_continuous_presence_is_not_throttled_by_audit_cooldown(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        clock = [0.0]
+        monkeypatch.setattr(slot_observer.time, "time", lambda: clock[0])
+        index = TagPresenceIndex(3.0, [4])
+        warehouse = monitoring.WarehouseConfig(rows=1, columns=1, start_tag_id=4)
+        camera = CameraConfig(
+            camera_id="gate-a",
+            label="Cá»•ng A",
+            zone="Nháº­p hÃ ng",
+            source="rtsp://example.invalid/stream1",
+            tag_ids=(4,),
+        )
+        audits: list[int] = []
+        worker = monitoring.CameraWorker(
+            camera,
+            event_cooldown_s=10.0,
+            presence_callback=lambda _camera, detection: index.observe(detection),
+            audit_callback=lambda _camera, _detection: audits.append(int(clock[0])),
+        )
+
+        for second in range(21):
+            clock[0] = float(second)
+            worker._report_observations([_detection()], now=float(second))
+            assert index._seen_at[4] == float(second)
+            assert (
+                index.warehouse_snapshot(warehouse, [camera], {"gate-a": "online"})[
+                    "matrix"
+                ]
+                == [["EMPTY"]]
+            )
+
+        assert audits == [0, 10, 20]
+
+    def test_missing_tag_is_occupied_only_while_camera_is_healthy(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        clock = [0.0]
+        monkeypatch.setattr(slot_observer.time, "time", lambda: clock[0])
+        index = TagPresenceIndex(3.0, [4])
+        warehouse = monitoring.WarehouseConfig(rows=1, columns=1, start_tag_id=4)
+        camera = CameraConfig(
+            camera_id="gate-a",
+            label="Cá»•ng A",
+            zone="Nháº­p hÃ ng",
+            source="rtsp://example.invalid/stream1",
+            tag_ids=(4,),
+        )
+        index.observe(_detection())
+
+        clock[0] = 4.0
+        assert (
+            index.warehouse_snapshot(warehouse, [camera], {"gate-a": "online"})[
+                "matrix"
+            ]
+            == [["OCCUPIED"]]
+        )
+        for unhealthy_state in ("stale", "frozen"):
+            clock[0] = 1.0
+            assert (
+                index.warehouse_snapshot(
+                    warehouse,
+                    [camera],
+                    {"gate-a": unhealthy_state},
+                )["matrix"]
+                == [["FAULT"]]
+            )
+
     def test_reconfigure_removes_state_for_deleted_warehouse_ids(self) -> None:
         index = TagPresenceIndex(3.0, [4])
         index.observe(

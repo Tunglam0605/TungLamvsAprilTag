@@ -18,7 +18,7 @@ import numpy as np
 
 from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.factory import make_camera_source
-from tunglam_apriltag.camera.health import runtime_state
+from tunglam_apriltag.camera.health import FrameHealth, runtime_state
 from tunglam_apriltag.camera.models import CameraConfig, CameraSnapshot
 from tunglam_apriltag.compat.toml import load as load_toml
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
@@ -40,6 +40,10 @@ class MonitoringConfig:
     event_cooldown_s: float = 10.0
     presence_timeout_s: float = 3.0
     camera_stale_after_s: float = 5.0
+    camera_frozen_after_s: float = 0.0
+    camera_frozen_difference_threshold: float = 2.0
+    camera_processing_failure_limit: int = 3
+    camera_processing_retry_delay_s: float = 0.05
     cameras: tuple[CameraConfig, ...] = ()
     warehouse: WarehouseConfig = WarehouseConfig()
 
@@ -82,6 +86,39 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         minimum=0.1,
         maximum=3600.0,
     )
+    camera_frozen_after_s = _number(
+        webui.get("camera_frozen_after_s", raw.get("camera_frozen_after_s", 0.0)),
+        "webui.camera_frozen_after_s",
+        minimum=0.0,
+        maximum=3600.0,
+    )
+    camera_frozen_difference_threshold = _number(
+        webui.get(
+            "camera_frozen_difference_threshold",
+            raw.get("camera_frozen_difference_threshold", 2.0),
+        ),
+        "webui.camera_frozen_difference_threshold",
+        minimum=0.0,
+        maximum=255.0,
+    )
+    camera_processing_failure_limit = _integer(
+        webui.get(
+            "camera_processing_failure_limit",
+            raw.get("camera_processing_failure_limit", 3),
+        ),
+        "webui.camera_processing_failure_limit",
+        minimum=1,
+        maximum=100,
+    )
+    camera_processing_retry_delay_s = _number(
+        webui.get(
+            "camera_processing_retry_delay_s",
+            raw.get("camera_processing_retry_delay_s", 0.05),
+        ),
+        "webui.camera_processing_retry_delay_s",
+        minimum=0.0,
+        maximum=60.0,
+    )
 
     supplied_cameras = raw.get("cameras", [])
     if not isinstance(supplied_cameras, list):
@@ -97,6 +134,10 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         event_cooldown_s=event_cooldown_s,
         presence_timeout_s=presence_timeout_s,
         camera_stale_after_s=camera_stale_after_s,
+        camera_frozen_after_s=camera_frozen_after_s,
+        camera_frozen_difference_threshold=camera_frozen_difference_threshold,
+        camera_processing_failure_limit=camera_processing_failure_limit,
+        camera_processing_retry_delay_s=camera_processing_retry_delay_s,
         cameras=cameras,
         warehouse=warehouse,
     )
@@ -111,6 +152,10 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "event_cooldown_s": config.event_cooldown_s,
             "presence_timeout_s": config.presence_timeout_s,
             "camera_stale_after_s": config.camera_stale_after_s,
+            "camera_frozen_after_s": config.camera_frozen_after_s,
+            "camera_frozen_difference_threshold": config.camera_frozen_difference_threshold,
+            "camera_processing_failure_limit": config.camera_processing_failure_limit,
+            "camera_processing_retry_delay_s": config.camera_processing_retry_delay_s,
         },
         "warehouse": {
             "rows": config.warehouse.rows,
@@ -342,6 +387,10 @@ def _toml_text(config: MonitoringConfig) -> str:
         f"event_cooldown_s = {config.event_cooldown_s}",
         f"presence_timeout_s = {config.presence_timeout_s}",
         f"camera_stale_after_s = {config.camera_stale_after_s}",
+        f"camera_frozen_after_s = {config.camera_frozen_after_s}",
+        f"camera_frozen_difference_threshold = {config.camera_frozen_difference_threshold}",
+        f"camera_processing_failure_limit = {config.camera_processing_failure_limit}",
+        f"camera_processing_retry_delay_s = {config.camera_processing_retry_delay_s}",
     ]
     if config.warehouse.configured:
         lines.extend(
@@ -406,15 +455,26 @@ class CameraWorker:
         self,
         config: CameraConfig,
         event_cooldown_s: float,
-        observation_callback: Callable[[CameraConfig, TagDetection], None] | None,
+        presence_callback: Callable[[CameraConfig, TagDetection], None] | None,
+        audit_callback: Callable[[CameraConfig, TagDetection], None] | None,
         *,
         reconnect_delay_s: float = 2.0,
+        processing_failure_limit: int = 3,
+        processing_retry_delay_s: float = 0.05,
+        frozen_difference_threshold: float = 2.0,
     ) -> None:
         self.config = config
         self._event_cooldown_s = event_cooldown_s
-        self._observation_callback = observation_callback
+        self._presence_callback = presence_callback
+        self._audit_callback = audit_callback
         self._reconnect_delay_s = max(0.0, reconnect_delay_s)
+        self._processing_failure_limit = max(1, processing_failure_limit)
+        self._processing_retry_delay_s = max(0.0, processing_retry_delay_s)
         self._last_reported: dict[int, float] = {}
+        self._consecutive_processing_failures = 0
+        self._last_processing_error: str | None = None
+        self._last_processed_frame_at: float | None = None
+        self._frame_health = FrameHealth(frozen_difference_threshold)
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._preview_lock = threading.Lock()
@@ -506,8 +566,20 @@ class CameraWorker:
                             if self._stop_event.is_set():
                                 break
                             sequence += 1
+                            received_at = time.time()
                             with self._frame_ready:
+                                self._frame_health.observe(frame, sequence, received_at)
                                 self._latest_frame = (frame, captured_at_s, sequence)
+                                existing = self.snapshot()
+                                self._set_snapshot(
+                                    dataclasses.replace(
+                                        existing,
+                                        last_frame_at=received_at,
+                                        last_content_change_at=(
+                                            self._frame_health.last_content_change_at
+                                        ),
+                                    )
+                                )
                                 self._frame_ready.notify()
                         if not self._stop_event.is_set():
                             failure = RuntimeError("Camera stream ended unexpectedly")
@@ -553,83 +625,146 @@ class CameraWorker:
             refine_edges=self.config.refine_edges,
             minimum_decision_margin=self.config.minimum_decision_margin,
         )
-        try:
-            while not self._stop_event.is_set():
-                with self._frame_ready:
-                    while (
-                        not self._stop_event.is_set()
-                        and (self._latest_frame is None or self._latest_frame[2] == last_sequence)
-                        and not self._capture_finished
-                    ):
-                        self._frame_ready.wait(timeout=0.25)
-                    if self._stop_event.is_set():
-                        break
-                    if self._latest_frame is None or self._latest_frame[2] == last_sequence:
-                        if self._capture_finished:
-                            break
-                        continue
-                    frame, captured_at_s, sequence = self._latest_frame
-                last_sequence = sequence
-                now = time.monotonic()
-                if now < next_process_at:
-                    continue
-                next_process_at = now + (1.0 / self.config.fps)
-                x0, y0, x1, y1 = self.config.roi_bounds(frame.shape)
-                packet = FramePacket(
-                    frame_bgr=frame[y0:y1, x0:x1],
-                    captured_at_s=captured_at_s,
-                    sequence=sequence,
-                )
-                detections = [
-                    _translate_detection(detection, x0, y0)
-                    for detection in detector.detect(packet)
-                    if self.config.detects(detection.tag_id)
-                ]
-                self._report_observations(
-                    [
-                        detection
-                        for detection in detections
-                        if self.config.accepts(detection.tag_id)
-                    ],
+        while not self._stop_event.is_set():
+            frame_data = self._next_frame(last_sequence)
+            if frame_data is None:
+                break
+            frame, captured_at_s, sequence = frame_data
+            last_sequence = sequence
+            now = time.monotonic()
+            if now < next_process_at:
+                continue
+            next_process_at = now + (1.0 / self.config.fps)
+
+            frame_count += 1
+            elapsed = now - window_started
+            current_fps = frame_count / elapsed if elapsed > 0.0 else 0.0
+            if elapsed >= 1.0:
+                measured_fps = current_fps
+                frame_count = 0
+                window_started = now
+            fps = measured_fps if measured_fps > 0.0 else current_fps
+
+            try:
+                snapshot = self._process_one_frame(
+                    detector,
+                    frame,
+                    captured_at_s,
+                    sequence,
+                    fps,
                     now,
                 )
-                frame_count += 1
-                elapsed = now - window_started
-                current_fps = frame_count / elapsed if elapsed > 0.0 else 0.0
-                if elapsed >= 1.0:
-                    measured_fps = current_fps
-                    frame_count = 0
-                    window_started = now
-                fps = measured_fps if measured_fps > 0.0 else current_fps
-                detected = tuple(_detection_summary(det) for det in detections)
-                jpeg = None
-                if self._has_preview_clients():
-                    # The WebUI preview matches the processing region.  This
-                    # avoids sending irrelevant pixels over MJPEG and makes
-                    # the operator view match the configured camera ROI.
-                    display = frame[y0:y1, x0:x1]
-                    _ok, encoded = cv2.imencode(
-                        ".jpg",
-                        display,
-                        [cv2.IMWRITE_JPEG_QUALITY, 82],
-                    )
-                    jpeg = bytes(encoded) if _ok else None
-                self._set_snapshot(
-                    CameraSnapshot(
-                        jpeg,
-                        detected,
-                        time.time(),
-                        fps,
-                        "online",
-                        None,
-                    )
-                )
-        except Exception as exc:
-            self._report_camera_error(exc)
-        finally:
+            except Exception as exc:
+                self._handle_processing_error(exc)
+                # Do not discard the first replacement frame solely because
+                # the failed frame consumed this cycle's rate-limit slot.
+                next_process_at = 0.0
+                self._stop_event.wait(self._processing_retry_delay_s)
+                continue
+
+            self._consecutive_processing_failures = 0
+            self._last_processing_error = None
+            self._last_processed_frame_at = snapshot.last_processed_frame_at
+            self._set_snapshot(snapshot)
+
+        if self._stop_event.is_set():
+            existing = self.snapshot()
+            self._set_snapshot(dataclasses.replace(existing, state="stopped"))
+
+    def _next_frame(self, last_sequence: int) -> tuple[np.ndarray, float, int] | None:
+        """Wait for one newer captured frame, or return when capture has stopped."""
+        with self._frame_ready:
+            while (
+                not self._stop_event.is_set()
+                and (self._latest_frame is None or self._latest_frame[2] == last_sequence)
+                and not self._capture_finished
+            ):
+                self._frame_ready.wait(timeout=0.25)
             if self._stop_event.is_set():
-                existing = self.snapshot()
-                self._set_snapshot(dataclasses.replace(existing, state="stopped"))
+                return None
+            if self._latest_frame is not None and self._latest_frame[2] != last_sequence:
+                return self._latest_frame
+            return None
+
+    def _process_one_frame(
+        self,
+        detector: AprilTagDetector,
+        frame: np.ndarray,
+        captured_at_s: float,
+        sequence: int,
+        fps: float,
+        monotonic_now: float,
+    ) -> CameraSnapshot:
+        """Process one frame; errors are recovered by the enclosing worker loop."""
+        processed_at = time.time()
+        x0, y0, x1, y1 = self.config.roi_bounds(frame.shape)
+        processed_frame = frame[y0:y1, x0:x1]
+        packet = FramePacket(
+            frame_bgr=processed_frame,
+            captured_at_s=captured_at_s,
+            sequence=sequence,
+        )
+        detections = [
+            _translate_detection(detection, x0, y0)
+            for detection in detector.detect(packet)
+            if self.config.detects(detection.tag_id)
+        ]
+        accepted_detections = [
+            detection for detection in detections if self.config.accepts(detection.tag_id)
+        ]
+        self._report_observations(accepted_detections, monotonic_now)
+        jpeg = None
+        if self._has_preview_clients():
+            ok, encoded = cv2.imencode(
+                ".jpg",
+                processed_frame,
+                [cv2.IMWRITE_JPEG_QUALITY, 82],
+            )
+            jpeg = bytes(encoded) if ok else None
+        return CameraSnapshot(
+            jpeg,
+            tuple(_detection_summary(detection) for detection in detections),
+            self.snapshot().last_frame_at or processed_at,
+            fps,
+            "online",
+            None,
+            last_content_change_at=self._frame_health.last_content_change_at,
+            last_processed_frame_at=processed_at,
+            consecutive_processing_failures=0,
+        )
+
+    def _handle_processing_error(self, exc: Exception) -> None:
+        """Keep the thread alive while making unsafe occupancy state visible."""
+        if self._stop_event.is_set():
+            return
+        self._consecutive_processing_failures += 1
+        self._last_processing_error = type(exc).__name__
+        LOGGER.warning(
+            "Camera %s frame processing failed (%d/%d): %s",
+            self.config.camera_id,
+            self._consecutive_processing_failures,
+            self._processing_failure_limit,
+            self._last_processing_error,
+        )
+        existing = self.snapshot()
+        self._set_snapshot(
+            CameraSnapshot(
+                None,
+                (),
+                existing.last_frame_at,
+                0.0,
+                "error",
+                "Không thể xử lý frame camera. Hệ thống đang thử lại.",
+                last_content_change_at=existing.last_content_change_at,
+                last_processed_frame_at=self._last_processed_frame_at,
+                consecutive_processing_failures=self._consecutive_processing_failures,
+            )
+        )
+        if self._consecutive_processing_failures == self._processing_failure_limit:
+            LOGGER.error(
+                "Camera %s reached the processing failure limit; continuing with backoff",
+                self.config.camera_id,
+            )
 
     def _report_camera_error(self, exc: Exception) -> None:
         if not self._stop_event.is_set():
@@ -646,14 +781,16 @@ class CameraWorker:
             )
 
     def _report_observations(self, detections: list[TagDetection], now: float) -> None:
-        if self._observation_callback is None:
-            return
         for detection in detections:
+            if self._presence_callback is not None:
+                self._presence_callback(self.config, detection)
+            if self._audit_callback is None:
+                continue
             last_seen = self._last_reported.get(detection.tag_id)
             if last_seen is not None and now - last_seen < self._event_cooldown_s:
                 continue
             self._last_reported[detection.tag_id] = now
-            self._observation_callback(self.config, detection)
+            self._audit_callback(self.config, detection)
 
 
 def _detection_summary(detection: TagDetection) -> dict[str, Any]:
@@ -679,11 +816,13 @@ class CameraMonitorManager:
     def __init__(
         self,
         config: MonitoringConfig,
-        observation_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
+        presence_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
+        audit_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._config = config
-        self._observation_callback = observation_callback
+        self._presence_callback = presence_callback
+        self._audit_callback = audit_callback
         self._workers: dict[str, CameraWorker] = {}
         # Browser preview connections outlive a worker restart.  Keep their
         # counts at manager level so a camera configuration/ROI save can hand
@@ -703,7 +842,13 @@ class CameraMonitorManager:
                     worker = CameraWorker(
                         camera,
                         self._config.event_cooldown_s,
-                        self._observation_callback,
+                        self._presence_callback,
+                        self._audit_callback,
+                        processing_failure_limit=self._config.camera_processing_failure_limit,
+                        processing_retry_delay_s=self._config.camera_processing_retry_delay_s,
+                        frozen_difference_threshold=(
+                            self._config.camera_frozen_difference_threshold
+                        ),
                     )
                     self._workers[camera.camera_id] = worker
                     preview_clients = self._preview_clients.get(camera.camera_id, 0)
@@ -717,12 +862,20 @@ class CameraMonitorManager:
             enabled_cameras = {
                 camera.camera_id: camera for camera in config.cameras if camera.enabled
             }
-            cooldown_changed = config.event_cooldown_s != self._config.event_cooldown_s
+            worker_settings_changed = (
+                config.event_cooldown_s != self._config.event_cooldown_s
+                or config.camera_processing_failure_limit
+                != self._config.camera_processing_failure_limit
+                or config.camera_processing_retry_delay_s
+                != self._config.camera_processing_retry_delay_s
+                or config.camera_frozen_difference_threshold
+                != self._config.camera_frozen_difference_threshold
+            )
             retained_workers = {
                 camera_id: worker
                 for camera_id, worker in self._workers.items()
                 if (
-                    not cooldown_changed
+                    not worker_settings_changed
                     and camera_id in enabled_cameras
                     and worker.config == enabled_cameras[camera_id]
                 )
@@ -792,6 +945,8 @@ class CameraMonitorManager:
                         snapshot.state,
                         snapshot.last_frame_at,
                         stale_after_s=monitoring_config.camera_stale_after_s,
+                        last_content_change_at=snapshot.last_content_change_at,
+                        frozen_after_s=monitoring_config.camera_frozen_after_s,
                     ),
                     "error": snapshot.error,
                     "fps": round(snapshot.fps, 1),
