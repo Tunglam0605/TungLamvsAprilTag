@@ -45,6 +45,16 @@ def test_production_boundaries_exclude_diagnostics_and_web_dependencies() -> Non
     assert not (PACKAGE_ROOT / "web" / "presence.py").exists()
 
 
+def test_desktop_rendering_has_one_diagnostic_implementation() -> None:
+    app = (PACKAGE_ROOT / "app.py").read_text(encoding="utf-8")
+    debug_view = (PACKAGE_ROOT / "diagnostics" / "debug_view.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "def render_frame" not in app
+    assert debug_view.count("def render_frame") == 1
+
+
 def test_http_adapter_does_not_own_page_markup() -> None:
     source = (PACKAGE_ROOT / "web" / "http.py").read_text(encoding="utf-8")
 
