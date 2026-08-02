@@ -1,4 +1,4 @@
-const STATE_CLASSES = ["empty", "occupied", "unknown", "camera-offline"];
+const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "candidate"];
 
 export class WarehouseView {
   constructor({getConfig, setConfig, request, text, toast}) {
@@ -16,6 +16,8 @@ export class WarehouseView {
     this.count = document.getElementById("warehouseCount");
     this.notice = document.getElementById("warehouseNotice");
     this.saveButton = document.getElementById("warehouseSave");
+    this.slotDetail = document.createElement("aside");
+    this.slotDetail.className = "slot-detail";
     document.getElementById("warehouseGenerate").addEventListener("click", () => {
       try {
         this.buildGrid();
@@ -72,13 +74,22 @@ export class WarehouseView {
       heading.className = "row-label";
       heading.textContent = `${this.text("row")} ${rowIndex + 1}`;
       row.append(heading);
-      states.forEach(state => {
+      states.forEach((state, columnIndex) => {
         const cell = row.insertCell();
         cell.className = this.stateClass(state);
         cell.textContent = this.stateLabel(state);
+        cell.tabIndex = 0;
+        cell.role = "button";
+        cell.addEventListener("click", () => this.showSlotDetail(rowIndex + 1, columnIndex + 1));
+        cell.addEventListener("keydown", event => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            this.showSlotDetail(rowIndex + 1, columnIndex + 1);
+          }
+        });
       });
     });
-    this.overviewGrid.replaceChildren(table);
+    this.overviewGrid.replaceChildren(table, this.slotDetail);
   }
 
   updateStates(warehouseStatus) {
@@ -227,9 +238,38 @@ export class WarehouseView {
     return this.text({
       EMPTY: "empty",
       OCCUPIED: "occupied",
-      CAMERA_OFFLINE: "cameraOffline",
+      FAULT: "fault",
+      EMPTY_CANDIDATE: "emptyCandidate",
+      OCCUPIED_CANDIDATE: "occupiedCandidate",
       UNKNOWN: "unknown",
     }[state] || "unknown");
+  }
+
+  async showSlotDetail(row, column) {
+    const slot = (this.getConfig().slots || []).find(item => item.row === row && item.column === column);
+    const slotId = slot?.id || `R${String(row).padStart(2, "0")}C${String(column).padStart(2, "0")}`;
+    try {
+      const detail = await this.request(`/api/v1/slots/${encodeURIComponent(slotId)}`);
+      this.slotDetail.replaceChildren(
+        this.detailLine("Slot", detail.slot_id),
+        this.detailLine("State", detail.state),
+        this.detailLine("Confidence", detail.confidence),
+        this.detailLine("Reason", detail.reason),
+        this.detailLine("Changed", detail.changed_at),
+        this.detailLine("Last observation", detail.last_observation_at),
+        this.detailLine("Cameras", (detail.cameras || []).join(", ") || "-"),
+      );
+    } catch (error) {
+      this.slotDetail.textContent = error.message;
+    }
+  }
+
+  detailLine(label, value) {
+    const line = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = `${label}: `;
+    line.append(name, document.createTextNode(value ?? "-"));
+    return line;
   }
 
   showUnconfigured(host) {

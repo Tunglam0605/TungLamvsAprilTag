@@ -85,7 +85,7 @@ export class CameraStreams {
     });
     card.querySelector(".camera-ids").textContent = configured.tag_ids?.length
       ? this.text("allowedIds", {ids: configured.tag_ids.join(", ")})
-      : this.text("allIds");
+      : this.text("noSlotAssignment");
 
     const active = this.activeCameraIds.has(camera.id);
     card.classList.toggle("live-active", active);
@@ -181,8 +181,13 @@ export class CameraStreams {
     const key = {
       online: "onlineState",
       starting: "startingState",
+      reconnecting: "reconnectingState",
       disabled: "disabledState",
       error: "errorState",
+      stale: "staleState",
+      frozen: "frozenState",
+      processing_stale: "processingStaleState",
+      stopped: "stoppedState",
       offline: "offlineState",
     }[state] || "offlineState";
     return this.text(key);

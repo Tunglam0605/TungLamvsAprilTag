@@ -626,8 +626,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .warehouse-status-table td { height: 70px; font-size: 12px; font-weight: 800; }
 .warehouse-table td.empty, .warehouse-status-table td.empty { border-color: var(--accent); background: rgba(16, 185, 129, .14); color: #34d399; box-shadow: var(--glow-shadow-soft); }
 .warehouse-table td.occupied, .warehouse-status-table td.occupied { border-color: #f97316; background: rgba(249, 115, 22, .12); color: #fb923c; }
-.warehouse-table td.camera-offline, .warehouse-status-table td.camera-offline { border-color: #64748b; background: rgba(100, 116, 139, .12); color: #94a3b8; }
+.warehouse-table td.fault, .warehouse-status-table td.fault { border-color: #ef4444; background: rgba(239, 68, 68, .14); color: #fca5a5; }
+.warehouse-table td.candidate, .warehouse-status-table td.candidate { border-color: #eab308; background: rgba(234, 179, 8, .12); color: #fde047; }
 .warehouse-table td.unknown, .warehouse-status-table td.unknown { color: var(--muted); }
+.slot-detail { margin-top: 12px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; color: var(--muted); font-size: 13px; }
 
 .event-list { overflow: hidden; box-shadow: none; }
 .event-row { display: grid; grid-template-columns: minmax(160px, .7fr) minmax(220px, 1fr) auto; gap: 18px; align-items: center; padding: 13px 16px; border-bottom: 1px solid var(--border-soft); }

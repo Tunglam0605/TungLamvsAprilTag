@@ -64,8 +64,13 @@ export class CameraDirectory {
     stateElement.textContent = this.text({
       online: "onlineState",
       starting: "startingState",
+      reconnecting: "reconnectingState",
       disabled: "disabledState",
       error: "errorState",
+      stale: "staleState",
+      frozen: "frozenState",
+      processing_stale: "processingStaleState",
+      stopped: "stoppedState",
     }[state] || "offlineState");
     card.querySelector("[data-directory-rate]").textContent = this.text("resolutionAndFps", {
       width: camera.width,
@@ -74,7 +79,7 @@ export class CameraDirectory {
     });
     card.querySelector("[data-directory-ids]").textContent = camera.tag_ids.length
       ? this.text("allowedIds", {ids: camera.tag_ids.join(", ")})
-      : this.text("allIds");
+      : this.text("noSlotAssignment");
     card.querySelector("button").textContent = this.text("edit");
   }
 }
