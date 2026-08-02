@@ -31,7 +31,7 @@ from dataclasses import dataclass  # Tạo class chứa pipeline (không frozen 
 import cv2  # OpenCV — camera, xử lý ảnh, hiển thị
 
 from tunglam_apriltag import __version__  # Lấy version từ __init__.py
-from tunglam_apriltag.camera.opencv_camera import OpencvCamera  # Camera adapter
+from tunglam_apriltag.camera.source import OpenCvCameraSource
 from tunglam_apriltag.config import AppConfig, load_config  # Load cấu hình TOML
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector  # Detector
 from tunglam_apriltag.diagnostics.calibration import (  # Calibration camera
@@ -84,7 +84,7 @@ class PipelineContext:
         fps_counter: _FpsCounter — đếm FPS
     """
     config: AppConfig
-    camera: OpencvCamera
+    camera: OpenCvCameraSource
     detector: AprilTagDetector
     calibration: IntrinsicProfile | None
     pose_estimator: PoseEstimator | None
@@ -154,9 +154,9 @@ def build_pipeline(config_path: str | None,
     config = load_config(config_path)
 
     # --- Bước 2: Mở camera ---
-    camera = OpencvCamera(
-        index=config.camera_index,
-        source=config.camera_source,
+    source = config.camera_source or config.camera_index
+    camera = OpenCvCameraSource(
+        source,
         width=config.camera_width,
         height=config.camera_height,
         fps=config.camera_fps,

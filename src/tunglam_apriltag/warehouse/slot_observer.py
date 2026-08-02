@@ -33,8 +33,8 @@ class TagPresenceIndex:
 
     def observe(self, detection: TagDetection) -> None:
         with self._lock:
-            self._known_ids.add(detection.tag_id)
-            self._seen_at[detection.tag_id] = time.time()
+            if detection.tag_id in self._known_ids:
+                self._seen_at[detection.tag_id] = time.time()
 
     def snapshot(self) -> dict[str, object]:
         now = time.time()
@@ -60,7 +60,7 @@ class TagPresenceIndex:
         A visible tag marks its physical cell as ``EMPTY``.  Once a tag has
         been seen at least once, a timeout while a relevant camera remains
         online marks the cell ``OCCUPIED``.  Startup/no-assignment is
-        ``UNKNOWN`` and loss of every relevant camera is ``CAMERA_OFFLINE``.
+        ``UNKNOWN`` and loss or staleness of every relevant camera is ``FAULT``.
         """
         now = time.time()
         if not warehouse.configured:
@@ -83,7 +83,7 @@ class TagPresenceIndex:
                     states.append("UNKNOWN")
                     continue
                 if not any(camera_states.get(camera.camera_id) == "online" for camera in relevant):
-                    states.append("CAMERA_OFFLINE")
+                    states.append("FAULT")
                     continue
                 last_seen = seen_at.get(tag_id)
                 if last_seen is None:

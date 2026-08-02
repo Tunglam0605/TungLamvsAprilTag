@@ -73,6 +73,7 @@ export class CameraDetail {
       fps: 15,
       enabled: true,
       tag_ids: [],
+      discovery_mode: false,
       roi: FULL_FRAME,
     };
     this.savedRoi = this.cloneRoi(value.roi);
@@ -223,6 +224,7 @@ export class CameraDetail {
       fps: Number(document.getElementById("cameraFps").value),
       enabled: document.getElementById("cameraEnabled").checked,
       tag_ids: tagIds,
+      discovery_mode: previous?.discovery_mode || false,
       family: previous?.family || "tag36h11",
       threads: previous?.threads || 1,
       quad_decimate: previous?.quad_decimate || 1,

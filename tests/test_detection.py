@@ -8,8 +8,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tunglam_apriltag.camera import opencv_camera
-from tunglam_apriltag.camera.opencv_camera import OpencvCamera
+from tunglam_apriltag.camera import source
+from tunglam_apriltag.camera.redaction import redact_camera_source
+from tunglam_apriltag.camera.source import OpenCvCameraSource
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.models import FramePacket
 
@@ -96,15 +97,15 @@ class TestFpsCounter:
 class TestCameraSimulated:
     """Camera adapter tests without real hardware."""
 
-    def test_opencv_camera_rejects_unopened_read(self) -> None:
-        cam = OpencvCamera()
+    def test_opencv_source_rejects_unopened_read(self) -> None:
+        cam = OpenCvCameraSource()
         assert cam.actual_resolution is None
         with pytest.raises(RuntimeError, match="Camera not opened"):
             cam.read()
 
-    def test_opencv_camera_context_manager(self) -> None:
+    def test_opencv_source_rejects_unavailable_camera(self) -> None:
         """Opening a non-existent camera should raise, not hang."""
-        cam = OpencvCamera(index=9999)
+        cam = OpenCvCameraSource(9999)
         with pytest.raises(RuntimeError):
             cam.open()
 
@@ -127,16 +128,16 @@ class TestCameraSimulated:
                 self.released = True
 
         capture = ClosedCapture()
-        monkeypatch.setattr(opencv_camera.cv2, "VideoCapture", lambda *_: capture)
-        camera = OpencvCamera(index=9999)
+        monkeypatch.setattr(source.cv2, "VideoCapture", lambda *_: capture)
+        camera = OpenCvCameraSource(9999)
 
         with pytest.raises(RuntimeError, match="Failed to open"):
             camera.open()
 
         assert capture.released
 
-    def test_opencv_camera_iterator_retries_transient_read_failure(self) -> None:
-        """A single failed read should not stop the capture iterator."""
+    def test_opencv_source_leaves_retry_to_camera_worker(self) -> None:
+        """A source reports a failed read; the worker owns reconnect policy."""
 
         class FakeCapture:
             def __init__(self) -> None:
@@ -150,13 +151,18 @@ class TestCameraSimulated:
             def read(self):
                 return self._reads.pop(0)
 
-        cam = OpencvCamera(max_read_failures=2, read_retry_delay_s=0.0)
+        cam = OpenCvCameraSource()
         cam._cap = FakeCapture()  # noqa: SLF101
 
-        frame, ts = next(iter(cam))
+        frame, ts = cam.read()
 
-        assert frame.shape == (480, 640, 3)
-        assert ts > 0.0
+        assert frame is None
+        assert ts is None
+
+    def test_redacts_rtsp_credentials(self) -> None:
+        assert redact_camera_source("rtsp://user:secret@example.com:554/stream") == (
+            "rtsp://example.com:554/stream"
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,9 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
-from tunglam_apriltag.camera.opencv_camera import OpencvCamera
+from tunglam_apriltag.camera.base import CameraSource
+from tunglam_apriltag.camera.factory import make_camera_source
+from tunglam_apriltag.camera.health import runtime_state
 from tunglam_apriltag.compat.toml import load as load_toml
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.models import FramePacket, TagDetection
@@ -40,6 +42,7 @@ class CameraConfig:
     fps: int = 15
     enabled: bool = True
     tag_ids: tuple[int, ...] = ()
+    discovery_mode: bool = False
     family: str = "tag36h11"
     threads: int = 1
     quad_decimate: float = 1.0
@@ -53,10 +56,13 @@ class CameraConfig:
     def accepts(self, tag_id: int) -> bool:
         """Return whether this camera is configured to observe ``tag_id``.
 
-        An empty list means the operator has not restricted the camera yet, so
-        every detected tag remains visible rather than silently disappearing.
+        An empty assignment means this camera cannot affect warehouse state.
         """
-        return not self.tag_ids or tag_id in self.tag_ids
+        return tag_id in self.tag_ids
+
+    def detects(self, tag_id: int) -> bool:
+        """Return whether a tag is shown to commissioning diagnostics."""
+        return self.discovery_mode or self.accepts(tag_id)
 
     def roi_bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
         """Return safe pixel bounds for this camera's normalised ROI."""
@@ -113,6 +119,7 @@ class MonitoringConfig:
     port: int = 8080
     event_cooldown_s: float = 10.0
     presence_timeout_s: float = 3.0
+    camera_stale_after_s: float = 5.0
     cameras: tuple[CameraConfig, ...] = ()
     warehouse: WarehouseConfig = WarehouseConfig()
 
@@ -161,6 +168,12 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         minimum=0.1,
         maximum=3600.0,
     )
+    camera_stale_after_s = _number(
+        webui.get("camera_stale_after_s", raw.get("camera_stale_after_s", 5.0)),
+        "webui.camera_stale_after_s",
+        minimum=0.1,
+        maximum=3600.0,
+    )
 
     supplied_cameras = raw.get("cameras", [])
     if not isinstance(supplied_cameras, list):
@@ -175,6 +188,7 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         port=port,
         event_cooldown_s=event_cooldown_s,
         presence_timeout_s=presence_timeout_s,
+        camera_stale_after_s=camera_stale_after_s,
         cameras=cameras,
         warehouse=warehouse,
     )
@@ -188,6 +202,7 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "port": config.port,
             "event_cooldown_s": config.event_cooldown_s,
             "presence_timeout_s": config.presence_timeout_s,
+            "camera_stale_after_s": config.camera_stale_after_s,
         },
         "warehouse": {
             "rows": config.warehouse.rows,
@@ -209,6 +224,7 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 "fps": camera.fps,
                 "enabled": camera.enabled,
                 "tag_ids": list(camera.tag_ids),
+                "discovery_mode": camera.discovery_mode,
                 "family": camera.family,
                 "threads": camera.threads,
                 "quad_decimate": camera.quad_decimate,
@@ -232,7 +248,10 @@ def save_monitoring_config(path: pathlib.Path | str, config: MonitoringConfig) -
     target.parent.mkdir(parents=True, exist_ok=True)
     content = _toml_text(config)
     with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=target.parent, delete=False,
+        mode="w",
+        encoding="utf-8",
+        dir=target.parent,
+        delete=False,
     ) as handle:
         handle.write(content)
         temporary = pathlib.Path(handle.name)
@@ -296,15 +315,21 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         fps=fps,
         enabled=_boolean(value.get("enabled", True), "camera.enabled"),
         tag_ids=tag_ids,
+        discovery_mode=_boolean(value.get("discovery_mode", False), "camera.discovery_mode"),
         family=_string(value.get("family", "tag36h11"), "camera.family", max_length=64),
         threads=_integer(value.get("threads", 1), "camera.threads", minimum=1, maximum=32),
         quad_decimate=_number(
-            value.get("quad_decimate", 1.0), "camera.quad_decimate", minimum=1.0, maximum=8.0,
+            value.get("quad_decimate", 1.0),
+            "camera.quad_decimate",
+            minimum=1.0,
+            maximum=8.0,
         ),
         refine_edges=_boolean(value.get("refine_edges", False), "camera.refine_edges"),
         minimum_decision_margin=_number(
             value.get("minimum_decision_margin", 35.0),
-            "camera.minimum_decision_margin", minimum=0.0, maximum=10_000.0,
+            "camera.minimum_decision_margin",
+            minimum=0.0,
+            maximum=10_000.0,
         ),
         roi_x=roi_x,
         roi_y=roi_y,
@@ -323,7 +348,10 @@ def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
     if rows * columns > 1_000:
         raise ValueError("warehouse grid may contain at most 1000 cells")
     start_tag_id = _integer(
-        value.get("start_tag_id", 1), "warehouse.start_tag_id", minimum=0, maximum=2_147_483_647,
+        value.get("start_tag_id", 1),
+        "warehouse.start_tag_id",
+        minimum=0,
+        maximum=2_147_483_647,
     )
     supplied_cells = value.get("cells", [])
     if not isinstance(supplied_cells, list):
@@ -335,7 +363,10 @@ def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
             raise ValueError("Each warehouse.cells entry must be a table")
         row = _integer(item.get("row"), "warehouse.cells.row", minimum=1, maximum=max(rows, 1))
         column = _integer(
-            item.get("column"), "warehouse.cells.column", minimum=1, maximum=max(columns, 1),
+            item.get("column"),
+            "warehouse.cells.column",
+            minimum=1,
+            maximum=max(columns, 1),
         )
         if not rows or not columns:
             raise ValueError("warehouse.cells requires a configured grid")
@@ -343,13 +374,18 @@ def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
         if position in positions:
             raise ValueError("warehouse.cells must not contain duplicate positions")
         positions.add(position)
-        cells.append(WarehouseCell(
-            row=row,
-            column=column,
-            tag_id=_integer(
-                item.get("tag_id"), "warehouse.cells.tag_id", minimum=0, maximum=2_147_483_647,
-            ),
-        ))
+        cells.append(
+            WarehouseCell(
+                row=row,
+                column=column,
+                tag_id=_integer(
+                    item.get("tag_id"),
+                    "warehouse.cells.tag_id",
+                    minimum=0,
+                    maximum=2_147_483_647,
+                ),
+            )
+        )
     warehouse = WarehouseConfig(rows, columns, start_tag_id, tuple(cells))
     tag_ids = warehouse.tag_ids()
     if len(tag_ids) != len(set(tag_ids)):
@@ -397,46 +433,54 @@ def _toml_text(config: MonitoringConfig) -> str:
         "",
         f"event_cooldown_s = {config.event_cooldown_s}",
         f"presence_timeout_s = {config.presence_timeout_s}",
+        f"camera_stale_after_s = {config.camera_stale_after_s}",
     ]
     if config.warehouse.configured:
-        lines.extend([
-            "",
-            "[warehouse]",
-            f"rows = {config.warehouse.rows}",
-            f"columns = {config.warehouse.columns}",
-            f"start_tag_id = {config.warehouse.start_tag_id}",
-        ])
-        for cell in config.warehouse.cells:
-            lines.extend([
+        lines.extend(
+            [
                 "",
-                "[[warehouse.cells]]",
-                f"row = {cell.row}",
-                f"column = {cell.column}",
-                f"tag_id = {cell.tag_id}",
-            ])
+                "[warehouse]",
+                f"rows = {config.warehouse.rows}",
+                f"columns = {config.warehouse.columns}",
+                f"start_tag_id = {config.warehouse.start_tag_id}",
+            ]
+        )
+        for cell in config.warehouse.cells:
+            lines.extend(
+                [
+                    "",
+                    "[[warehouse.cells]]",
+                    f"row = {cell.row}",
+                    f"column = {cell.column}",
+                    f"tag_id = {cell.tag_id}",
+                ]
+            )
     for camera in config.cameras:
-        lines.extend([
-            "",
-            "[[cameras]]",
-            f"id = {_toml_string(camera.camera_id)}",
-            f"label = {_toml_string(camera.label)}",
-            f"zone = {_toml_string(camera.zone)}",
-            f"source = {_toml_string(camera.source)}",
-            f"width = {camera.width}",
-            f"height = {camera.height}",
-            f"fps = {camera.fps}",
-            f"enabled = {'true' if camera.enabled else 'false'}",
-            f"tag_ids = [{', '.join(str(tag_id) for tag_id in camera.tag_ids)}]",
-            f"family = {_toml_string(camera.family)}",
-            f"threads = {camera.threads}",
-            f"quad_decimate = {camera.quad_decimate}",
-            f"refine_edges = {'true' if camera.refine_edges else 'false'}",
-            f"minimum_decision_margin = {camera.minimum_decision_margin}",
-            f"roi_x = {camera.roi_x}",
-            f"roi_y = {camera.roi_y}",
-            f"roi_width = {camera.roi_width}",
-            f"roi_height = {camera.roi_height}",
-        ])
+        lines.extend(
+            [
+                "",
+                "[[cameras]]",
+                f"id = {_toml_string(camera.camera_id)}",
+                f"label = {_toml_string(camera.label)}",
+                f"zone = {_toml_string(camera.zone)}",
+                f"source = {_toml_string(camera.source)}",
+                f"width = {camera.width}",
+                f"height = {camera.height}",
+                f"fps = {camera.fps}",
+                f"enabled = {'true' if camera.enabled else 'false'}",
+                f"tag_ids = [{', '.join(str(tag_id) for tag_id in camera.tag_ids)}]",
+                f"discovery_mode = {'true' if camera.discovery_mode else 'false'}",
+                f"family = {_toml_string(camera.family)}",
+                f"threads = {camera.threads}",
+                f"quad_decimate = {camera.quad_decimate}",
+                f"refine_edges = {'true' if camera.refine_edges else 'false'}",
+                f"minimum_decision_margin = {camera.minimum_decision_margin}",
+                f"roi_x = {camera.roi_x}",
+                f"roi_y = {camera.roi_y}",
+                f"roi_width = {camera.roi_width}",
+                f"roi_height = {camera.roi_height}",
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -468,7 +512,7 @@ class CameraWorker:
         self._preview_lock = threading.Lock()
         self._preview_clients = 0
         self._frame_ready = threading.Condition()
-        self._camera: OpencvCamera | None = None
+        self._camera: CameraSource | None = None
         self._latest_frame: tuple[np.ndarray, float, int] | None = None
         self._capture_finished = False
         self._capture_thread = threading.Thread(
@@ -516,7 +560,9 @@ class CameraWorker:
         if latest is None:
             return None
         ok, encoded = cv2.imencode(
-            ".jpg", latest[0], [cv2.IMWRITE_JPEG_QUALITY, 82],
+            ".jpg",
+            latest[0],
+            [cv2.IMWRITE_JPEG_QUALITY, 82],
         )
         return bytes(encoded) if ok else None
 
@@ -538,12 +584,11 @@ class CameraWorker:
         sequence = 0
         try:
             while not self._stop_event.is_set():
-                camera = OpencvCamera(
-                    source=self.config.source,
+                camera = make_camera_source(
+                    self.config.source,
                     width=self.config.width,
                     height=self.config.height,
                     fps=self.config.fps,
-                    reconnect_delay_s=self._reconnect_delay_s,
                 )
                 self._camera = camera
                 failure: Exception | None = None
@@ -630,9 +675,16 @@ class CameraWorker:
                 detections = [
                     _translate_detection(detection, x0, y0)
                     for detection in detector.detect(packet)
-                    if self.config.accepts(detection.tag_id)
+                    if self.config.detects(detection.tag_id)
                 ]
-                self._report_observations(detections, now)
+                self._report_observations(
+                    [
+                        detection
+                        for detection in detections
+                        if self.config.accepts(detection.tag_id)
+                    ],
+                    now,
+                )
                 frame_count += 1
                 elapsed = now - window_started
                 current_fps = frame_count / elapsed if elapsed > 0.0 else 0.0
@@ -649,12 +701,21 @@ class CameraWorker:
                     # the operator view match the configured camera ROI.
                     display = frame[y0:y1, x0:x1]
                     _ok, encoded = cv2.imencode(
-                        ".jpg", display, [cv2.IMWRITE_JPEG_QUALITY, 82],
+                        ".jpg",
+                        display,
+                        [cv2.IMWRITE_JPEG_QUALITY, 82],
                     )
                     jpeg = bytes(encoded) if _ok else None
-                self._set_snapshot(CameraSnapshot(
-                    jpeg, detected, time.time(), fps, "online", None,
-                ))
+                self._set_snapshot(
+                    CameraSnapshot(
+                        jpeg,
+                        detected,
+                        time.time(),
+                        fps,
+                        "online",
+                        None,
+                    )
+                )
         except Exception as exc:
             self._report_camera_error(exc)
         finally:
@@ -665,14 +726,16 @@ class CameraWorker:
     def _report_camera_error(self, exc: Exception) -> None:
         if not self._stop_event.is_set():
             LOGGER.warning("Camera %s unavailable: %s", self.config.camera_id, exc)
-            self._set_snapshot(CameraSnapshot(
-                None,
-                (),
-                None,
-                0.0,
-                "error",
-                "Mất kết nối camera. Hệ thống đang tự kết nối lại.",
-            ))
+            self._set_snapshot(
+                CameraSnapshot(
+                    None,
+                    (),
+                    None,
+                    0.0,
+                    "error",
+                    "Mất kết nối camera. Hệ thống đang tự kết nối lại.",
+                )
+            )
 
     def _report_observations(self, detections: list[TagDetection], now: float) -> None:
         if self._observation_callback is None:
@@ -744,13 +807,9 @@ class CameraMonitorManager:
         """Apply camera changes without interrupting unchanged workers."""
         with self._lock:
             enabled_cameras = {
-                camera.camera_id: camera
-                for camera in config.cameras
-                if camera.enabled
+                camera.camera_id: camera for camera in config.cameras if camera.enabled
             }
-            cooldown_changed = (
-                config.event_cooldown_s != self._config.event_cooldown_s
-            )
+            cooldown_changed = config.event_cooldown_s != self._config.event_cooldown_s
             retained_workers = {
                 camera_id: worker
                 for camera_id, worker in self._workers.items()
@@ -799,22 +858,37 @@ class CameraMonitorManager:
         result = []
         for camera_id, config in config_by_id.items():
             worker = workers.get(camera_id)
-            snapshot = worker.snapshot() if worker is not None else CameraSnapshot(
-                None, (), None, 0.0, "disabled", None,
+            snapshot = (
+                worker.snapshot()
+                if worker is not None
+                else CameraSnapshot(
+                    None,
+                    (),
+                    None,
+                    0.0,
+                    "disabled",
+                    None,
+                )
             )
-            result.append({
-                "id": config.camera_id,
-                "label": config.label,
-                "zone": config.zone,
-                "enabled": config.enabled,
-                "tag_ids": list(config.tag_ids),
-                "state": snapshot.state,
-                "error": snapshot.error,
-                "fps": round(snapshot.fps, 1),
-                "last_frame_at": snapshot.last_frame_at,
-                "detections": list(snapshot.detected),
-                "has_frame": snapshot.jpeg is not None,
-            })
+            result.append(
+                {
+                    "id": config.camera_id,
+                    "label": config.label,
+                    "zone": config.zone,
+                    "enabled": config.enabled,
+                    "tag_ids": list(config.tag_ids),
+                    "state": runtime_state(
+                        snapshot.state,
+                        snapshot.last_frame_at,
+                        stale_after_s=self._config.camera_stale_after_s,
+                    ),
+                    "error": snapshot.error,
+                    "fps": round(snapshot.fps, 1),
+                    "last_frame_at": snapshot.last_frame_at,
+                    "detections": list(snapshot.detected),
+                    "has_frame": snapshot.jpeg is not None,
+                }
+            )
         return result
 
     def jpeg_for(self, camera_id: str) -> bytes | None:

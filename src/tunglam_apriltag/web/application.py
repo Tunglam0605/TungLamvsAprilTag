@@ -21,8 +21,7 @@ from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 
 
 def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
-    camera_ids = tuple(tag_id for camera in config.cameras for tag_id in camera.tag_ids)
-    return (*config.warehouse.tag_ids(), *camera_ids)
+    return config.warehouse.tag_ids()
 
 
 class WebUiApplication:
@@ -121,6 +120,7 @@ class WebUiApplication:
                 "port": current.port,
                 "event_cooldown_s": current.event_cooldown_s,
                 "presence_timeout_s": current.presence_timeout_s,
+                "camera_stale_after_s": current.camera_stale_after_s,
             },
             "cameras": cameras,
             "warehouse": warehouse,

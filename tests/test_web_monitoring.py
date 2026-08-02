@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from tunglam_apriltag.camera import manager as monitoring
+from tunglam_apriltag.camera.health import runtime_state
 from tunglam_apriltag.camera.manager import (
     CameraConfig,
     CameraMonitorManager,
@@ -45,11 +46,13 @@ def _camera_payload(camera_id: str = "gate-a") -> dict:
 class TestMonitoringConfig:
     def test_round_trip_preserves_camera_policy(self, tmp_path: pathlib.Path) -> None:
         path = tmp_path / "monitoring.toml"
-        config = monitoring_config_from_mapping({
-            "webui": {"bind": "127.0.0.1", "port": 8080},
-            "event_cooldown_s": 12.0,
-            "cameras": [_camera_payload()],
-        })
+        config = monitoring_config_from_mapping(
+            {
+                "webui": {"bind": "127.0.0.1", "port": 8080},
+                "event_cooldown_s": 12.0,
+                "cameras": [_camera_payload()],
+            }
+        )
 
         save_monitoring_config(path, config)
         restored = load_monitoring_config(path)
@@ -81,6 +84,23 @@ class TestMonitoringConfig:
         with pytest.raises(ValueError, match="inside the source frame"):
             monitoring_config_from_mapping({"cameras": [payload]})
 
+    def test_empty_tag_assignment_is_not_a_warehouse_wildcard(self) -> None:
+        payload = _camera_payload()
+        payload["tag_ids"] = []
+        camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+
+        assert not camera.accepts(4)
+        assert not camera.detects(4)
+
+        payload["discovery_mode"] = True
+        discovery_camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+        assert not discovery_camera.accepts(4)
+        assert discovery_camera.detects(4)
+
+    def test_runtime_health_marks_old_frames_stale(self) -> None:
+        assert runtime_state("online", 100.0, stale_after_s=5.0, now=106.0) == "stale"
+        assert runtime_state("online", 100.0, stale_after_s=5.0, now=104.0) == "online"
+
     def test_camera_roi_is_normalised_and_converts_to_pixel_bounds(self) -> None:
         payload = _camera_payload()
         payload["roi"] = {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.4}
@@ -89,7 +109,8 @@ class TestMonitoringConfig:
         assert camera.roi_bounds((720, 1280, 3)) == (128, 144, 768, 432)
 
     def test_preview_clients_survive_an_roi_configuration_restart(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         created: list[object] = []
 
@@ -126,16 +147,19 @@ class TestMonitoringConfig:
             "width": 0.5,
             "height": 0.4,
         }
-        changed_config = monitoring_config_from_mapping({
-            "cameras": [changed_payload],
-        })
+        changed_config = monitoring_config_from_mapping(
+            {
+                "cameras": [changed_payload],
+            }
+        )
         manager.replace_config(changed_config)
 
         assert len(created) == 2
         assert created[-1].preview_clients == 1
 
     def test_reconfigure_restarts_only_the_changed_camera(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         created: list[object] = []
 
@@ -172,9 +196,11 @@ class TestMonitoringConfig:
 
         changed_gate_a = dict(gate_a)
         changed_gate_a["fps"] = 10
-        changed_config = monitoring_config_from_mapping({
-            "cameras": [changed_gate_a, gate_b],
-        })
+        changed_config = monitoring_config_from_mapping(
+            {
+                "cameras": [changed_gate_a, gate_b],
+            }
+        )
         manager.replace_config(changed_config)
 
         assert len(created) == 3
@@ -187,7 +213,8 @@ class TestMonitoringConfig:
         assert not old_gate_b.joined
 
     def test_worker_retries_when_initial_camera_open_fails(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         attempts = 0
         reconnected = threading.Event()
@@ -214,7 +241,9 @@ class TestMonitoringConfig:
             def release(self) -> None:
                 self.released.set()
 
-        monkeypatch.setattr(monitoring, "OpencvCamera", FakeCamera)
+        monkeypatch.setattr(
+            monitoring, "make_camera_source", lambda *_args, **_kwargs: FakeCamera()
+        )
         payload = _camera_payload()
         payload["enabled"] = True
         camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
@@ -240,7 +269,8 @@ class TestMonitoringConfig:
         assert not capture_thread.is_alive()
 
     def test_worker_shutdown_interrupts_initial_open_retry_wait(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         failed = threading.Event()
 
@@ -258,7 +288,11 @@ class TestMonitoringConfig:
             def release(self) -> None:
                 pass
 
-        monkeypatch.setattr(monitoring, "OpencvCamera", OfflineCamera)
+        monkeypatch.setattr(
+            monitoring,
+            "make_camera_source",
+            lambda *_args, **_kwargs: OfflineCamera(),
+        )
         payload = _camera_payload()
         payload["enabled"] = True
         camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
@@ -279,17 +313,20 @@ class TestMonitoringConfig:
         assert not capture_thread.is_alive()
 
     def test_warehouse_grid_generates_ids_and_persists_manual_corrections(
-        self, tmp_path: pathlib.Path,
+        self,
+        tmp_path: pathlib.Path,
     ) -> None:
         path = tmp_path / "monitoring.toml"
-        config = monitoring_config_from_mapping({
-            "warehouse": {
-                "rows": 2,
-                "columns": 3,
-                "start_tag_id": 10,
-                "cells": [{"row": 1, "column": 2, "tag_id": 99}],
-            },
-        })
+        config = monitoring_config_from_mapping(
+            {
+                "warehouse": {
+                    "rows": 2,
+                    "columns": 3,
+                    "start_tag_id": 10,
+                    "cells": [{"row": 1, "column": 2, "tag_id": 99}],
+                },
+            }
+        )
 
         assert config.warehouse.tag_ids() == (10, 99, 12, 13, 14, 15)
         save_monitoring_config(path, config)
@@ -300,14 +337,16 @@ class TestMonitoringConfig:
 
     def test_warehouse_grid_rejects_duplicate_final_tag_ids(self) -> None:
         with pytest.raises(ValueError, match="must be unique"):
-            monitoring_config_from_mapping({
-                "warehouse": {
-                    "rows": 1,
-                    "columns": 2,
-                    "start_tag_id": 10,
-                    "cells": [{"row": 1, "column": 1, "tag_id": 11}],
-                },
-            })
+            monitoring_config_from_mapping(
+                {
+                    "warehouse": {
+                        "rows": 1,
+                        "columns": 2,
+                        "start_tag_id": 10,
+                        "cells": [{"row": 1, "column": 1, "tag_id": 11}],
+                    },
+                }
+            )
 
 
 class TestWarehouseEventStore:
@@ -348,10 +387,17 @@ class TestTagPresenceIndex:
             {"id": 12, "present": False, "updated_at": None},
         ]
 
-        index.observe(TagDetection(
-            family="tag36h11", tag_id=4, corners_px=np.zeros((4, 2)),
-            center_px=np.zeros(2), hamming=0, decision_margin=88.5, captured_at_s=0.0,
-        ))
+        index.observe(
+            TagDetection(
+                family="tag36h11",
+                tag_id=4,
+                corners_px=np.zeros((4, 2)),
+                center_px=np.zeros(2),
+                hamming=0,
+                decision_margin=88.5,
+                captured_at_s=0.0,
+            )
+        )
         after = index.snapshot()
         assert after["tags"][0]["id"] == 4
         assert after["tags"][0]["present"] is True
@@ -362,6 +408,20 @@ class TestTagPresenceIndex:
         index.configure(3.0, [12, 99])
 
         assert [tag["id"] for tag in index.snapshot()["tags"]] == [12, 99]
+
+    def test_warehouse_marks_missing_relevant_cameras_as_fault(self) -> None:
+        index = TagPresenceIndex(3.0, [4])
+        warehouse = monitoring.WarehouseConfig(rows=1, columns=1, start_tag_id=4)
+        camera = CameraConfig(
+            camera_id="gate-a",
+            label="Cổng A",
+            zone="Nhập hàng",
+            source="rtsp://example.invalid/stream1",
+            tag_ids=(4,),
+        )
+
+        status = index.warehouse_snapshot(warehouse, [camera], {"gate-a": "stale"})
+        assert status["matrix"] == [["FAULT"]]
 
 
 class TestWebUi:
@@ -427,15 +487,17 @@ class TestWebUi:
             with urlopen(login, timeout=3) as response:
                 cookie = response.headers["Set-Cookie"].split(";", 1)[0]
 
-            save_payload = json.dumps({
-                "cameras": [_camera_payload()],
-                "warehouse": {
-                    "rows": 1,
-                    "columns": 2,
-                    "start_tag_id": 4,
-                    "cells": [{"row": 1, "column": 2, "tag_id": 12}],
-                },
-            }).encode()
+            save_payload = json.dumps(
+                {
+                    "cameras": [_camera_payload()],
+                    "warehouse": {
+                        "rows": 1,
+                        "columns": 2,
+                        "start_tag_id": 4,
+                        "cells": [{"row": 1, "column": 2, "tag_id": 12}],
+                    },
+                }
+            ).encode()
             unauthorized_save = Request(
                 f"{base_url}/api/config",
                 data=save_payload,
@@ -504,15 +566,11 @@ class TestWebUi:
                 assert response.read(8).startswith(b"\x89PNG")
 
             with urlopen(f"{base_url}/assets/camera-detail.js", timeout=3) as response:
-                assert response.headers["Content-Type"] == (
-                    "text/javascript; charset=utf-8"
-                )
+                assert response.headers["Content-Type"] == ("text/javascript; charset=utf-8")
                 assert b"export class CameraDetail" in response.read()
 
             with urlopen(f"{base_url}/assets/camera-access.js", timeout=3) as response:
-                assert response.headers["Content-Type"] == (
-                    "text/javascript; charset=utf-8"
-                )
+                assert response.headers["Content-Type"] == ("text/javascript; charset=utf-8")
                 assert b"export class CameraAccess" in response.read()
         finally:
             server.shutdown()
