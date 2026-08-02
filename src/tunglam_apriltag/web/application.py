@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from tunglam_apriltag import __version__
-from tunglam_apriltag.web.event_store import WarehouseEventStore
-from tunglam_apriltag.web.monitoring import (
+from tunglam_apriltag.camera.manager import (
     CameraMonitorManager,
     MonitoringConfig,
     load_monitoring_config,
@@ -16,7 +15,8 @@ from tunglam_apriltag.web.monitoring import (
     monitoring_config_to_mapping,
     save_monitoring_config,
 )
-from tunglam_apriltag.web.presence import TagPresenceIndex
+from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
+from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 
 

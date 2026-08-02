@@ -8,9 +8,9 @@ import os
 import sys
 from http.server import ThreadingHTTPServer
 
+from tunglam_apriltag.camera.manager import MonitoringConfig
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.http import make_handler
-from tunglam_apriltag.web.monitoring import MonitoringConfig
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
 
 LOGGER = logging.getLogger(__name__)

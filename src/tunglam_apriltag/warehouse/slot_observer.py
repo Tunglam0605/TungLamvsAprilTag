@@ -1,4 +1,4 @@
-"""Global tag-presence state aggregated from every camera worker."""
+"""Warehouse slot observations and occupancy-state evaluation."""
 
 from __future__ import annotations
 

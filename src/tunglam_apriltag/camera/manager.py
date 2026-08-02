@@ -1,4 +1,4 @@
-"""Configuration and camera workers for the multi-camera WebUI."""
+"""Camera configuration, capture workers and multi-camera lifecycle management."""
 
 from __future__ import annotations
 

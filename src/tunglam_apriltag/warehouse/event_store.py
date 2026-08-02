@@ -13,8 +13,8 @@ import threading
 import time
 from typing import Any
 
+from tunglam_apriltag.camera.manager import CameraConfig
 from tunglam_apriltag.models import TagDetection
-from tunglam_apriltag.web.monitoring import CameraConfig
 
 
 class WarehouseEventStore:

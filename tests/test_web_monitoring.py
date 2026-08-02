@@ -13,18 +13,18 @@ from urllib.request import Request, urlopen
 import numpy as np
 import pytest
 
-from tunglam_apriltag.models import TagDetection
-from tunglam_apriltag.web import monitoring
-from tunglam_apriltag.web.assets import load_asset
-from tunglam_apriltag.web.event_store import WarehouseEventStore
-from tunglam_apriltag.web.monitoring import (
+from tunglam_apriltag.camera import manager as monitoring
+from tunglam_apriltag.camera.manager import (
     CameraConfig,
     CameraMonitorManager,
     load_monitoring_config,
     monitoring_config_from_mapping,
     save_monitoring_config,
 )
-from tunglam_apriltag.web.presence import TagPresenceIndex
+from tunglam_apriltag.models import TagDetection
+from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
+from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
+from tunglam_apriltag.web.assets import load_asset
 from tunglam_apriltag.webui import PAGE, WebUiApplication, make_handler
 
 
