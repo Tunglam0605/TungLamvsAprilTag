@@ -139,6 +139,22 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     )
 
 
+def test_webui_contract_supports_fault_and_processing_stale() -> None:
+    warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+    streams = (ASSET_ROOT / "camera-stream.js").read_text(encoding="utf-8")
+    directory = (ASSET_ROOT / "camera-directory.js").read_text(encoding="utf-8")
+
+    assert (
+        'const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "candidate"]'
+        in warehouse
+    )
+    assert "FAULT: \"fault\"" in warehouse
+    assert "processing_stale" in streams
+    assert "processing_stale" in directory
+    assert 'this.text("noSlotAssignment")' in streams
+    assert 'this.text("noSlotAssignment")' in directory
+
+
 def test_roi_has_one_state_machine_and_one_listener_per_action() -> None:
     source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
 

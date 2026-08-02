@@ -149,3 +149,120 @@ def test_manager_restarts_processing_stale_worker(
     assert len(created) == 2
     assert manager._workers["gate-a"] is created[-1]
     assert created[-1].started
+
+
+class _LifecycleWorker:
+    def __init__(
+        self,
+        config: object,
+        *_: object,
+        snapshot: CameraSnapshot | None = None,
+        health: CameraWorkerHealth | None = None,
+        **__: object,
+    ) -> None:
+        self.config = config
+        self.started = False
+        self.stopped = False
+        self.joined = False
+        self.preview_clients = 0
+        self._snapshot = snapshot or CameraSnapshot(None, (), None, 0.0, "starting", None)
+        self._health = health or CameraWorkerHealth(True, True, False, 0, None, time.monotonic())
+
+    def start(self) -> None:
+        self.started = True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def join(self, timeout: float = 2.0) -> None:
+        del timeout
+        self.joined = True
+
+    def add_preview_client(self, delta: int) -> None:
+        self.preview_clients += delta
+
+    def health(self) -> CameraWorkerHealth:
+        return self._health
+
+    def snapshot(self) -> CameraSnapshot:
+        return self._snapshot
+
+
+def test_starting_worker_is_not_restarted_before_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(monitoring, "CameraWorker", _LifecycleWorker)
+    config = _config()
+    worker = _LifecycleWorker(
+        config.cameras[0],
+        health=CameraWorkerHealth(True, True, False, 0, None, time.monotonic()),
+    )
+    manager = monitoring.CameraMonitorManager(config)
+    manager._workers["gate-a"] = worker
+
+    manager._restart_unhealthy_workers()
+    manager._restart_unhealthy_workers()
+
+    assert manager._workers["gate-a"] is worker
+    assert not worker.stopped
+
+
+def test_starting_worker_restarts_after_grace_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(monitoring, "CameraWorker", _LifecycleWorker)
+    config = _config()
+    worker = _LifecycleWorker(
+        config.cameras[0],
+        health=CameraWorkerHealth(
+            True, True, False, 0, None, time.monotonic() - config.camera_startup_grace_s - 0.1
+        ),
+    )
+    manager = monitoring.CameraMonitorManager(config)
+    manager._workers["gate-a"] = worker
+
+    manager._restart_unhealthy_workers()
+
+    assert worker.stopped
+    assert manager._workers["gate-a"] is not worker
+
+
+def test_health_transition_is_emitted_without_status_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(monitoring, "CameraWorker", _LifecycleWorker)
+    config = _config()
+    events: list[tuple[str | None, str]] = []
+    worker = _LifecycleWorker(
+        config.cameras[0],
+        snapshot=CameraSnapshot(
+            None,
+            (),
+            time.time(),
+            0.0,
+            "online",
+            None,
+            last_processed_frame_at=time.time(),
+        ),
+    )
+    manager = monitoring.CameraMonitorManager(
+        config,
+        health_transition_callback=lambda _id, old, new, _reason, _at: events.append((old, new)),
+    )
+    manager._workers["gate-a"] = worker
+
+    manager._restart_unhealthy_workers()
+    manager.status()
+    manager.status()
+    worker._snapshot = CameraSnapshot(
+        None,
+        (),
+        time.time() - 10.0,
+        0.0,
+        "online",
+        None,
+        last_processed_frame_at=time.time(),
+    )
+    manager._restart_unhealthy_workers()
+
+    assert events == [(None, "online"), ("online", "stale")]

@@ -565,6 +565,15 @@ class TestWarehouseEventStore:
         assert events[0]["tag_id"] == 4
         assert events[0]["decision_margin"] == 88.5
 
+    def test_event_writer_health_and_bounded_flush(self, tmp_path: pathlib.Path) -> None:
+        store = WarehouseEventStore(tmp_path / "warehouse.db", queue_size=1)
+
+        assert store.writer_alive
+        assert store.queue_depth == 0
+        assert store.last_write_error is None
+        assert store.flush(timeout_s=0.1)
+        assert store.close()
+
 
 class TestTagPresenceIndex:
     def test_continuous_presence_is_not_throttled_by_audit_cooldown(
@@ -671,6 +680,63 @@ class TestTagPresenceIndex:
 
 
 class TestWebUi:
+    def test_schema_v2_slots_can_be_saved_through_api(self, tmp_path: pathlib.Path) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        try:
+            saved = application.save_cameras(
+                {
+                    "cameras": [_camera_payload()],
+                    "warehouse": {"rows": 1, "columns": 1, "start_tag_id": 4},
+                    "slots": [
+                        {
+                            "id": "A01",
+                            "row": 1,
+                            "column": 1,
+                            "tag_id": 4,
+                            "views": [
+                                {
+                                    "camera_id": "gate-a",
+                                    "roi_x": 0.1,
+                                    "roi_y": 0.1,
+                                    "roi_width": 0.2,
+                                    "roi_height": 0.2,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+
+            assert saved["schema_version"] == 2
+            assert saved["slots"][0]["views"][0]["roi_width"] == 0.2
+            assert load_monitoring_config(config_path).slots[0].slot_id == "A01"
+            assert application.slot("A01")["cameras"] == ["gate-a"]
+        finally:
+            application.close()
+
+    def test_metrics_excludes_camera_source_and_reports_writer_health(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        application = WebUiApplication(
+            tmp_path / "monitoring.toml",
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        try:
+            metrics = application.metrics()
+
+            assert {"uptime_s", "event_queue_depth", "event_writer_alive", "dropped_events"} <= set(
+                metrics
+            )
+            assert "source" not in json.dumps(metrics)
+        finally:
+            application.close()
+
     def test_page_exposes_camera_operations_and_audit_events(self) -> None:
         assert 'id="cameraZone"' in PAGE
         assert 'id="eventList"' in PAGE

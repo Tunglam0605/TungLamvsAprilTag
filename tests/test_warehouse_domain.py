@@ -7,6 +7,7 @@ import pathlib
 import pytest
 
 from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
+from tunglam_apriltag.warehouse.models import WarehouseConfig
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.occupancy_fsm import (
     OccupancyPolicy,
@@ -14,6 +15,7 @@ from tunglam_apriltag.warehouse.occupancy_fsm import (
     SlotOccupancyFsm,
 )
 from tunglam_apriltag.warehouse.registry import SlotCameraView, SlotConfig, SlotRegistry
+from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 
 
 def _registry() -> SlotRegistry:
@@ -35,6 +37,10 @@ def _registry() -> SlotRegistry:
 
 def _observation(visible: bool, now: float) -> SlotObservation:
     return SlotObservation("A01", 4, "cam-a", visible, 80.0, 20.0, now, now, int(now), 0.0)
+
+
+def _missing_observation(camera_id: str, now: float) -> SlotObservation:
+    return SlotObservation("A01", 4, camera_id, False, None, None, now, now, int(now), 0.0)
 
 
 def test_registry_rejects_duplicate_positions_unknown_camera_and_invalid_roi() -> None:
@@ -138,3 +144,135 @@ def test_state_event_writer_is_async_and_deduplicates_stable_state(
     store.close()
 
     assert [event["type"] for event in events] == ["slot", "camera"]
+
+
+def test_legacy_unassigned_slot_remains_unknown() -> None:
+    class Camera:
+        camera_id = "cam-a"
+
+        @staticmethod
+        def accepts(_tag_id: int) -> bool:
+            return False
+
+    registry = SlotRegistry.from_legacy(
+        WarehouseConfig(rows=1, columns=1, start_tag_id=4),
+        (Camera(),),
+    )
+    engine = SlotStateEngine(registry)
+
+    state = engine.state("R01C01")
+
+    assert registry.by_id("R01C01").monitored is False
+    assert state is not None
+    assert state.stable_state == "UNKNOWN"
+    assert state.reason == "camera_unassigned"
+
+
+def test_occupied_state_is_sticky_while_tag_remains_missing() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        occupied_confirm_s=1.0,
+        recovery_confirm_frames=2,
+    )
+    fsm = SlotOccupancyFsm("A01", policy)
+    healthy = ("cam-a",)
+    fsm.apply((_observation(True, 0.0),), healthy_camera_ids=healthy, now=0.0)
+    fsm.apply((_observation(False, 1.0),), healthy_camera_ids=healthy, now=1.0)
+    confirmed = fsm.apply(
+        (_observation(False, 2.0),), healthy_camera_ids=healthy, now=2.0
+    )
+    assert confirmed.stable_state == "OCCUPIED"
+
+    for now in range(3, 103):
+        state = fsm.apply(
+            (_observation(False, float(now)),),
+            healthy_camera_ids=healthy,
+            now=float(now),
+        )
+        assert state.stable_state == "OCCUPIED"
+        assert state.reason == "tag_missing_confirmed"
+
+    recovering = fsm.apply((_observation(True, 103.0),), healthy_camera_ids=healthy, now=103.0)
+    assert recovering.stable_state == "OCCUPIED"
+    assert recovering.reason == "tag_visible_recovery"
+    recovered = fsm.apply(
+        (_observation(True, 104.0),), healthy_camera_ids=healthy, now=104.0
+    )
+    assert recovered.stable_state == "EMPTY"
+
+
+def test_fault_recovery_never_returns_directly_to_occupied() -> None:
+    fsm = SlotOccupancyFsm("A01", OccupancyPolicy())
+    assert fsm.apply((), healthy_camera_ids=(), now=1.0).stable_state == "FAULT"
+
+    state = fsm.apply((_observation(False, 2.0),), healthy_camera_ids=("cam-a",), now=2.0)
+
+    assert state.stable_state == "UNKNOWN"
+    assert state.reason == "recovering_after_fault"
+
+
+def test_multicamera_visible_evidence_wins_over_missing() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-b")),
+            )
+        ],
+        camera_ids=("cam-a", "cam-b"),
+        rows=1,
+        columns=1,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1, minimum_visible_votes=1, visible_window_frames=1
+    )
+    engine = SlotStateEngine(registry, policy)
+    healthy = ("cam-a", "cam-b")
+
+    engine.record(_observation(True, 1.0), healthy_camera_ids=healthy)
+    state = engine.record(_missing_observation("cam-b", 1.0), healthy_camera_ids=healthy)
+
+    assert state.stable_state == "EMPTY"
+
+
+def test_multicamera_fusion_is_callback_order_independent() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-b")),
+            )
+        ],
+        camera_ids=("cam-a", "cam-b"),
+        rows=1,
+        columns=1,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1, minimum_visible_votes=1, visible_window_frames=1
+    )
+    states = []
+    for observations in (
+        (_observation(True, 1.0), _missing_observation("cam-b", 1.0)),
+        (_missing_observation("cam-b", 1.0), _observation(True, 1.0)),
+    ):
+        engine = SlotStateEngine(registry, policy)
+        for observation in observations:
+            engine.record(observation, healthy_camera_ids=("cam-a", "cam-b"))
+        states.append(engine.state("A01").stable_state)
+
+    assert states == ["EMPTY", "EMPTY"]
+
+
+def test_event_writer_close_has_bounded_timeout(tmp_path: pathlib.Path) -> None:
+    store = WarehouseEventStore(tmp_path / "warehouse.db")
+
+    assert store.flush(timeout_s=0.1)
+    assert store.close() is True
