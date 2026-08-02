@@ -9,7 +9,7 @@ export class CameraStreams {
     this.getConfig = getConfig;
     this.text = text;
     this.onOpenCamera = onOpenCamera;
-    this.activeCameraIds = new Set();
+    this.activeByHost = new WeakMap();
     this.revisions = new Map();
     this.runtimeById = new Map();
   }
@@ -24,23 +24,37 @@ export class CameraStreams {
     const signature = `${detail}|${cameras.map(camera => camera.id).join("|")}`;
     if (host.dataset.cameraSignature !== signature) {
       host.dataset.cameraSignature = signature;
-      host.replaceChildren(...cameras.map(camera => this.createCard(camera, detail)));
+      host.replaceChildren(...cameras.map(camera => this.createCard(camera, detail, host)));
     }
     cameras.forEach(camera => {
       this.runtimeById.set(camera.id, camera);
       const card = [...host.querySelectorAll("[data-camera-id]")]
         .find(element => element.dataset.cameraId === camera.id);
-      if (card) this.updateCard(card, camera);
+      if (card) this.updateCard(host, card, camera);
     });
   }
 
   suspend(host) {
-    // Unmount preview cards from a hidden route without changing user intent.
+    // A hidden route must not keep either its MJPEG connection or play state.
     host.replaceChildren();
     delete host.dataset.cameraSignature;
+    this.activeFor(host).clear();
   }
 
-  createCard(camera, detail) {
+  activeFor(host) {
+    let activeCameraIds = this.activeByHost.get(host);
+    if (!activeCameraIds) {
+      activeCameraIds = new Set();
+      this.activeByHost.set(host, activeCameraIds);
+    }
+    return activeCameraIds;
+  }
+
+  isActive(host, cameraId) {
+    return this.activeFor(host).has(cameraId);
+  }
+
+  createCard(camera, detail, host) {
     const card = document.createElement("article");
     card.className = "camera-card";
     card.dataset.cameraId = camera.id;
@@ -76,7 +90,7 @@ export class CameraStreams {
     return card;
   }
 
-  updateCard(card, camera) {
+  updateCard(host, card, camera) {
     const configured = this.getConfig().cameras.find(item => item.id === camera.id) || camera;
     card.querySelector(".camera-name").textContent = configured.label;
     card.querySelector(".camera-zone").textContent = configured.zone;
@@ -91,13 +105,13 @@ export class CameraStreams {
     });
     card.querySelector(".camera-ids").textContent = this.text("allIds");
 
-    const active = this.activeCameraIds.has(camera.id);
+    const active = this.isActive(host, camera.id);
     card.classList.toggle("live-active", active);
-    this.updateFrame(card, camera, active);
-    this.updateActions(card, camera, active);
+    this.updateFrame(host, card, camera, active);
+    this.updateActions(host, card, camera, active);
   }
 
-  updateFrame(card, camera, active) {
+  updateFrame(host, card, camera, active) {
     const frame = card.querySelector(".camera-frame");
     if (!active) {
       if (frame.dataset.mode !== "idle") {
@@ -111,7 +125,7 @@ export class CameraStreams {
           </div>`;
         frame.querySelector("button").addEventListener(
           "click",
-          () => this.setActive(camera.id, true),
+          () => this.setActive(host, camera.id, true),
         );
       }
       frame.querySelector("strong").textContent = this.text("idleTitle");
@@ -133,7 +147,7 @@ export class CameraStreams {
     frame.append(image);
   }
 
-  updateActions(card, camera, active) {
+  updateActions(host, card, camera, active) {
     const actions = card.querySelector(".camera-actions");
     const mode = `${active}|${card.dataset.detail}`;
     if (actions.dataset.mode !== mode) {
@@ -144,7 +158,7 @@ export class CameraStreams {
         stop.type = "button";
         stop.className = "button secondary";
         stop.dataset.streamAction = "stop";
-        stop.addEventListener("click", () => this.setActive(camera.id, false));
+        stop.addEventListener("click", () => this.setActive(host, camera.id, false));
         actions.append(stop);
       }
       if (card.dataset.detail !== "true") {
@@ -162,20 +176,21 @@ export class CameraStreams {
     if (settings) settings.textContent = this.text("edit");
   }
 
-  setActive(cameraId, active) {
-    if (active) this.activeCameraIds.add(cameraId);
-    else this.activeCameraIds.delete(cameraId);
-    document.querySelectorAll("[data-camera-id]").forEach(card => {
+  setActive(host, cameraId, active) {
+    const activeCameraIds = this.activeFor(host);
+    if (active) activeCameraIds.add(cameraId);
+    else activeCameraIds.delete(cameraId);
+    host.querySelectorAll("[data-camera-id]").forEach(card => {
       if (card.dataset.cameraId !== cameraId) return;
       const runtime = this.runtimeById.get(cameraId);
-      if (runtime) this.updateCard(card, runtime);
+      if (runtime) this.updateCard(host, card, runtime);
     });
   }
 
-  reload(cameraId) {
+  reload(host, cameraId) {
     this.revisions.set(cameraId, Date.now());
-    if (!this.activeCameraIds.has(cameraId)) return;
-    document.querySelectorAll(`[data-camera-id="${CSS.escape(cameraId)}"] img.preview`)
+    if (!this.isActive(host, cameraId)) return;
+    host.querySelectorAll(`[data-camera-id="${CSS.escape(cameraId)}"] img.preview`)
       .forEach(image => {
         image.src = this.streamUrl(cameraId);
       });

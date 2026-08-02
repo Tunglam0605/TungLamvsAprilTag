@@ -943,7 +943,7 @@ class TestWebUi:
         assert stream_asset is not None
         stream_source = stream_asset[0].decode("utf-8")
         assert "/stream.mjpg" in stream_source
-        assert "activeCameraIds" in stream_source
+        assert "activeByHost" in stream_source
 
     def test_authenticated_config_save_restarts_empty_worker_set(
         self,

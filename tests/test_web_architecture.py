@@ -159,9 +159,14 @@ def test_webui_contract_supports_fault_and_processing_stale() -> None:
     assert "cameraTags" not in page + detail
     assert "suspend(host)" in streams
     assert "host.replaceChildren()" in streams
+    assert "this.activeFor(host).clear();" in streams
+    assert "this.activeByHost = new WeakMap();" in streams
+    assert "setActive(host, cameraId, active)" in streams
+    assert "host.querySelectorAll(\"[data-camera-id]\")" in streams
     assert "streams.suspend(overviewGrid);" in app
     assert 'if (viewName !== "camera") detail.suspendPreview();' in app
     assert "this.streams.suspend(this.preview);" in detail
+    assert "this.streams.isActive(this.preview, item.id)" in detail
 
 
 def test_roi_has_one_state_machine_and_one_listener_per_action() -> None:

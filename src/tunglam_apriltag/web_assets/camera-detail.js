@@ -57,6 +57,7 @@ export class CameraDetail {
 
   open(cameraId) {
     this.cleanupSelection();
+    if (this.cameraId !== cameraId) this.suspendPreview();
     this.cameraId = cameraId;
     this.mode = "idle";
     this.showingDraft = false;
@@ -150,8 +151,7 @@ export class CameraDetail {
       const cameras = this.cameraId
         ? config.cameras.map(camera => camera.id === this.cameraId ? item : camera)
         : [...config.cameras, item];
-      const resumeStream = this.wasStreamActive
-        || this.streams.activeCameraIds.has(item.id);
+      const resumeStream = this.wasStreamActive || this.streams.isActive(this.preview, item.id);
       const savedConfig = await this.request("/api/config", {
         method: "POST",
         body: JSON.stringify({cameras}),
@@ -163,8 +163,8 @@ export class CameraDetail {
       this.draftRoi = this.cloneRoi(saved.roi);
       this.showingDraft = false;
       this.wasStreamActive = false;
-      this.streams.reload(item.id);
-      if (resumeStream) this.streams.activeCameraIds.add(item.id);
+      this.streams.reload(this.preview, item.id);
+      if (resumeStream) this.streams.setActive(this.preview, item.id, true);
       await this.refreshStatus();
       this.toast(this.text("cameraSaved"));
       this.mode = "idle";
@@ -188,7 +188,7 @@ export class CameraDetail {
           cameras: config.cameras.filter(camera => camera.id !== this.cameraId),
         }),
       });
-      this.streams.setActive(this.cameraId, false);
+      this.streams.setActive(this.preview, this.cameraId, false);
       this.setConfig(saved);
       this.toast(this.text("cameraDeleted"));
       this.navigate("cameras");
@@ -263,8 +263,8 @@ export class CameraDetail {
       this.snapshotUrl = URL.createObjectURL(blob);
       const image = await this.loadImage(this.snapshotUrl);
       this.wasStreamActive = this.wasStreamActive
-        || this.streams.activeCameraIds.has(this.cameraId);
-      this.streams.setActive(this.cameraId, false);
+        || this.streams.isActive(this.preview, this.cameraId);
+      this.streams.setActive(this.preview, this.cameraId, false);
       this.roiBeforeSelection = this.cloneRoi(this.draftRoi);
       this.firstPoint = null;
       this.previewRoi = null;
@@ -351,7 +351,7 @@ export class CameraDetail {
       this.toast(this.text("roiSavedRequired"));
     } else {
       this.showingDraft = false;
-      if (this.wasStreamActive) this.streams.setActive(this.cameraId, true);
+      if (this.wasStreamActive) this.streams.setActive(this.preview, this.cameraId, true);
       this.renderPreview();
     }
     this.cleanupSelection();
