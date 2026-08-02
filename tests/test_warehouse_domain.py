@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pathlib
+
 import pytest
 
+from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.occupancy_fsm import (
     OccupancyPolicy,
@@ -120,3 +123,18 @@ def test_fsm_debounces_visible_missing_fault_and_recovery() -> None:
         fsm.apply((_observation(True, 13),), healthy_camera_ids=healthy, now=13).stable_state
         == "EMPTY"
     )
+
+
+def test_state_event_writer_is_async_and_deduplicates_stable_state(
+    tmp_path: pathlib.Path,
+) -> None:
+    store = WarehouseEventStore(tmp_path / "warehouse.db", queue_size=2)
+    state = SlotOccupancyFsm("A01", OccupancyPolicy()).apply((), healthy_camera_ids=(), now=1.0)
+    store.record_slot_transition(None, state)
+    store.record_slot_transition(state, state)
+    store.record_camera_health("cam-a", None, "stale", "camera_stale")
+    store.flush()
+    events = store.events()
+    store.close()
+
+    assert [event["type"] for event in events] == ["slot", "camera"]

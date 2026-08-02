@@ -8,7 +8,7 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.assets import load_asset
@@ -205,6 +205,41 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             if path == "/api/status":
                 if self._require_authorized():
                     self._send_json(HTTPStatus.OK, application.status())
+                return
+            if path == "/api/v1/cameras/health":
+                if self._require_authorized():
+                    self._send_json(HTTPStatus.OK, {"cameras": application.camera_health()})
+                return
+            if path == "/api/v1/slots":
+                if self._require_authorized():
+                    self._send_json(
+                        HTTPStatus.OK, {"schema_version": 2, "slots": application.slots()}
+                    )
+                return
+            slot_prefix = "/api/v1/slots/"
+            if path.startswith(slot_prefix):
+                if not self._require_authorized():
+                    return
+                slot = application.slot(unquote(path.removeprefix(slot_prefix)))
+                if slot is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Slot not found"})
+                else:
+                    self._send_json(HTTPStatus.OK, slot)
+                return
+            if path == "/api/v1/events":
+                if not self._require_authorized():
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                event_type = query.get("type", [None])[0]
+                if event_type not in {None, "slot", "camera"}:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Unsupported event type"})
+                    return
+                try:
+                    limit = int(query.get("limit", ["100"])[0])
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
+                    return
+                self._send_json(HTTPStatus.OK, {"events": application.events(event_type, limit)})
                 return
             prefix = "/api/cameras/"
             stream_suffix = "/stream.mjpg"

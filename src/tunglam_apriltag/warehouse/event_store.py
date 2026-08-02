@@ -1,13 +1,10 @@
-"""SQLite audit trail for warehouse observations.
-
-The server keeps the stream-processing path independent from the persistence
-layer.  A short cooldown in ``CameraWorker`` prevents one visible tag from
-creating an event for every video frame.
-"""
+"""Bounded asynchronous SQLite persistence for observation and state events."""
 
 from __future__ import annotations
 
+import logging
 import pathlib
+import queue
 import sqlite3
 import threading
 import time
@@ -15,12 +12,15 @@ from typing import Any
 
 from tunglam_apriltag.camera.models import CameraConfig
 from tunglam_apriltag.models import TagDetection
+from tunglam_apriltag.warehouse.occupancy_fsm import SlotState
+
+LOGGER = logging.getLogger(__name__)
 
 
 class WarehouseEventStore:
-    """Durable, local audit log for accepted camera/tag observations."""
+    """Queue writes so camera processing never waits on SQLite I/O."""
 
-    def __init__(self, path: pathlib.Path | str) -> None:
+    def __init__(self, path: pathlib.Path | str, queue_size: int = 1000) -> None:
         self.path = pathlib.Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._connection = sqlite3.connect(self.path, check_same_thread=False)
@@ -28,69 +28,182 @@ class WarehouseEventStore:
         self._connection.execute("PRAGMA synchronous=NORMAL")
         self._connection.executescript(
             """
+            CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);
+            INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
             CREATE TABLE IF NOT EXISTS observation_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                observed_at REAL NOT NULL,
-                camera_id TEXT NOT NULL,
-                camera_label TEXT NOT NULL,
-                zone TEXT NOT NULL,
-                tag_id INTEGER NOT NULL,
-                decision_margin REAL NOT NULL
+                id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at REAL NOT NULL,
+                camera_id TEXT NOT NULL, camera_label TEXT NOT NULL, zone TEXT NOT NULL,
+                tag_id INTEGER NOT NULL, decision_margin REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS slot_state_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at REAL NOT NULL,
+                slot_id TEXT NOT NULL, old_state TEXT, new_state TEXT NOT NULL,
+                confidence REAL NOT NULL, reason TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS camera_health_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at REAL NOT NULL,
+                camera_id TEXT NOT NULL, old_state TEXT, new_state TEXT NOT NULL, reason TEXT
             );
             CREATE INDEX IF NOT EXISTS observation_events_recent
                 ON observation_events(observed_at DESC);
-            CREATE INDEX IF NOT EXISTS observation_events_camera_tag
-                ON observation_events(camera_id, tag_id, observed_at DESC);
+            CREATE INDEX IF NOT EXISTS slot_state_events_recent
+                ON slot_state_events(occurred_at DESC);
+            CREATE INDEX IF NOT EXISTS camera_health_events_recent
+                ON camera_health_events(occurred_at DESC);
             """
         )
         self._connection.commit()
         self._lock = threading.Lock()
+        self._queue: queue.Queue[tuple[str, tuple[object, ...]] | None] = queue.Queue(queue_size)
+        self._closed = False
+        self.dropped_events = 0
+        self._writer = threading.Thread(target=self._write_loop, name="warehouse-sqlite-writer")
+        self._writer.start()
 
     def record(self, camera: CameraConfig, detection: TagDetection) -> None:
-        """Append one policy-approved tag observation."""
-        with self._lock:
-            self._connection.execute(
-                """
-                INSERT INTO observation_events (
-                    observed_at, camera_id, camera_label, zone, tag_id, decision_margin
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    time.time(),
-                    camera.camera_id,
-                    camera.label,
-                    camera.zone,
-                    detection.tag_id,
-                    float(detection.decision_margin),
-                ),
-            )
-            self._connection.commit()
+        self._enqueue(
+            "observation",
+            (
+                time.time(),
+                camera.camera_id,
+                camera.label,
+                camera.zone,
+                detection.tag_id,
+                float(detection.decision_margin),
+            ),
+        )
+
+    def record_slot_transition(self, previous: SlotState | None, current: SlotState) -> None:
+        old_state = previous.stable_state if previous is not None else None
+        if old_state == current.stable_state:
+            return
+        self._enqueue(
+            "slot",
+            (
+                time.time(),
+                current.slot_id,
+                old_state,
+                current.stable_state,
+                current.confidence,
+                current.reason,
+            ),
+        )
+
+    def record_camera_health(
+        self, camera_id: str, old_state: str | None, new_state: str, reason: str | None = None
+    ) -> None:
+        if old_state == new_state:
+            return
+        self._enqueue("health", (time.time(), camera_id, old_state, new_state, reason))
 
     def recent(self, limit: int = 30) -> list[dict[str, Any]]:
-        """Return most-recent first, using a bounded result for the WebUI."""
+        self.flush()
         safe_limit = max(1, min(int(limit), 200))
         with self._lock:
             rows = self._connection.execute(
-                """
-                SELECT observed_at, camera_id, camera_label, zone, tag_id, decision_margin
-                FROM observation_events
-                ORDER BY observed_at DESC
-                LIMIT ?
-                """,
+                """SELECT observed_at, camera_id, camera_label, zone, tag_id, decision_margin
+                   FROM observation_events ORDER BY observed_at DESC LIMIT ?""",
                 (safe_limit,),
             ).fetchall()
         return [
             {
                 "observed_at": observed_at,
                 "camera_id": camera_id,
-                "camera_label": camera_label,
+                "camera_label": label,
                 "zone": zone,
                 "tag_id": tag_id,
-                "decision_margin": round(decision_margin, 1),
+                "decision_margin": round(margin, 1),
             }
-            for observed_at, camera_id, camera_label, zone, tag_id, decision_margin in rows
+            for observed_at, camera_id, label, zone, tag_id, margin in rows
         ]
 
+    def events(self, event_type: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        self.flush()
+        safe_limit = max(1, min(int(limit), 200))
+        selected = {event_type} if event_type else {"slot", "camera"}
+        events: list[dict[str, Any]] = []
+        with self._lock:
+            if "slot" in selected:
+                events.extend(
+                    {
+                        "type": "slot",
+                        "occurred_at": row[0],
+                        "slot_id": row[1],
+                        "old_state": row[2],
+                        "new_state": row[3],
+                        "confidence": row[4],
+                        "reason": row[5],
+                    }
+                    for row in self._connection.execute(
+                        "SELECT occurred_at,slot_id,old_state,new_state,confidence,reason "
+                        "FROM slot_state_events ORDER BY occurred_at DESC LIMIT ?",
+                        (safe_limit,),
+                    )
+                )
+            if "camera" in selected:
+                events.extend(
+                    {
+                        "type": "camera",
+                        "occurred_at": row[0],
+                        "camera_id": row[1],
+                        "old_state": row[2],
+                        "new_state": row[3],
+                        "reason": row[4],
+                    }
+                    for row in self._connection.execute(
+                        "SELECT occurred_at,camera_id,old_state,new_state,reason "
+                        "FROM camera_health_events ORDER BY occurred_at DESC LIMIT ?",
+                        (safe_limit,),
+                    )
+                )
+        return sorted(events, key=lambda event: float(event["occurred_at"]), reverse=True)[
+            :safe_limit
+        ]
+
+    def flush(self) -> None:
+        self._queue.join()
+
     def close(self) -> None:
+        if self._closed:
+            return
+        self.flush()
+        self._closed = True
+        self._queue.put(None)
+        self._writer.join(timeout=2.0)
         with self._lock:
             self._connection.close()
+
+    def _enqueue(self, kind: str, values: tuple[object, ...]) -> None:
+        if self._closed:
+            return
+        try:
+            self._queue.put_nowait((kind, values))
+        except queue.Full:
+            self.dropped_events += 1
+            LOGGER.warning("Warehouse event queue is full; dropping %s event", kind)
+
+    def _write_loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                kind, values = item
+                with self._lock:
+                    if kind == "observation":
+                        self._connection.execute(
+                            "INSERT INTO observation_events VALUES (NULL, ?, ?, ?, ?, ?, ?)", values
+                        )
+                    elif kind == "slot":
+                        self._connection.execute(
+                            "INSERT INTO slot_state_events VALUES (NULL, ?, ?, ?, ?, ?, ?)", values
+                        )
+                    else:
+                        self._connection.execute(
+                            "INSERT INTO camera_health_events VALUES (NULL, ?, ?, ?, ?, ?)", values
+                        )
+                    self._connection.commit()
+            except sqlite3.Error:
+                LOGGER.exception("Warehouse SQLite writer failed; camera processing continues")
+            finally:
+                self._queue.task_done()

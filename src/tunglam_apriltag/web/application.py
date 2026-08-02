@@ -66,6 +66,7 @@ class WebUiApplication:
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         self.slot_registry = _slot_registry(config)
         self.slot_engine = SlotStateEngine(self.slot_registry)
+        self._camera_health_states: dict[str, str] = {}
         self.manager = CameraMonitorManager(
             config,
             presence_callback=self._record_presence,
@@ -174,6 +175,7 @@ class WebUiApplication:
         self.presence.configure(candidate.presence_timeout_s, _configured_tag_ids(candidate))
         self.slot_registry = _slot_registry(candidate)
         self.slot_engine = SlotStateEngine(self.slot_registry)
+        self._camera_health_states = {}
         if candidate.cameras == current.cameras:
             self.manager.update_config(candidate)
         else:
@@ -193,6 +195,39 @@ class WebUiApplication:
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
         return self.manager.add_preview_client(camera_id, delta)
 
+    def slots(self) -> list[dict[str, object]]:
+        """Authenticated slot detail view; never includes camera source URLs."""
+        return [self._slot_detail(slot.slot_id) for slot in self.slot_registry.slots]
+
+    def slot(self, slot_id: str) -> dict[str, object] | None:
+        if slot_id not in {slot.slot_id for slot in self.slot_registry.slots}:
+            return None
+        return self._slot_detail(slot_id)
+
+    def camera_health(self) -> list[dict[str, object]]:
+        return [
+            {
+                key: camera[key]
+                for key in (
+                    "id",
+                    "label",
+                    "zone",
+                    "state",
+                    "error",
+                    "last_frame_at",
+                    "last_processed_frame_at",
+                    "reconnect_count",
+                    "consecutive_processing_failures",
+                    "capture_thread_alive",
+                    "processing_thread_alive",
+                )
+            }
+            for camera in self.manager.status()
+        ]
+
+    def events(self, event_type: str | None, limit: int) -> list[dict[str, Any]]:
+        return self.event_store.events(event_type, limit)
+
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
         warehouse = self.manager.config.warehouse
         if not warehouse.configured:
@@ -205,6 +240,11 @@ class WebUiApplication:
             }
         healthy_ids = tuple(camera["id"] for camera in cameras if camera["state"] == "online")
         for camera in cameras:
+            old_state = self._camera_health_states.get(camera["id"])
+            self.event_store.record_camera_health(
+                camera["id"], old_state, camera["state"], camera.get("error")
+            )
+            self._camera_health_states[camera["id"]] = camera["state"]
             if camera["state"] != "online":
                 self.slot_engine.camera_unhealthy(camera["id"], healthy_camera_ids=healthy_ids)
         state_by_position = {
@@ -265,7 +305,8 @@ class WebUiApplication:
                         abs(matching.corners_px[1][1] - matching.corners_px[2][1]),
                     )
                 )
-            self.slot_engine.record(
+            previous = self.slot_engine.state(slot.slot_id)
+            current = self.slot_engine.record(
                 SlotObservation(
                     slot_id=slot.slot_id,
                     tag_id=slot.tag_id,
@@ -282,6 +323,30 @@ class WebUiApplication:
                 ),
                 healthy_camera_ids=healthy,
             )
+            self.event_store.record_slot_transition(previous, current)
+
+    def _slot_detail(self, slot_id: str) -> dict[str, object]:
+        slot = self.slot_registry.by_id(slot_id)
+        state = self.slot_engine.state(slot_id)
+        if state is None:
+            return {
+                "slot_id": slot_id,
+                "state": "UNKNOWN",
+                "confidence": 0.0,
+                "reason": "startup_unconfirmed",
+                "changed_at": None,
+                "last_observation_at": None,
+                "cameras": [view.camera_id for view in slot.views],
+            }
+        return {
+            "slot_id": slot_id,
+            "state": state.stable_state,
+            "confidence": state.confidence,
+            "reason": state.reason,
+            "changed_at": state.changed_at,
+            "last_observation_at": state.last_observation_at,
+            "cameras": list(state.source_camera_ids),
+        }
 
 
 def _utc() -> str:
