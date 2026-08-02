@@ -37,6 +37,11 @@ class SlotConfig:
     enabled: bool = True
     views: tuple[SlotCameraView, ...] = ()
 
+    @property
+    def monitored(self) -> bool:
+        """Whether this physical slot currently has at least one camera view."""
+        return self.enabled and bool(self.views)
+
 
 class SlotRegistry:
     """Validated immutable registry used by observation association and FSMs."""
@@ -68,7 +73,7 @@ class SlotRegistry:
             (slot, view)
             for slot in self.slots
             for view in slot.views
-            if slot.enabled and view.camera_id == camera_id
+            if slot.monitored and view.camera_id == camera_id
         )
 
     def _validate(self, camera_ids: set[str]) -> None:
@@ -86,8 +91,6 @@ class SlotRegistry:
                 raise ValueError("slot id and position must be valid")
             if self.rows and slot.row > self.rows or self.columns and slot.column > self.columns:
                 raise ValueError("slot position is outside the warehouse grid")
-            if slot.enabled and not slot.views:
-                raise ValueError("an enabled slot requires at least one camera view")
             seen_cameras: set[str] = set()
             for view in slot.views:
                 if view.camera_id not in camera_ids:

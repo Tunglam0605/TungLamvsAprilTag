@@ -26,6 +26,7 @@ class OccupancyPolicy:
     minimum_visible_votes: int = 3
     recovery_confirm_frames: int = 2
     minimum_decision_margin: float = 35.0
+    camera_evidence_max_age_s: float = 1.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -54,6 +55,7 @@ class SlotOccupancyFsm:
         self._empty_frames = 0
         self._missing_since: float | None = None
         self._recovering_after_fault = False
+        self._recovering_from_occupied = False
 
     def apply(
         self,
@@ -67,6 +69,7 @@ class SlotOccupancyFsm:
             self._empty_frames = 0
             self._missing_since = None
             self._recovering_after_fault = True
+            self._recovering_from_occupied = False
             self._transition(OccupancyState.FAULT, now)
             return self.snapshot("all_cameras_unhealthy", now, ())
         visible = [
@@ -79,16 +82,26 @@ class SlotOccupancyFsm:
         if observations:
             self._last_observation_at = max(item.processed_at for item in observations)
         if visible:
+            if self._state is OccupancyState.OCCUPIED:
+                # A recovered tag must be seen consistently before we clear a
+                # confirmed occupied slot.  Keep its stable state occupied
+                # while this candidate is collecting evidence.
+                self._visible_votes.clear()
+                self._empty_frames = 0
+                self._recovering_from_occupied = True
             self._visible_votes.append(True)
             self._missing_since = None
-            if self._state is OccupancyState.OCCUPIED_CANDIDATE:
+            if (
+                self._state is OccupancyState.OCCUPIED_CANDIDATE
+                and not self._recovering_from_occupied
+            ):
                 self._empty_frames = self.policy.empty_confirm_frames
                 self._transition(OccupancyState.EMPTY, now)
                 return self.snapshot("tag_visible_confirmed", now, healthy_camera_ids)
             self._empty_frames += 1
             required = (
                 self.policy.recovery_confirm_frames
-                if self._recovering_after_fault
+                if self._recovering_after_fault or self._recovering_from_occupied
                 else self.policy.empty_confirm_frames
             )
             required_votes = min(
@@ -98,15 +111,31 @@ class SlotOccupancyFsm:
             )
             if self._empty_frames >= required and sum(self._visible_votes) >= required_votes:
                 self._transition(OccupancyState.EMPTY, now)
+                recovered_from_occupied = self._recovering_from_occupied
                 self._recovering_after_fault = False
-                return self.snapshot("tag_visible_confirmed", now, healthy_camera_ids)
+                self._recovering_from_occupied = False
+                return self.snapshot(
+                    "tag_visible_recovery" if recovered_from_occupied else "tag_visible_confirmed",
+                    now,
+                    healthy_camera_ids,
+                )
             self._transition(OccupancyState.EMPTY_CANDIDATE, now)
-            return self.snapshot("startup_unconfirmed", now, healthy_camera_ids)
+            return self.snapshot(
+                "tag_visible_recovery" if self._recovering_from_occupied else "startup_unconfirmed",
+                now,
+                healthy_camera_ids,
+            )
         self._visible_votes.append(False)
         self._empty_frames = 0
         if self._state is OccupancyState.FAULT:
             self._transition(OccupancyState.UNKNOWN, now)
             return self.snapshot("recovering_after_fault", now, healthy_camera_ids)
+        if self._state is OccupancyState.OCCUPIED:
+            return self.snapshot("tag_missing_confirmed", now, healthy_camera_ids)
+        if self._recovering_from_occupied:
+            self._recovering_from_occupied = False
+            self._transition(OccupancyState.OCCUPIED, now)
+            return self.snapshot("tag_missing_confirmed", now, healthy_camera_ids)
         if self._state not in {OccupancyState.EMPTY, OccupancyState.OCCUPIED_CANDIDATE}:
             self._transition(OccupancyState.UNKNOWN, now)
             return self.snapshot("insufficient_observations", now, healthy_camera_ids)
@@ -127,7 +156,11 @@ class SlotOccupancyFsm:
                 OccupancyState.OCCUPIED,
                 OccupancyState.FAULT,
             }
-            else ("EMPTY" if self._state is OccupancyState.OCCUPIED_CANDIDATE else "UNKNOWN")
+            else (
+                "EMPTY"
+                if self._state is OccupancyState.OCCUPIED_CANDIDATE
+                else ("OCCUPIED" if self._recovering_from_occupied else "UNKNOWN")
+            )
         )
         age_ms = (
             None
