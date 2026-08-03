@@ -1,0 +1,18 @@
+TUNGLAM APRILTAG - BAN DI DONG WINDOWS
+
+1. Giai nen toan bo thu muc TungLamAprilTag.
+2. Mo config\monitoring.toml va them/sua camera RTSP, hoac them camera trong WebUI.
+3. Nhan dup Chay-WebUI.cmd.
+4. Nhap mat khau WebUI va mat khau quan tri camera khi duoc hoi.
+5. Trinh duyet tu mo tai http://127.0.0.1:8080.
+
+De mo tu dien thoai cung mang LAN, chay PowerShell trong thu muc nay:
+
+  .\Chay-WebUI.ps1 -Lan
+
+Sau do mo http://IP-MAY-TINH:8080 tren dien thoai. Chi bat LAN tren mang tin cay
+va tao firewall rule Windows khi duoc hoi.
+
+WebUI da kem anh mau cho cac family AprilTag. Neu ban dong goi voi tuy chon
+-IncludeTagLibrary, thu muc tags\apriltag-imgs se chua toan bo anh ma de in tem.
+WebUI mac dinh dung tagStandard41h12, ID hop le tu 0 den 2114.

@@ -74,7 +74,7 @@
           <div class="metrics" aria-label="Tổng quan hệ thống">
             <article class="metric"><strong id="metricCameras">0</strong><span data-i18n="configured">Camera được cấu hình</span></article>
             <article class="metric"><strong id="metricOnline">0</strong><span data-i18n="online">Camera trực tuyến</span></article>
-            <article class="metric"><strong id="metricTags">0</strong><span data-i18n="tags">Mã đang quan sát</span></article>
+            <article class="metric"><strong id="metricEmptySlots">0</strong><span data-i18n="emptySlots">Ô đang trống</span></article>
           </div>
 
           <div class="segmented-control" id="overviewMode" aria-label="Chế độ tổng quan">
@@ -150,13 +150,29 @@
 
         <section id="view-warehouse" class="view" data-view="warehouse" hidden>
           <div class="section-heading">
-            <div><h2 data-i18n="warehouse">Quản lý kho</h2><p data-i18n="warehouseHint">Tạo ma trận vị trí và hiệu chỉnh mã dán thực tế tại từng ô.</p></div>
+            <div><h2><span data-i18n="warehouse">Quản lý kho</span><span id="warehouseDisplayName"></span></h2><p data-i18n="warehouseHint">Tạo ma trận vị trí và hiệu chỉnh mã dán thực tế tại từng ô.</p></div>
           </div>
           <div class="warehouse-layout">
             <form id="warehouseForm" class="panel editor warehouse-settings">
               <div class="warehouse-settings-heading">
                 <h3 data-i18n="warehouseSetup">Thiết lập ma trận</h3>
               </div>
+              <div class="warehouse-identity-fields">
+                <div class="field"><label for="warehouseName" data-i18n="warehouseName">Tên kho</label><input id="warehouseName" maxlength="120" required></div>
+                <div class="field"><label for="warehouseFamily" data-i18n="warehouseFamily">Loại AprilTag</label><select id="warehouseFamily" required></select></div>
+              </div>
+              <section class="warehouse-family-summary" aria-live="polite" aria-labelledby="warehouseFamilyTitle">
+                <div class="warehouse-tag-sample"><img id="warehouseFamilySample" alt=""></div>
+                <div class="warehouse-family-copy">
+                  <span id="warehouseFamilyTitle" class="field-label" data-i18n="warehouseFamilySelected">Family đã chọn</span>
+                  <strong id="warehouseFamilyName"></strong>
+                  <p id="warehouseFamilyCapacity"></p>
+                  <p id="warehouseFamilyLimit" class="field-hint"></p>
+                </div>
+                <figure class="warehouse-family-reference">
+                  <img src="/assets/apriltag-families.png" loading="lazy" data-i18n-alt="warehouseFamilyReferenceAlt" alt="Mẫu các family AprilTag">
+                </figure>
+              </section>
               <div class="warehouse-setup-fields">
                 <div class="field"><label for="warehouseRows" data-i18n="warehouseRows">Số hàng</label><input id="warehouseRows" type="number" min="1" max="50" required></div>
                 <div class="field"><label for="warehouseColumns" data-i18n="warehouseColumns">Số cột</label><input id="warehouseColumns" type="number" min="1" max="50" required></div>
@@ -204,8 +220,12 @@
                   <option value="960x540">960 × 540</option>
                   <option value="1280x720">1280 × 720</option>
                   <option value="1920x1080">1920 × 1080</option>
+                  <option value="2304x1296">3M · 2304 × 1296</option>
+                  <option value="2688x1520">4M · 2688 × 1520</option>
+                  <option value="3840x2160">8M · 3840 × 2160</option>
                 </select>
               </div>
+              <p class="field-hint resolution-hint" data-i18n="cameraProfileHint">Chọn mức xử lý tối đa. Nếu luồng camera thấp hơn, hệ thống tự dùng độ phân giải thực tế của luồng.</p>
               <div class="field">
                 <label for="cameraFps" data-i18n="processingFps">FPS xử lý</label>
                 <select id="cameraFps" required><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option></select>
@@ -224,6 +244,16 @@
                 <p id="roiHint" class="field-hint" data-i18n="roiSaveHint">Lưu cấu hình để áp dụng vùng làm việc.</p>
               </section>
 
+              <label id="detectionOverlaySetting" class="switch-row" for="cameraDrawDetections">
+                <input id="cameraDrawDetections" type="checkbox">
+                <span><strong data-i18n="drawDetections">Vẽ khung mã đang nhận diện</strong><small data-i18n="drawDetectionsHint">Hiển thị viền và ID trên ảnh xem trước của camera này.</small></span>
+              </label>
+
+              <label id="debugSetting" class="switch-row" for="cameraDebugEnabled">
+                <input id="cameraDebugEnabled" type="checkbox">
+                <span><strong data-i18n="debugEnabled">Bật Debug AprilTag</strong><small data-i18n="debugEnabledHint">Hiển thị bảng thông số pixel chi tiết; tắt để giảm các yêu cầu debug.</small></span>
+              </label>
+
               <label class="switch-row" for="cameraEnabled">
                 <input id="cameraEnabled" type="checkbox">
                 <span><strong data-i18n="cameraProcessing">Cho phép xử lý camera</strong><small data-i18n="cameraProcessingHint">Tắt mục này sẽ dừng nhận diện từ camera.</small></span>
@@ -233,6 +263,17 @@
               <button id="deleteCamera" class="button danger full-width" type="button" data-i18n="delete">Xóa camera</button>
               <p id="formNotice" class="form-notice" role="alert"></p>
             </form>
+
+            <section id="cameraDebugPanel" class="panel camera-debug-panel" aria-labelledby="cameraDebugTitle" hidden>
+              <div class="section-heading compact">
+                <div>
+                  <h3 id="cameraDebugTitle" data-i18n="cameraDebugTitle">Debug AprilTag</h3>
+                  <p data-i18n="cameraDebugHint">Kích thước được đo trên khung hình camera mới xử lý gần nhất.</p>
+                </div>
+                <span id="cameraDebugStatus" class="debug-status-chip" aria-live="polite"></span>
+              </div>
+              <div id="cameraDebugContent" class="camera-debug-content" aria-live="polite"></div>
+            </section>
           </div>
         </section>
       </main>

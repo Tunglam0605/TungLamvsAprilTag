@@ -57,6 +57,52 @@ def _detection(tag_id: int = 4) -> TagDetection:
     )
 
 
+def test_debug_detection_summary_reports_tag_pixel_geometry() -> None:
+    detection = TagDetection(
+        family="tagStandard41h12",
+        tag_id=7,
+        corners_px=np.array([[10, 20], [30, 20], [30, 50], [10, 50]], dtype=float),
+        center_px=np.array([20, 35], dtype=float),
+        hamming=0,
+        decision_margin=88.5,
+        captured_at_s=0.0,
+    )
+
+    summary = monitoring._debug_detection_summary(
+        detection,
+        frame_width=100,
+        frame_height=100,
+    )
+
+    assert summary == {
+        "id": 7,
+        "family": "tagStandard41h12",
+        "margin": 88.5,
+        "hamming": 0,
+        "edge_px": 25.0,
+        "width_px": 20.0,
+        "height_px": 30.0,
+        "area_px2": 600.0,
+        "coverage_pct": 6.0,
+        "center_x_px": 20.0,
+        "center_y_px": 35.0,
+        "corners_px": [[10.0, 20.0], [30.0, 20.0], [30.0, 50.0], [10.0, 50.0]],
+    }
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [(2304, 1296), (2688, 1520), (3840, 2160)],
+)
+def test_camera_config_accepts_high_resolution_profiles(profile: tuple[int, int]) -> None:
+    width, height = profile
+    config = monitoring_config_from_mapping(
+        {"cameras": [{**_camera_payload(), "width": width, "height": height}]}
+    )
+
+    assert (config.cameras[0].width, config.cameras[0].height) == profile
+
+
 def _slot_config(slot_id: str = "A01") -> dict:
     return {
         "schema_version": 2,
@@ -554,6 +600,66 @@ class TestMonitoringConfig:
                 }
             )
 
+    def test_warehouse_family_persists_name_and_exposes_catalog(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        path = tmp_path / "monitoring.toml"
+        config = monitoring_config_from_mapping(
+            {
+                "warehouse": {
+                    "name": "Kho A",
+                    "family": "tag16h5",
+                    "rows": 5,
+                    "columns": 6,
+                    "start_tag_id": 0,
+                }
+            }
+        )
+
+        save_monitoring_config(path, config)
+        restored = load_monitoring_config(path)
+        payload = monitoring.monitoring_config_to_mapping(restored)
+
+        assert restored.warehouse.name == "Kho A"
+        assert restored.warehouse.family == "tag16h5"
+        assert restored.warehouse.tag_ids() == tuple(range(30))
+        family = next(item for item in payload["tag_families"] if item["name"] == "tag16h5")
+        assert family == {
+            "name": "tag16h5",
+            "id_count": 30,
+            "maximum_id": 29,
+            "grid_limit": 30,
+        }
+
+    @pytest.mark.parametrize(
+        "warehouse, message",
+        [
+            (
+                {"family": "tag16h5", "rows": 1, "columns": 31, "start_tag_id": 0},
+                "maximum of 30 editable positions",
+            ),
+            (
+                {"family": "tag16h5", "rows": 5, "columns": 6, "start_tag_id": 1},
+                "valid IDs are 0 to 29",
+            ),
+            (
+                {
+                    "family": "tag16h5",
+                    "rows": 1,
+                    "columns": 1,
+                    "start_tag_id": 0,
+                    "cells": [{"row": 1, "column": 1, "tag_id": 30}],
+                },
+                "between 0 and 29",
+            ),
+        ],
+    )
+    def test_warehouse_family_rejects_out_of_range_grid_and_ids(
+        self, warehouse: dict, message: str
+    ) -> None:
+        with pytest.raises(ValueError, match=message):
+            monitoring_config_from_mapping({"warehouse": warehouse})
+
 
 class TestWarehouseEventStore:
     def test_records_recent_accepted_observation(self, tmp_path: pathlib.Path) -> None:
@@ -698,6 +804,34 @@ class TestTagPresenceIndex:
 
 
 class TestWebUi:
+    def test_saving_warehouse_family_updates_every_camera(self, tmp_path: pathlib.Path) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        try:
+            saved = application.save_cameras(
+                {
+                    "cameras": [_camera_payload("gate-a"), _camera_payload("gate-b")],
+                    "warehouse": {
+                        "name": "Kho B",
+                        "family": "tag36h11",
+                        "rows": 1,
+                        "columns": 2,
+                        "start_tag_id": 0,
+                    },
+                }
+            )
+
+            assert saved["warehouse"]["name"] == "Kho B"
+            assert saved["warehouse"]["family"] == "tag36h11"
+            assert {camera["family"] for camera in saved["cameras"]} == {"tag36h11"}
+            assert {camera.family for camera in application.manager.config.cameras} == {"tag36h11"}
+        finally:
+            application.close()
+
     def test_camera_fault_transition_is_persisted(self, tmp_path: pathlib.Path) -> None:
         config_path = tmp_path / "monitoring.toml"
         save_monitoring_config(
@@ -920,6 +1054,8 @@ class TestWebUi:
         assert 'id="roiReset"' in PAGE
         assert 'id="roiSetup"' in PAGE
         assert 'id="roiFinish"' in PAGE
+        assert 'id="cameraDrawDetections"' in PAGE
+        assert 'id="cameraDebugEnabled"' in PAGE
         assert '<script type="module" src="/assets/app.js"></script>' in PAGE
         assert "onclick=" not in PAGE
         assert "<style" not in PAGE
@@ -938,6 +1074,10 @@ class TestWebUi:
         assert "this.resetButton.hidden = !selecting" in javascript
         assert javascript.count('this.setupButton.addEventListener("click"') == 1
         assert javascript.count('this.resetButton.addEventListener("click"') == 1
+
+        tag_sample = load_asset("apriltag-sample-tagStandard41h12.png")
+        assert tag_sample is not None
+        assert tag_sample[1] == "image/png"
 
         stream_asset = load_asset("camera-stream.js")
         assert stream_asset is not None
@@ -997,6 +1137,14 @@ class TestWebUi:
                 urlopen(unauthorized_save, timeout=3)
             assert error.value.code == 403
 
+            locked_debug = Request(
+                f"{base_url}/api/cameras/gate-a/debug",
+                headers={"Cookie": cookie},
+            )
+            with pytest.raises(HTTPError) as error:
+                urlopen(locked_debug, timeout=3)
+            assert error.value.code == 403
+
             camera_login = Request(
                 f"{base_url}/api/auth/camera/login",
                 data=json.dumps({"token": "camera-admin-token-is-separate"}).encode(),
@@ -1019,6 +1167,21 @@ class TestWebUi:
             assert saved["cameras"][0]["zone"] == "Nhập hàng"
             assert saved["cameras"][0]["source"].startswith("rtsp://")
             assert load_monitoring_config(config_path).cameras[0].tag_ids == (4, 12)
+
+            debug = Request(
+                f"{base_url}/api/cameras/gate-a/debug",
+                headers={"Cookie": f"{cookie}; {camera_cookie}"},
+            )
+            with urlopen(debug, timeout=3) as response:
+                debug_body = json.loads(response.read())
+            assert debug_body == {
+                "camera_id": "gate-a",
+                "frame_width": 1280,
+                "frame_height": 720,
+                "has_frame": False,
+                "last_processed_frame_at": None,
+                "detections": [],
+            }
 
             redacted_config = Request(
                 f"{base_url}/api/config",

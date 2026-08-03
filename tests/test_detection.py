@@ -214,12 +214,35 @@ class TestCameraSimulated:
             return FakeProcess()
 
         monkeypatch.setattr("subprocess.Popen", fake_popen)
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which", lambda _name: None
+        )
         camera = FfmpegRtspSource("rtsp://example.invalid/stream", width=64, height=48, fps=5)
 
         camera.open()
 
         assert "-timeout" in command
         assert "-rw_timeout" not in command
+
+    def test_ffmpeg_rtsp_uses_stream_resolution_when_requested_size_is_higher(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class Result:
+            stdout = "1920x1080\n"
+
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which",
+            lambda name: "C:/tools/ffprobe.exe" if name == "ffprobe" else None,
+        )
+        monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: Result())
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream",
+            width=3840,
+            height=2160,
+            fps=5,
+        )
+
+        assert camera._resolve_output_resolution() == (1920, 1080)  # noqa: SLF001
 
 
 # ---------------------------------------------------------------------------

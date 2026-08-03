@@ -63,7 +63,7 @@ class AppConfig:
 
     # -- AprilTag ----------------------------------------------------------------
     # Thông số cho detector
-    apriltag_family: str = "tag36h11"     # Họ tag. tag36h11 là phổ biến nhất
+    apriltag_family: str = "tagStandard41h12"  # Family mặc định, có 2.115 ID hợp lệ
     apriltag_threads: int = 4             # Số luồng xử lý song song khi detect
     apriltag_quad_decimate: float = 1.0   # Giảm độ phân giải ảnh trước khi detect
                                            # 1.0 = giữ nguyên, 2.0 = 1/2, càng cao càng nhanh
@@ -143,7 +143,7 @@ def make_default_config() -> str:
             "fps": 30,
         },
         "apriltag": {
-            "family": "tag36h11",
+            "family": "tagStandard41h12",
             "threads": 4,
             "quad_decimate": 1.0,
             "refine_edges": True,

@@ -22,13 +22,30 @@ from tunglam_apriltag.camera.health import FrameHealth, runtime_state
 from tunglam_apriltag.camera.models import CameraConfig, CameraSnapshot, CameraWorkerHealth
 from tunglam_apriltag.compat.toml import load as load_toml
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
+from tunglam_apriltag.detection.families import (
+    DEFAULT_TAG_FAMILY,
+    tag_family_catalog,
+    tag_family_info,
+)
 from tunglam_apriltag.models import FramePacket, TagDetection
-from tunglam_apriltag.warehouse.models import WarehouseCell, WarehouseConfig
+from tunglam_apriltag.warehouse.models import (
+    DEFAULT_WAREHOUSE_NAME,
+    MAX_WAREHOUSE_GRID_CELLS,
+    WarehouseCell,
+    WarehouseConfig,
+)
 from tunglam_apriltag.warehouse.registry import SlotCameraView, SlotConfig, SlotRegistry
 
 LOGGER = logging.getLogger(__name__)
 _CAMERA_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
-CAMERA_RESOLUTION_PRESETS = ((960, 540), (1280, 720), (1920, 1080))
+CAMERA_RESOLUTION_PRESETS = (
+    (960, 540),
+    (1280, 720),
+    (1920, 1080),
+    (2304, 1296),  # 3 MP
+    (2688, 1520),  # 4 MP
+    (3840, 2160),  # 8 MP
+)
 CAMERA_FPS_PRESETS = (5, 10, 15)
 
 
@@ -161,6 +178,7 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         camera_ids=set(camera_ids),
         rows=warehouse.rows,
         columns=warehouse.columns,
+        family=warehouse.family,
     )
     if slots:
         if schema_version < 2:
@@ -193,6 +211,7 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
     """Return the JSON-safe shape used by the WebUI API."""
     return {
         "schema_version": config.schema_version,
+        "tag_families": list(tag_family_catalog(grid_limit=MAX_WAREHOUSE_GRID_CELLS)),
         "webui": {
             "bind": config.bind,
             "port": config.port,
@@ -208,6 +227,8 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "camera_processing_retry_delay_s": config.camera_processing_retry_delay_s,
         },
         "warehouse": {
+            "name": config.warehouse.name,
+            "family": config.warehouse.family,
             "rows": config.warehouse.rows,
             "columns": config.warehouse.columns,
             "start_tag_id": config.warehouse.start_tag_id,
@@ -340,7 +361,7 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         enabled=_boolean(value.get("enabled", True), "camera.enabled"),
         tag_ids=tag_ids,
         discovery_mode=_boolean(value.get("discovery_mode", False), "camera.discovery_mode"),
-        family=_string(value.get("family", "tag36h11"), "camera.family", max_length=64),
+        family=_string(value.get("family", DEFAULT_TAG_FAMILY), "camera.family", max_length=64),
         threads=_integer(value.get("threads", 1), "camera.threads", minimum=1, maximum=32),
         quad_decimate=_number(
             value.get("quad_decimate", 1.0),
@@ -365,18 +386,29 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
 def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
     if not isinstance(value, Mapping):
         raise ValueError("[warehouse] must be a table")
+    name = _string(value.get("name", DEFAULT_WAREHOUSE_NAME), "warehouse.name", max_length=120)
+    family = _string(value.get("family", DEFAULT_TAG_FAMILY), "warehouse.family", max_length=64)
+    family_info = tag_family_info(family)
     rows = _integer(value.get("rows", 0), "warehouse.rows", minimum=0, maximum=50)
     columns = _integer(value.get("columns", 0), "warehouse.columns", minimum=0, maximum=50)
     if bool(rows) != bool(columns):
         raise ValueError("warehouse.rows and warehouse.columns must both be set")
-    if rows * columns > 1_000:
-        raise ValueError("warehouse grid may contain at most 1000 cells")
+    grid_limit = min(family_info.id_count, MAX_WAREHOUSE_GRID_CELLS)
+    if rows * columns > grid_limit:
+        raise ValueError(
+            f"warehouse grid has {rows * columns} cells but {family} supports a maximum of "
+            f"{grid_limit} editable positions"
+        )
     start_tag_id = _integer(
         value.get("start_tag_id", 1),
         "warehouse.start_tag_id",
         minimum=0,
-        maximum=2_147_483_647,
+        maximum=family_info.maximum_id,
     )
+    if rows and columns and start_tag_id + rows * columns - 1 > family_info.maximum_id:
+        raise ValueError(
+            f"warehouse ID range exceeds {family}: valid IDs are 0 to {family_info.maximum_id}"
+        )
     supplied_cells = value.get("cells", [])
     if not isinstance(supplied_cells, list):
         raise ValueError("warehouse.cells must be a list")
@@ -406,11 +438,18 @@ def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
                     item.get("tag_id"),
                     "warehouse.cells.tag_id",
                     minimum=0,
-                    maximum=2_147_483_647,
+                    maximum=family_info.maximum_id,
                 ),
             )
         )
-    warehouse = WarehouseConfig(rows, columns, start_tag_id, tuple(cells))
+    warehouse = WarehouseConfig(
+        rows=rows,
+        columns=columns,
+        start_tag_id=start_tag_id,
+        cells=tuple(cells),
+        name=name,
+        family=family,
+    )
     tag_ids = warehouse.tag_ids()
     if len(tag_ids) != len(set(tag_ids)):
         raise ValueError("warehouse tag IDs must be unique")
@@ -423,9 +462,11 @@ def _slots_from_mapping(
     camera_ids: set[str],
     rows: int,
     columns: int,
+    family: str,
 ) -> tuple[SlotConfig, ...]:
     if not isinstance(value, list):
         raise ValueError("[[slots]] entries must be a list")
+    maximum_tag_id = tag_family_info(family).maximum_id
     slots: list[SlotConfig] = []
     for item in value:
         if not isinstance(item, Mapping):
@@ -471,7 +512,7 @@ def _slots_from_mapping(
                     item.get("column"), "slot.column", minimum=1, maximum=max(columns, 1)
                 ),
                 tag_id=_integer(
-                    item.get("tag_id"), "slot.tag_id", minimum=0, maximum=2_147_483_647
+                    item.get("tag_id"), "slot.tag_id", minimum=0, maximum=maximum_tag_id
                 ),
                 enabled=_boolean(item.get("enabled", True), "slot.enabled"),
                 views=tuple(views),
@@ -538,6 +579,8 @@ def _toml_text(config: MonitoringConfig) -> str:
             [
                 "",
                 "[warehouse]",
+                f"name = {_toml_string(config.warehouse.name)}",
+                f"family = {_toml_string(config.warehouse.family)}",
                 f"rows = {config.warehouse.rows}",
                 f"columns = {config.warehouse.columns}",
                 f"start_tag_id = {config.warehouse.start_tag_id}",
@@ -928,6 +971,16 @@ class CameraWorker:
             last_content_change_at=self._frame_health.last_content_change_at,
             last_processed_frame_at=processed_at,
             consecutive_processing_failures=0,
+            debug_detections=tuple(
+                _debug_detection_summary(
+                    detection,
+                    frame_width=frame.shape[1],
+                    frame_height=frame.shape[0],
+                )
+                for detection in detections
+            ),
+            frame_width=frame.shape[1],
+            frame_height=frame.shape[0],
         )
 
     def _handle_processing_error(self, exc: Exception) -> None:
@@ -995,6 +1048,43 @@ def _detection_summary(detection: TagDetection) -> dict[str, Any]:
     return {
         "id": detection.tag_id,
         "margin": round(float(detection.decision_margin), 1),
+    }
+
+
+def _debug_detection_summary(
+    detection: TagDetection,
+    *,
+    frame_width: int,
+    frame_height: int,
+) -> dict[str, Any]:
+    """Return geometry measurements for an administrator-only camera debug view."""
+    corners = detection.corners_px
+    edge_vectors = np.roll(corners, -1, axis=0) - corners
+    edge_lengths = np.linalg.norm(edge_vectors, axis=1)
+    x_coordinates = corners[:, 0]
+    y_coordinates = corners[:, 1]
+    polygon_area = 0.5 * abs(
+        np.dot(x_coordinates, np.roll(y_coordinates, -1))
+        - np.dot(y_coordinates, np.roll(x_coordinates, -1))
+    )
+    bounding_width = float(np.max(x_coordinates) - np.min(x_coordinates))
+    bounding_height = float(np.max(y_coordinates) - np.min(y_coordinates))
+    frame_area = max(1, frame_width * frame_height)
+    return {
+        "id": detection.tag_id,
+        "family": detection.family,
+        "margin": round(float(detection.decision_margin), 1),
+        "hamming": int(detection.hamming),
+        "edge_px": round(float(np.mean(edge_lengths)), 1),
+        "width_px": round(bounding_width, 1),
+        "height_px": round(bounding_height, 1),
+        "area_px2": round(float(polygon_area), 1),
+        "coverage_pct": round(float(polygon_area) * 100 / frame_area, 3),
+        "center_x_px": round(float(detection.center_px[0]), 1),
+        "center_y_px": round(float(detection.center_px[1]), 1),
+        "corners_px": [
+            [round(float(x), 1), round(float(y), 1)] for x, y in corners.tolist()
+        ],
     }
 
 

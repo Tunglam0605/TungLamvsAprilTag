@@ -150,12 +150,16 @@ function renderCurrentView() {
 
 function renderMetrics() {
   const cameras = state.status.cameras || [];
+  const warehouseMatrix = state.status.warehouse?.matrix || [];
   document.getElementById("metricCameras").textContent = String(cameras.length);
   document.getElementById("metricOnline").textContent = String(
     cameras.filter(camera => camera.state === "online").length,
   );
-  document.getElementById("metricTags").textContent = String(
-    cameras.reduce((total, camera) => total + (camera.detections?.length || 0), 0),
+  document.getElementById("metricEmptySlots").textContent = String(
+    warehouseMatrix.reduce(
+      (total, row) => total + row.filter(slotState => slotState === "EMPTY").length,
+      0,
+    ),
   );
 }
 

@@ -66,7 +66,7 @@ class TestConfigLoader:
         assert config.camera_width == 640
         assert config.camera_height == 480
         assert config.camera_fps == 30
-        assert config.apriltag_family == "tag36h11"
+        assert config.apriltag_family == "tagStandard41h12"
         assert config.pose_enabled is False
         assert config.display_enabled is True
 
@@ -75,7 +75,7 @@ class TestConfigLoader:
         cfg_path = pathlib.Path(__file__).resolve().parent.parent / "config" / "default.toml"
         config = load_config(cfg_path)
         # Mandatory fields
-        assert config.apriltag_family == "tag36h11"
+        assert config.apriltag_family == "tagStandard41h12"
         assert config.tracking_lost_timeout_s == 0.25
 
     def test_missing_config_raises(self) -> None:
@@ -93,7 +93,7 @@ class TestConfigLoader:
         assert parsed["camera"]["source"] == ""
         assert parsed["camera"]["index"] == 0
         assert "apriltag" in parsed
-        assert parsed["apriltag"]["family"] == "tag36h11"
+        assert parsed["apriltag"]["family"] == "tagStandard41h12"
 
 
 # ---------------------------------------------------------------------------

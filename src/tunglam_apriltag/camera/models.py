@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+from tunglam_apriltag.detection.families import DEFAULT_TAG_FAMILY
+
 
 @dataclasses.dataclass(frozen=True)
 class CameraConfig:
@@ -20,7 +22,7 @@ class CameraConfig:
     enabled: bool = True
     tag_ids: tuple[int, ...] = ()
     discovery_mode: bool = False
-    family: str = "tag36h11"
+    family: str = DEFAULT_TAG_FAMILY
     threads: int = 1
     quad_decimate: float = 1.0
     refine_edges: bool = False
@@ -63,6 +65,9 @@ class CameraSnapshot:
     last_content_change_at: float | None = None
     last_processed_frame_at: float | None = None
     consecutive_processing_failures: int = 0
+    debug_detections: tuple[dict[str, Any], ...] = ()
+    frame_width: int = 0
+    frame_height: int = 0
 
 
 @dataclasses.dataclass(frozen=True)

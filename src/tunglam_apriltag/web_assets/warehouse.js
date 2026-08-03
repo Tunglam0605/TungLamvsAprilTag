@@ -1,4 +1,10 @@
 const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "candidate"];
+const FALLBACK_FAMILY = {
+  name: "tagStandard41h12",
+  id_count: 2115,
+  maximum_id: 2114,
+  grid_limit: 1000,
+};
 
 export class WarehouseView {
   constructor({getConfig, setConfig, request, text, toast}) {
@@ -13,6 +19,13 @@ export class WarehouseView {
     this.rows = document.getElementById("warehouseRows");
     this.columns = document.getElementById("warehouseColumns");
     this.start = document.getElementById("warehouseStart");
+    this.name = document.getElementById("warehouseName");
+    this.displayName = document.getElementById("warehouseDisplayName");
+    this.family = document.getElementById("warehouseFamily");
+    this.familySample = document.getElementById("warehouseFamilySample");
+    this.familyName = document.getElementById("warehouseFamilyName");
+    this.familyCapacity = document.getElementById("warehouseFamilyCapacity");
+    this.familyLimit = document.getElementById("warehouseFamilyLimit");
     this.count = document.getElementById("warehouseCount");
     this.notice = document.getElementById("warehouseNotice");
     this.saveButton = document.getElementById("warehouseSave");
@@ -26,19 +39,27 @@ export class WarehouseView {
         this.notice.textContent = error.message;
       }
     });
+    this.family.addEventListener("change", () => this.changeFamily());
+    this.name.addEventListener("input", () => this.renderWarehouseName());
     this.form.addEventListener("submit", event => this.save(event));
   }
 
   renderEditor() {
     const warehouse = this.getConfig().warehouse || {
+      name: this.text("warehouseDefaultName"),
+      family: FALLBACK_FAMILY.name,
       rows: 0,
       columns: 0,
       start_tag_id: 1,
       cells: [],
     };
+    this.name.value = warehouse.name || this.text("warehouseDefaultName");
+    this.renderWarehouseName();
+    this.populateFamilies(warehouse.family || FALLBACK_FAMILY.name);
     this.rows.value = warehouse.rows || 4;
     this.columns.value = warehouse.columns || 6;
     this.start.value = warehouse.start_tag_id ?? 1;
+    this.renderFamilySummary();
     this.notice.textContent = "";
     if (!warehouse.rows || !warehouse.columns) {
       this.showUnconfigured(this.grid);
@@ -49,6 +70,62 @@ export class WarehouseView {
       (warehouse.cells || []).map(cell => [`${cell.row}:${cell.column}`, cell.tag_id]),
     );
     this.buildGrid(overrides);
+  }
+
+  familyCatalog() {
+    const catalog = this.getConfig().tag_families;
+    return Array.isArray(catalog) && catalog.length ? catalog : [FALLBACK_FAMILY];
+  }
+
+  selectedFamily() {
+    return this.familyCatalog().find(item => item.name === this.family.value) || FALLBACK_FAMILY;
+  }
+
+  populateFamilies(selectedName) {
+    const catalog = this.familyCatalog();
+    const options = catalog.map(item => {
+      const option = document.createElement("option");
+      option.value = item.name;
+      option.textContent = this.text("warehouseFamilyOption", {
+        family: item.name,
+        count: this.formatNumber(item.id_count),
+      });
+      return option;
+    });
+    this.family.replaceChildren(...options);
+    this.family.value = catalog.some(item => item.name === selectedName)
+      ? selectedName
+      : catalog.find(item => item.name === FALLBACK_FAMILY.name)?.name || catalog[0].name;
+  }
+
+  renderFamilySummary() {
+    const family = this.selectedFamily();
+    this.familyName.textContent = family.name;
+    this.familyCapacity.textContent = this.text("warehouseFamilyCapacity", {
+      count: this.formatNumber(family.id_count),
+      max: this.formatNumber(family.maximum_id),
+    });
+    this.familyLimit.textContent = this.text("warehouseFamilyGridLimit", {
+      count: this.formatNumber(family.grid_limit),
+    });
+    this.familySample.src = `/assets/apriltag-sample-${family.name}.png`;
+    this.familySample.alt = this.text("warehouseFamilySampleAlt", {family: family.name});
+    this.start.max = String(family.maximum_id);
+    this.grid.querySelectorAll("[data-warehouse-cell]").forEach(input => {
+      input.max = String(family.maximum_id);
+    });
+  }
+
+  changeFamily() {
+    this.renderFamilySummary();
+    this.grid.replaceChildren();
+    this.count.textContent = this.text("positions", {count: 0});
+    this.notice.textContent = this.text("warehouseFamilyRegenerate");
+  }
+
+  renderWarehouseName() {
+    const name = this.name.value.trim();
+    this.displayName.textContent = name ? ` - ${name}` : "";
   }
 
   renderOverview(warehouseStatus) {
@@ -108,8 +185,9 @@ export class WarehouseView {
   buildGrid(overrides = {}) {
     const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, 50);
     const columns = this.numberValue(this.columns, this.text("warehouseColumns"), 1, 50);
-    const start = this.numberValue(this.start, this.text("warehouseStart"), 0, 2147483647);
-    if (rows * columns > 1000) throw new Error(this.text("warehouseTooLarge"));
+    const family = this.selectedFamily();
+    const start = this.numberValue(this.start, this.text("warehouseStart"), 0, family.maximum_id);
+    this.validateWarehouseRange(rows, columns, start, family);
 
     const table = document.createElement("table");
     table.className = "warehouse-table";
@@ -146,7 +224,7 @@ export class WarehouseView {
         input.id = inputId;
         input.type = "number";
         input.min = "0";
-        input.max = "2147483647";
+        input.max = String(family.maximum_id);
         input.dataset.warehouseCell = "";
         input.dataset.row = String(rowNumber);
         input.dataset.column = String(column);
@@ -189,13 +267,15 @@ export class WarehouseView {
   payload() {
     const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, 50);
     const columns = this.numberValue(this.columns, this.text("warehouseColumns"), 1, 50);
-    const start = this.numberValue(this.start, this.text("warehouseStart"), 0, 2147483647);
+    const family = this.selectedFamily();
+    const start = this.numberValue(this.start, this.text("warehouseStart"), 0, family.maximum_id);
+    this.validateWarehouseRange(rows, columns, start, family);
     const inputs = [...this.grid.querySelectorAll("[data-warehouse-cell]")];
     if (inputs.length !== rows * columns) throw new Error(this.text("warehouseRegenerate"));
     const seen = new Set();
     const cells = inputs.map(input => {
       const tagId = Number(input.value);
-      if (!Number.isInteger(tagId) || tagId < 0 || tagId > 2147483647) {
+      if (!Number.isInteger(tagId) || tagId < 0 || tagId > family.maximum_id) {
         throw new Error(this.text("warehouseInvalidCode"));
       }
       if (seen.has(tagId)) {
@@ -209,6 +289,8 @@ export class WarehouseView {
       };
     });
     return {
+      name: this.name.value.trim(),
+      family: family.name,
       rows,
       columns,
       start_tag_id: start,
@@ -224,6 +306,26 @@ export class WarehouseView {
       throw new Error(this.text("rangeError", {label, min: minimum, max: maximum}));
     }
     return value;
+  }
+
+  validateWarehouseRange(rows, columns, start, family) {
+    const positions = rows * columns;
+    if (positions > family.grid_limit) {
+      throw new Error(this.text("warehouseTooLarge", {
+        count: this.formatNumber(positions),
+        max: this.formatNumber(family.grid_limit),
+      }));
+    }
+    if (start + positions - 1 > family.maximum_id) {
+      throw new Error(this.text("warehouseIdRangeExceeded", {
+        family: family.name,
+        max: this.formatNumber(family.maximum_id),
+      }));
+    }
+  }
+
+  formatNumber(value) {
+    return Number(value).toLocaleString();
   }
 
   defaultId(row, column, columns, start) {

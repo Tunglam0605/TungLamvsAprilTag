@@ -6,7 +6,7 @@ height = 480
 fps = 30
 
 [apriltag]
-family = "tag36h11"
+family = "tagStandard41h12"
 threads = 4
 quad_decimate = 1.0
 refine_edges = true

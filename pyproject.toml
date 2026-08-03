@@ -22,6 +22,9 @@ dev = [
     "pytest-cov>=4.1",
     "ruff>=0.1.0",
 ]
+build = [
+    "pyinstaller>=6.0",
+]
 
 [project.scripts]
 tunglam-apriltag = "tunglam_apriltag.__main__:main"

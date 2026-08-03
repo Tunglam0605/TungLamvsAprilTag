@@ -37,6 +37,8 @@ camera_processing_retry_delay_s = 0.05
 # Optional warehouse map. The WebUI can generate this grid and store only the
 # cells whose physical tag was deliberately changed from the default sequence.
 [warehouse]
+name = "Kho chinh"
+family = "tagStandard41h12"
 rows = 4
 columns = 6
 start_tag_id = 1
@@ -58,7 +60,7 @@ height = 720
 fps = 15
 enabled = true
 # Every detected tag is routed through the slot registry and its camera views.
-family = "tag36h11"
+family = "tagStandard41h12"
 threads = 1
 quad_decimate = 1.0
 refine_edges = false

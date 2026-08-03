@@ -15,7 +15,7 @@ của thư viện AprilTag 3 gốc C). Nó chịu trách nhiệm:
 Về AprilTag detection:
 - Đầu vào: ảnh xám (grayscale) 8-bit
 - Đầu ra: danh sách các tag tìm thấy, mỗi tag có:
-  - tag_id: số ID (0-2047 cho tag36h11)
+  - tag_id: số ID (0-2114 cho tagStandard41h12)
   - corners: 4 góc (pixel)
   - center: tâm tag
   - decision_margin: điểm tin cậy
@@ -52,7 +52,7 @@ class AprilTagDetector:
     Parameters
     ----------
     family: str
-        Họ AprilTag. Mặc định 'tag36h11' — dung sai cao, phổ biến cho robot.
+        Họ AprilTag. Mặc định 'tagStandard41h12' — có 2.115 ID hợp lệ.
         Các họ khác: tag16h5, tag25h9, tag36h10, tagCircle21h7, ...
     threads: int
         Số luồng xử lý song song. Mặc định 4. Càng nhiều luồng càng nhanh
@@ -71,7 +71,7 @@ class AprilTagDetector:
 
     def __init__(
         self,
-        family: str = "tag36h11",
+        family: str = "tagStandard41h12",
         threads: int = 4,
         quad_decimate: float = 1.0,
         refine_edges: bool = True,

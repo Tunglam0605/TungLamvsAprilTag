@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 
+from tunglam_apriltag.detection.families import DEFAULT_TAG_FAMILY
+
+DEFAULT_WAREHOUSE_NAME = "Kho chính"
+MAX_WAREHOUSE_GRID_CELLS = 1_000
+
 
 @dataclasses.dataclass(frozen=True)
 class WarehouseCell:
@@ -22,6 +27,8 @@ class WarehouseConfig:
     columns: int = 0
     start_tag_id: int = 1
     cells: tuple[WarehouseCell, ...] = ()
+    name: str = DEFAULT_WAREHOUSE_NAME
+    family: str = DEFAULT_TAG_FAMILY
 
     @property
     def configured(self) -> bool:

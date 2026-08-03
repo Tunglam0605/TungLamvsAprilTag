@@ -71,6 +71,8 @@ camera_stale_after_s = 5.0
 camera_frozen_after_s = 0.0
 
 [warehouse]
+name = "Kho chinh"
+family = "tagStandard41h12"
 rows = 4
 columns = 6
 start_tag_id = 1
@@ -83,6 +85,48 @@ source = "rtsp://user:password@camera-ip:554/stream1"
 Gán mỗi slot cần giám sát vào ít nhất một camera view. Khi chỉnh grid kho,
 ID tag trong grid là nguồn chân lý; các observation ngoài grid không thể thay
 đổi matrix kho.
+
+## Warehouse setup
+
+The WebUI stores a warehouse name and one AprilTag family for every camera.
+The setup screen shows each supported family, its valid ID range, and local
+reference images. IDs must stay within `0..N-1` for the selected family. The
+editable WebUI grid remains capped at 1,000 positions so browsers stay
+responsive; it never exceeds the selected family's ID capacity.
+
+The bundled family and ID-0 reference images come from
+[AprilRobotics/apriltag-imgs](https://github.com/AprilRobotics/apriltag-imgs),
+distributed under BSD-2-Clause.
+
+## Windows portable package
+
+Build a folder that runs on another Windows x64 computer without installing
+Python, pip packages, or FFmpeg:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e '.[build]'
+.\scripts\build_portable.ps1
+```
+
+The ready-to-transfer archive is named
+`dist/TungLamAprilTag-windows-x64-YYYYMMDD-HHMMSS.zip`. It
+includes the WebUI executable, FFmpeg, local AprilTag reference images, a
+sample `config/monitoring.toml`, and `Chay-WebUI.cmd`. On the target machine,
+extract it, set up cameras in the WebUI, then double-click `Chay-WebUI.cmd`.
+The launcher asks for the WebUI and camera-admin passwords each time instead
+of storing them in the archive.
+
+To intentionally transfer the current local RTSP configuration too, use the
+following command. Treat the resulting ZIP as sensitive because it can contain
+camera credentials:
+
+```powershell
+.\scripts\build_portable.ps1 -IncludeLocalConfig
+```
+
+To also include the complete printable AprilTag image library, add
+`-IncludeTagLibrary`. This is optional because it contains more than 159,000
+image files and is not needed to operate the WebUI.
 
 ## Diagnostic tools
 

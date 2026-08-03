@@ -267,6 +267,17 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 else:
                     self._send_bytes(HTTPStatus.OK, jpeg, "image/jpeg")
                 return
+            debug_suffix = "/debug"
+            if path.startswith(prefix) and path.endswith(debug_suffix):
+                if not self._require_authorized() or not self._require_camera_authorized():
+                    return
+                camera_id = unquote(path[len(prefix) : -len(debug_suffix)])
+                debug = application.camera_debug(camera_id)
+                if debug is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Camera not found"})
+                else:
+                    self._send_json(HTTPStatus.OK, debug)
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802

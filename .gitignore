@@ -38,6 +38,9 @@ tests/fixtures/*.jpg
 tests/fixtures/*.png
 !tests/fixtures/.gitkeep
 
+# Optional local AprilTag print-image repository
+img/apriltag-imgs/
+
 # Logs
 *.log
 logs/

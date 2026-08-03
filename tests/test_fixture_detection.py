@@ -33,7 +33,7 @@ def test_image(fixture_dir: str):
 class TestDetectorFixtures:
     def test_detect_real_tags(self, test_image):
         """Detect multiple tag36h11 tags in a real photograph."""
-        detector = AprilTagDetector()
+        detector = AprilTagDetector(family="tag36h11")
         packet = FramePacket(frame_bgr=test_image, captured_at_s=0.0, sequence=1)
         results = detector.detect(packet)
         assert len(results) > 0, "Should detect at least one tag"
@@ -47,14 +47,14 @@ class TestDetectorFixtures:
 
     def test_detect_rejects_low_margin(self, test_image):
         """Very high threshold should filter out all detections."""
-        detector = AprilTagDetector(minimum_decision_margin=999.0)
+        detector = AprilTagDetector(family="tag36h11", minimum_decision_margin=999.0)
         packet = FramePacket(frame_bgr=test_image, captured_at_s=0.0, sequence=1)
         results = detector.detect(packet)
         assert len(results) == 0
 
     def test_tag_corners_are_valid(self, test_image):
         """Verify detected corners make sense (within image bounds)."""
-        detector = AprilTagDetector()
+        detector = AprilTagDetector(family="tag36h11")
         packet = FramePacket(frame_bgr=test_image, captured_at_s=0.0, sequence=1)
         results = detector.detect(packet)
 

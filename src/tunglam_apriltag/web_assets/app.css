@@ -401,6 +401,26 @@ body.camera-wall-expanded { overflow: hidden; }
   max-height: min(68vh, 820px);
   object-fit: contain;
 }
+.detection-overlay {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  overflow: visible;
+}
+.detection-overlay polygon {
+  fill: rgba(16, 185, 129, .1);
+  stroke: #34d399;
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+.detection-overlay text {
+  fill: #ecfdf5;
+  font: 700 18px "Fira Code", Consolas, monospace;
+  paint-order: stroke;
+  stroke: rgba(2, 6, 23, .92);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
 .idle-preview { display: grid; max-width: 310px; justify-items: center; gap: 7px; padding: 28px 18px; color: var(--camera-frame-muted); text-align: center; }
 .idle-preview svg { width: 30px; height: 30px; fill: none; stroke: var(--camera-frame-accent); stroke-width: 1.7; }
 .idle-preview strong { color: var(--camera-frame-text); }
@@ -469,6 +489,59 @@ body.camera-wall-expanded { overflow: hidden; }
 
 .detail-title { margin: 0 0 14px; font-size: 21px; }
 .camera-detail-layout { display: grid; grid-template-columns: minmax(520px, 2fr) minmax(330px, 400px); gap: 20px; align-items: start; }
+.camera-debug-panel { grid-column: 1 / -1; padding: 17px; }
+.camera-debug-panel .section-heading { margin-bottom: 12px; }
+.camera-debug-panel .section-heading h3 { margin: 0; font-size: 16px; }
+.camera-debug-panel .section-heading p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.debug-status-chip {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--accent);
+  font: 700 11px "Fira Code", Consolas, monospace;
+  white-space: nowrap;
+}
+.camera-debug-content { min-height: 46px; }
+.camera-debug-empty {
+  display: grid;
+  min-height: 72px;
+  place-items: center;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.camera-debug-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.camera-debug-table {
+  width: 100%;
+  min-width: 880px;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.camera-debug-table th,
+.camera-debug-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  text-align: left;
+  white-space: nowrap;
+}
+.camera-debug-table th {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .025em;
+  text-transform: uppercase;
+}
+.camera-debug-table td { color: var(--text); font-family: "Fira Code", Consolas, monospace; }
+.camera-debug-table td:first-child { color: var(--accent); font-weight: 800; }
 .camera-detail-layout.creating-camera {
   grid-template-columns: minmax(0, 860px);
   justify-content: center;
@@ -637,6 +710,97 @@ body.camera-wall-expanded { overflow: hidden; }
   font-size: 12px;
   white-space: nowrap;
 }
+.warehouse-settings {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+  padding: 16px;
+}
+.warehouse-settings-heading {
+  grid-column: 1 / -1;
+  grid-row: auto;
+  padding: 0;
+}
+.warehouse-settings-heading h3 { font-size: 16px; }
+#warehouseDisplayName { color: var(--muted); font-weight: 500; }
+.warehouse-identity-fields {
+  display: grid;
+  grid-column: 1 / span 5;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.warehouse-identity-fields .field { margin: 0; }
+.warehouse-identity-fields input,
+.warehouse-identity-fields select { min-height: 44px; }
+.warehouse-family-summary {
+  display: grid;
+  grid-column: 6 / -1;
+  grid-template-columns: 84px minmax(0, 1fr) minmax(128px, 170px);
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding-left: 14px;
+  border-left: 1px solid var(--border-soft);
+}
+.warehouse-tag-sample {
+  display: grid;
+  width: 84px;
+  height: 84px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  overflow: hidden;
+}
+.warehouse-tag-sample img {
+  width: 76px;
+  height: 76px;
+  image-rendering: pixelated;
+  object-fit: contain;
+}
+.warehouse-family-copy { min-width: 0; }
+.warehouse-family-copy .field-label {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.warehouse-family-copy strong {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font: 700 14px "Fira Code", Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.warehouse-family-copy p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+.warehouse-family-copy .field-hint::before { content: none; }
+.warehouse-family-reference { min-width: 0; margin: 0; }
+.warehouse-family-reference img {
+  display: block;
+  width: 100%;
+  height: 84px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: #fff;
+  object-fit: contain;
+}
+.warehouse-setup-fields {
+  grid-column: 1 / span 8;
+  grid-row: auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.warehouse-settings-actions {
+  grid-column: 9 / -1;
+  grid-row: auto;
+  align-self: end;
+  justify-self: stretch;
+}
+.warehouse-settings-actions .button { flex: 1; }
+.warehouse-settings > .form-notice { grid-column: 1 / -1; grid-row: auto; }
 .count-chip { padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--accent); font: 700 11px "Fira Code", Consolas, monospace; white-space: nowrap; }
 .table-scroll { max-width: 100%; overflow: auto; }
 .warehouse-table, .warehouse-status-table { width: 100%; min-width: 660px; border-collapse: separate; border-spacing: 7px; }
@@ -663,6 +827,7 @@ body.camera-wall-expanded { overflow: hidden; }
 .metric,
 .camera-editor,
 .detail-preview-panel,
+.camera-debug-panel,
 .warehouse-settings,
 .warehouse-board,
 .warehouse-monitor,
@@ -676,6 +841,7 @@ body.camera-wall-expanded { overflow: hidden; }
   .camera-card:not([data-detail="true"]):hover,
   .detail-preview-panel:hover,
   .camera-editor:hover,
+  .camera-debug-panel:hover,
   .warehouse-settings:hover,
   .warehouse-board:hover,
   .warehouse-monitor:hover,
@@ -786,6 +952,7 @@ body.camera-wall-expanded { overflow: hidden; }
   .camera-detail-layout { display: flex; flex-direction: column; }
   .camera-detail-layout.creating-camera { justify-content: flex-start; }
   .detail-preview-panel, .camera-editor { width: 100%; }
+  .camera-debug-panel { width: 100%; }
   .two-columns { grid-template-columns: 1fr; gap: 0; }
   #view-warehouse,
   .warehouse-layout,
@@ -881,6 +1048,42 @@ body.camera-wall-expanded { overflow: hidden; }
   .event-row { grid-template-columns: 1fr; gap: 3px; }
   .toast { right: 16px; bottom: 82px; }
   body { font-size: 16px; }
+}
+
+@media (max-width: 900px) {
+  .warehouse-settings { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .warehouse-identity-fields { grid-column: 1 / span 6; }
+  .warehouse-family-summary { grid-column: 7 / -1; grid-template-columns: 72px minmax(0, 1fr); }
+  .warehouse-family-reference { display: none; }
+  .warehouse-tag-sample { width: 72px; height: 72px; }
+  .warehouse-tag-sample img { width: 66px; height: 66px; }
+  .warehouse-setup-fields { grid-column: 1 / span 8; }
+  .warehouse-settings-actions { grid-column: 9 / -1; }
+}
+
+@media (max-width: 620px) {
+  .warehouse-settings { display: grid; grid-template-columns: 1fr; gap: 12px; padding: 14px; }
+  .warehouse-settings-heading,
+  .warehouse-identity-fields,
+  .warehouse-family-summary,
+  .warehouse-setup-fields,
+  .warehouse-settings-actions,
+  .warehouse-settings > .form-notice {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+  .warehouse-identity-fields,
+  .warehouse-setup-fields { grid-template-columns: 1fr; }
+  .warehouse-family-summary {
+    grid-template-columns: 72px minmax(0, 1fr);
+    padding: 12px 0 0;
+    border-top: 1px solid var(--border-soft);
+    border-left: 0;
+  }
+  .warehouse-tag-sample { width: 72px; height: 72px; }
+  .warehouse-tag-sample img { width: 66px; height: 66px; }
+  .warehouse-family-reference { display: none; }
+  .warehouse-settings-actions { display: grid; grid-template-columns: 1fr 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {

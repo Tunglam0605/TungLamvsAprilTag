@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 import threading
 import time
@@ -28,6 +29,8 @@ class FfmpegRtspSource(CameraSource):
         read_timeout_s: float = 5.0,
     ) -> None:
         self._source = source
+        self._requested_width = width
+        self._requested_height = height
         self._width = width
         self._height = height
         self._fps = fps
@@ -38,6 +41,8 @@ class FfmpegRtspSource(CameraSource):
 
     def open(self) -> None:
         self.release()
+        self._width, self._height = self._resolve_output_resolution()
+        self._frame_size = self._width * self._height * 3
         command = [
             "ffmpeg",
             "-hide_banner",
@@ -84,11 +89,58 @@ class FfmpegRtspSource(CameraSource):
         with self._lock:
             self._process = process
         LOGGER.info(
-            "Using FFmpeg RTSP source %s at %dx%d",
+            "Using FFmpeg RTSP source %s at %dx%d (requested maximum)",
             redact_camera_source(self._source),
             self._width,
             self._height,
         )
+
+    def _resolve_output_resolution(self) -> tuple[int, int]:
+        """Limit processing size without ever upscaling a smaller RTSP stream."""
+        requested = self._requested_width, self._requested_height
+        probe = shutil.which("ffprobe")
+        if probe is None:
+            return requested
+        command = [
+            probe,
+            "-v",
+            "error",
+            "-rtsp_transport",
+            "tcp",
+            "-timeout",
+            str(self._read_timeout_us),
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+            self._source,
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                check=True,
+                text=True,
+                timeout=max(2.0, self._read_timeout_us / 1_000_000),
+            )
+            width_text, height_text = result.stdout.strip().split("x", maxsplit=1)
+            source_width, source_height = int(width_text), int(height_text)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            LOGGER.debug("Could not probe RTSP resolution; using requested maximum")
+            return requested
+        if source_width <= 0 or source_height <= 0:
+            return requested
+        if source_width < requested[0] or source_height < requested[1]:
+            LOGGER.info(
+                "RTSP stream is %dx%d, lower than requested %dx%d; avoiding upscale",
+                source_width,
+                source_height,
+                *requested,
+            )
+            return source_width, source_height
+        return requested
 
     def read(self) -> tuple[np.ndarray, float] | tuple[None, None]:
         with self._lock:

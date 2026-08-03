@@ -205,6 +205,15 @@ class WebUiApplication:
                 "slots": slots,
             }
         )
+        # A physical warehouse uses one printed family, so every detector
+        # worker receives the family selected in the warehouse setup.
+        candidate = dataclasses.replace(
+            candidate,
+            cameras=tuple(
+                dataclasses.replace(camera, family=candidate.warehouse.family)
+                for camera in candidate.cameras
+            ),
+        )
         new_registry = _slot_registry(candidate)
         new_runtime = WarehouseRuntime(new_registry, SlotStateEngine(new_registry))
         current_states = {
@@ -237,6 +246,30 @@ class WebUiApplication:
 
     def snapshot_for(self, camera_id: str):
         return self.manager.snapshot_for(camera_id)
+
+    def camera_debug(self, camera_id: str) -> dict[str, object] | None:
+        """Return detector geometry only to the camera-management debug surface."""
+        camera = next(
+            (item for item in self.manager.config.cameras if item.camera_id == camera_id),
+            None,
+        )
+        if camera is None:
+            return None
+        snapshot = self.manager.snapshot_for(camera_id)
+        frame_width = snapshot.frame_width if snapshot and snapshot.frame_width else camera.width
+        frame_height = (
+            snapshot.frame_height if snapshot and snapshot.frame_height else camera.height
+        )
+        return {
+            "camera_id": camera_id,
+            "frame_width": frame_width,
+            "frame_height": frame_height,
+            "has_frame": snapshot is not None and snapshot.jpeg is not None,
+            "last_processed_frame_at": (
+                snapshot.last_processed_frame_at if snapshot is not None else None
+            ),
+            "detections": list(snapshot.debug_detections) if snapshot is not None else [],
+        }
 
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
         return self.manager.add_preview_client(camera_id, delta)

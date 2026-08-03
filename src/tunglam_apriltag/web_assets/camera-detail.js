@@ -35,6 +35,11 @@ export class CameraDetail {
     this.snapshotUrl = null;
     this.wasStreamActive = false;
     this.showingDraft = false;
+    this.debugData = null;
+    this.debugLoading = false;
+    this.debugRequestId = 0;
+    this.debugEnabled = false;
+    this.drawDetections = false;
 
     this.form = document.getElementById("cameraForm");
     this.previewPanel = document.getElementById("detailPreviewPanel");
@@ -47,18 +52,36 @@ export class CameraDetail {
     this.saveButton = document.getElementById("cameraSave");
     this.deleteButton = document.getElementById("deleteCamera");
     this.notice = document.getElementById("formNotice");
+    this.debugPanel = document.getElementById("cameraDebugPanel");
+    this.debugStatus = document.getElementById("cameraDebugStatus");
+    this.debugContent = document.getElementById("cameraDebugContent");
+    this.debugSetting = document.getElementById("debugSetting");
+    this.debugToggle = document.getElementById("cameraDebugEnabled");
+    this.overlaySetting = document.getElementById("detectionOverlaySetting");
+    this.overlayToggle = document.getElementById("cameraDrawDetections");
+    this.previewResizeObserver = new ResizeObserver(() => this.renderDetectionOverlay());
+    this.previewResizeObserver.observe(this.preview);
 
     this.form.addEventListener("submit", event => this.save(event));
     this.deleteButton.addEventListener("click", () => this.delete());
     this.setupButton.addEventListener("click", () => this.beginSelection());
     this.finishButton.addEventListener("click", () => this.finishSelection());
     this.resetButton.addEventListener("click", () => this.resetFullFrame());
+    this.overlayToggle.addEventListener("change", () => this.toggleDetectionOverlay());
+    this.debugToggle.addEventListener("change", () => this.toggleDebug());
   }
 
   open(cameraId) {
     this.cleanupSelection();
     if (this.cameraId !== cameraId) this.suspendPreview();
+    this.debugRequestId += 1;
+    this.debugData = null;
+    this.debugLoading = false;
     this.cameraId = cameraId;
+    this.drawDetections = localStorage.getItem(this.overlayPreferenceKey()) === "true";
+    this.overlayToggle.checked = this.drawDetections;
+    this.debugEnabled = localStorage.getItem(this.debugPreferenceKey()) === "true";
+    this.debugToggle.checked = this.debugEnabled;
     this.mode = "idle";
     this.showingDraft = false;
     this.wasStreamActive = false;
@@ -89,9 +112,16 @@ export class CameraDetail {
     );
     this.previewPanel.hidden = isCreating;
     this.roiSettings.hidden = isCreating;
+    this.overlaySetting.hidden = isCreating;
     this.deleteButton.hidden = isCreating;
+    this.debugSetting.hidden = isCreating;
+    this.debugPanel.hidden = isCreating || !this.debugEnabled;
     this.notice.textContent = "";
-    if (!isCreating) this.renderPreview();
+    if (!isCreating) {
+      this.renderPreview();
+      this.renderDebug();
+      this.refreshDebug();
+    }
     else {
       this.previewPanel.classList.remove("is-online");
       this.preview.replaceChildren();
@@ -102,6 +132,7 @@ export class CameraDetail {
   updateRuntime() {
     if (!this.cameraId || this.mode === "selecting" || this.mode === "loading") return;
     if (!this.showingDraft) this.renderPreview();
+    this.refreshDebug();
   }
 
   suspendPreview() {
@@ -111,6 +142,7 @@ export class CameraDetail {
   applyLanguage() {
     this.updateControls();
     if (this.cameraId && !this.showingDraft && this.mode === "idle") this.renderPreview();
+    if (this.cameraId) this.renderDebug();
   }
 
   renderPreview() {
@@ -127,6 +159,179 @@ export class CameraDetail {
     this.streams.renderGrid(this.preview, [{...runtime, ...camera, fps: runtime.fps}], {
       detail: true,
     });
+    this.renderDetectionOverlay();
+  }
+
+  toggleDetectionOverlay() {
+    this.drawDetections = this.overlayToggle.checked;
+    localStorage.setItem(this.overlayPreferenceKey(), String(this.drawDetections));
+    this.renderDetectionOverlay();
+  }
+
+  toggleDebug() {
+    this.debugEnabled = this.debugToggle.checked;
+    localStorage.setItem(this.debugPreferenceKey(), String(this.debugEnabled));
+    this.debugPanel.hidden = !this.debugEnabled;
+    if (!this.debugEnabled) return;
+    this.debugData = null;
+    this.renderDebug();
+    this.refreshDebug();
+  }
+
+  overlayPreferenceKey() {
+    return `apriltag_draw_detections:${this.cameraId || "new"}`;
+  }
+
+  debugPreferenceKey() {
+    return `apriltag_debug_enabled:${this.cameraId || "new"}`;
+  }
+
+  renderDetectionOverlay() {
+    const frame = this.preview.querySelector(".camera-frame");
+    if (!frame) return;
+    frame.querySelectorAll(".detection-overlay").forEach(overlay => overlay.remove());
+    if (!this.drawDetections || !this.debugData?.has_frame) return;
+    const detections = this.debugData.detections || [];
+    if (!detections.length) return;
+    const image = frame.querySelector("img.preview");
+    if (!image) return;
+    if (!image.complete || !image.clientWidth || !image.clientHeight) {
+      if (!image.dataset.overlayLoadListener) {
+        image.dataset.overlayLoadListener = "true";
+        image.addEventListener("load", () => {
+          delete image.dataset.overlayLoadListener;
+          this.renderDetectionOverlay();
+        }, {once: true});
+      }
+      return;
+    }
+    const frameBounds = frame.getBoundingClientRect();
+    const imageBounds = image.getBoundingClientRect();
+    const width = this.debugData.frame_width;
+    const height = this.debugData.frame_height;
+    if (!width || !height) return;
+    const namespace = "http://www.w3.org/2000/svg";
+    const overlay = document.createElementNS(namespace, "svg");
+    overlay.classList.add("detection-overlay");
+    overlay.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    overlay.setAttribute("width", String(imageBounds.width));
+    overlay.setAttribute("height", String(imageBounds.height));
+    overlay.style.left = `${imageBounds.left - frameBounds.left}px`;
+    overlay.style.top = `${imageBounds.top - frameBounds.top}px`;
+    detections.forEach(detection => {
+      if (!Array.isArray(detection.corners_px) || detection.corners_px.length !== 4) return;
+      const polygon = document.createElementNS(namespace, "polygon");
+      polygon.setAttribute("points", detection.corners_px.map(point => point.join(",")).join(" "));
+      overlay.append(polygon);
+      const text = document.createElementNS(namespace, "text");
+      text.setAttribute("x", String(detection.corners_px[0][0]));
+      text.setAttribute("y", String(Math.max(20, detection.corners_px[0][1] - 7)));
+      text.textContent = `ID ${detection.id}`;
+      overlay.append(text);
+    });
+    frame.append(overlay);
+  }
+
+  async refreshDebug() {
+    if (!this.cameraId || this.debugPanel.hidden || this.debugLoading) return;
+    const cameraId = this.cameraId;
+    const requestId = ++this.debugRequestId;
+    this.debugLoading = true;
+    this.renderDebug();
+    try {
+      const debug = await this.request(`/api/cameras/${encodeURIComponent(cameraId)}/debug`);
+      if (this.cameraId === cameraId && requestId === this.debugRequestId) {
+        this.debugData = debug;
+      }
+    } catch (error) {
+      if (this.cameraId === cameraId && requestId === this.debugRequestId) {
+        this.debugData = {error: error.message};
+      }
+    } finally {
+      if (this.cameraId === cameraId && requestId === this.debugRequestId) {
+        this.debugLoading = false;
+        this.renderDebug();
+        this.renderDetectionOverlay();
+      }
+    }
+  }
+
+  renderDebug() {
+    if (!this.debugPanel || this.debugPanel.hidden) return;
+    this.debugContent.replaceChildren();
+    if (this.debugLoading && !this.debugData) {
+      this.renderDebugEmpty(this.text("cameraDebugLoading"));
+      this.debugStatus.textContent = "";
+      return;
+    }
+    if (this.debugData?.error) {
+      this.renderDebugEmpty(this.text("cameraDebugLoadFailed"));
+      this.debugStatus.textContent = "";
+      return;
+    }
+    if (!this.debugData?.has_frame) {
+      this.renderDebugEmpty(this.text("cameraDebugNoFrame"));
+      this.debugStatus.textContent = "";
+      return;
+    }
+    const detections = this.debugData.detections || [];
+    this.debugStatus.textContent = `${this.text("cameraDebugFrame", {
+      width: this.debugData.frame_width,
+      height: this.debugData.frame_height,
+    })} · ${this.text("cameraDebugDetectionCount", {count: detections.length})}`;
+    if (!detections.length) {
+      this.renderDebugEmpty(this.text("cameraDebugNoTags"));
+      return;
+    }
+    const scroll = document.createElement("div");
+    scroll.className = "camera-debug-table-scroll";
+    const table = document.createElement("table");
+    table.className = "camera-debug-table";
+    const headers = [
+      "cameraDebugId", "cameraDebugFamily", "cameraDebugEdge", "cameraDebugBounds",
+      "cameraDebugArea", "cameraDebugCoverage", "cameraDebugCenter", "cameraDebugMargin",
+      "cameraDebugHamming",
+    ];
+    const head = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+    headers.forEach(key => {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = this.text(key);
+      headerRow.append(cell);
+    });
+    head.append(headerRow);
+    const body = document.createElement("tbody");
+    detections.forEach(detection => {
+      const row = document.createElement("tr");
+      const values = [
+        detection.id,
+        detection.family,
+        `${detection.edge_px} px`,
+        `${detection.width_px} × ${detection.height_px} px`,
+        `${detection.area_px2} px²`,
+        `${detection.coverage_pct}%`,
+        `${detection.center_x_px}, ${detection.center_y_px}`,
+        detection.margin,
+        detection.hamming,
+      ];
+      values.forEach(value => {
+        const cell = document.createElement("td");
+        cell.textContent = String(value);
+        row.append(cell);
+      });
+      body.append(row);
+    });
+    table.append(head, body);
+    scroll.append(table);
+    this.debugContent.append(scroll);
+  }
+
+  renderDebugEmpty(message) {
+    const empty = document.createElement("p");
+    empty.className = "camera-debug-empty";
+    empty.textContent = message;
+    this.debugContent.append(empty);
   }
 
   fillForm(camera) {
@@ -220,7 +425,9 @@ export class CameraDetail {
       // filter. Slot views and ROIs are the authoritative assignment model.
       tag_ids: previous?.tag_ids || [],
       discovery_mode: previous?.discovery_mode || false,
-      family: previous?.family || "tag36h11",
+      // A warehouse has one printed tag family. Prefer its selected family so
+      // newly added cameras and edits stay aligned with the warehouse default.
+      family: config.warehouse?.family || previous?.family || "tagStandard41h12",
       threads: previous?.threads || 1,
       quad_decimate: previous?.quad_decimate || 1,
       refine_edges: previous?.refine_edges || false,
