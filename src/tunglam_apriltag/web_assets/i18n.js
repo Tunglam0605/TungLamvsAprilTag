@@ -33,6 +33,14 @@ const translations = {
     overviewWarehouse: "Lưới tổng quan kho",
     live: "Camera giám sát",
     liveHint: "Chỉ mở hình ảnh khi cần xem; tác vụ nhận diện vẫn chạy nền.",
+    cameraDisplayMode: "Chế độ hiển thị camera",
+    singleCameraView: "Một camera",
+    multiCameraView: "Nhiều camera",
+    previousCamera: "Camera trước",
+    nextCamera: "Camera tiếp theo",
+    cameraPosition: "{current} / {total}",
+    expandCameraView: "Mở rộng khu xem camera",
+    exitWideCameraView: "Thu gọn khu xem camera",
     warehouseMonitorHint: "Trạng thái vị trí được tổng hợp từ tất cả camera.",
     cameraManager: "Quản lý camera",
     cameraHint: "Kết nối, theo dõi trạng thái và thiết lập riêng từng camera.",
@@ -158,6 +166,14 @@ const translations = {
     overviewWarehouse: "Warehouse overview",
     live: "Monitoring cameras",
     liveHint: "Open video only when needed; detection continues in the background.",
+    cameraDisplayMode: "Camera display mode",
+    singleCameraView: "Single camera",
+    multiCameraView: "Multiple cameras",
+    previousCamera: "Previous camera",
+    nextCamera: "Next camera",
+    cameraPosition: "{current} / {total}",
+    expandCameraView: "Expand camera view",
+    exitWideCameraView: "Collapse camera view",
     warehouseMonitorHint: "Location state is aggregated from all cameras.",
     cameraManager: "Camera management",
     cameraHint: "Connect, monitor and configure each camera independently.",
@@ -270,6 +286,12 @@ export class I18n {
     document.documentElement.dataset.theme = this.theme;
     root.querySelectorAll("[data-i18n]").forEach(element => {
       element.textContent = this.text(element.dataset.i18n);
+    });
+    root.querySelectorAll("[data-i18n-aria-label]").forEach(element => {
+      element.setAttribute("aria-label", this.text(element.dataset.i18nAriaLabel));
+    });
+    root.querySelectorAll("[data-i18n-title]").forEach(element => {
+      element.title = this.text(element.dataset.i18nTitle);
     });
     document.querySelectorAll("[data-language-button]").forEach(languageButton => {
       languageButton.textContent = this.language === "vi" ? "EN" : "VI";

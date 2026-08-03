@@ -142,6 +142,7 @@ export class CameraStreams {
     frame.replaceChildren();
     const image = document.createElement("img");
     image.className = "preview";
+    image.draggable = false;
     image.alt = `${camera.label} ${this.text("liveStream")}`;
     image.src = this.streamUrl(camera.id);
     frame.append(image);

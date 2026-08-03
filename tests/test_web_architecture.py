@@ -121,17 +121,22 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     camera_access = (ASSET_ROOT / "camera-access.js").read_text(encoding="utf-8")
     camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
     camera_directory = (ASSET_ROOT / "camera-directory.js").read_text(encoding="utf-8")
+    overview_cameras = (ASSET_ROOT / "overview-camera-view.js").read_text(encoding="utf-8")
     warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
 
     assert 'from "./camera-access.js"' in app
     assert 'from "./camera-detail.js"' in app
     assert 'from "./camera-directory.js"' in app
+    assert 'from "./overview-camera-view.js"' in app
     assert 'from "./warehouse.js"' in app
     assert "export class CameraAccess" in camera_access
     assert "export class CameraDetail" in camera_detail
     assert "export class CameraDirectory" in camera_directory
+    assert "export class OverviewCameraView" in overview_cameras
     assert "export class WarehouseView" in warehouse
-    assert "prototype." not in app + camera_access + camera_detail + camera_directory + warehouse
+    assert "prototype." not in (
+        app + camera_access + camera_detail + camera_directory + overview_cameras + warehouse
+    )
     assert "window.openCamera" not in app + camera_detail
     assert "PAGE.replace" not in "".join(
         path.read_text(encoding="utf-8")
@@ -163,10 +168,29 @@ def test_webui_contract_supports_fault_and_processing_stale() -> None:
     assert "this.activeByHost = new WeakMap();" in streams
     assert "setActive(host, cameraId, active)" in streams
     assert "host.querySelectorAll(\"[data-camera-id]\")" in streams
-    assert "streams.suspend(overviewGrid);" in app
+    assert "overviewCameras.suspend();" in app
     assert 'if (viewName !== "camera") detail.suspendPreview();' in app
     assert "this.streams.suspend(this.preview);" in detail
     assert "this.streams.isActive(this.preview, item.id)" in detail
+
+
+def test_overview_camera_view_supports_carousel_grid_and_wide_modes() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    source = (ASSET_ROOT / "overview-camera-view.js").read_text(encoding="utf-8")
+
+    assert 'id="cameraLayoutControl"' in page
+    assert 'data-camera-layout="single"' in page
+    assert 'data-camera-layout="grid"' in page
+    assert 'id="overviewCarouselNav"' in page
+    assert 'id="overviewFullscreen"' in page
+    assert "move(direction)" in source
+    assert "setPointerCapture" in source
+    assert "% this.cameras.length" in source
+    assert "setExpanded(expanded)" in source
+    assert 'this.panel.classList.toggle("is-wide", expanded)' in source
+    assert ".camera-grid.camera-grid-single" in styles
+    assert "#overviewCameraPanel.is-wide" in styles
 
 
 def test_roi_has_one_state_machine_and_one_listener_per_action() -> None:

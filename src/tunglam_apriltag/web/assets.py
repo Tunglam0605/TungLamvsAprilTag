@@ -18,6 +18,7 @@ WEB_ASSETS = {
     "i18n.js": "text/javascript; charset=utf-8",
     "login.css": "text/css; charset=utf-8",
     "login.js": "text/javascript; charset=utf-8",
+    "overview-camera-view.js": "text/javascript; charset=utf-8",
     "warehouse.js": "text/javascript; charset=utf-8",
 }
 

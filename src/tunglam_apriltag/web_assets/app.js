@@ -4,6 +4,7 @@ import {CameraDetail} from "./camera-detail.js";
 import {CameraDirectory} from "./camera-directory.js";
 import {CameraStreams} from "./camera-stream.js";
 import {I18n} from "./i18n.js";
+import {OverviewCameraView} from "./overview-camera-view.js";
 import {WarehouseView} from "./warehouse.js";
 
 const state = {
@@ -59,6 +60,17 @@ const streams = new CameraStreams({
   getConfig: () => state.config,
   text,
   onOpenCamera: cameraId => navigate(`camera/${encodeURIComponent(cameraId)}`),
+});
+
+const overviewCameras = new OverviewCameraView({
+  panel: document.getElementById("overviewCameraPanel"),
+  grid: document.getElementById("overviewGrid"),
+  layoutControl: document.getElementById("cameraLayoutControl"),
+  carouselNavigation: document.getElementById("overviewCarouselNav"),
+  carouselPosition: document.getElementById("overviewCarouselPosition"),
+  fullscreenButton: document.getElementById("overviewFullscreen"),
+  streams,
+  text,
 });
 
 const directory = new CameraDirectory({
@@ -157,11 +169,10 @@ function renderOverview() {
     const selected = button.dataset.overviewMode === state.overviewMode;
     button.setAttribute("aria-pressed", String(selected));
   });
-  const overviewGrid = document.getElementById("overviewGrid");
   if (!showCameras || state.route !== "overview") {
-    streams.suspend(overviewGrid);
+    overviewCameras.suspend();
   } else {
-    streams.renderGrid(overviewGrid, state.status.cameras || []);
+    overviewCameras.render(state.status.cameras || []);
   }
   if (!showCameras) {
     warehouse.renderOverview(state.status.warehouse);
@@ -246,6 +257,7 @@ function applyLanguage() {
   );
   document.getElementById("refreshButton").setAttribute("aria-label", text("refresh"));
   directory.invalidate();
+  overviewCameras.applyLanguage();
   if (state.route === "warehouse") warehouse.renderEditor();
   detail.applyLanguage();
   cameraAccess.applyLanguage();

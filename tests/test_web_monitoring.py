@@ -945,6 +945,10 @@ class TestWebUi:
         assert "/stream.mjpg" in stream_source
         assert "activeByHost" in stream_source
 
+        overview_asset = load_asset("overview-camera-view.js")
+        assert overview_asset is not None
+        assert "export class OverviewCameraView" in overview_asset[0].decode("utf-8")
+
     def test_authenticated_config_save_restarts_empty_worker_set(
         self,
         tmp_path: pathlib.Path,

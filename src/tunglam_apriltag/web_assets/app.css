@@ -322,6 +322,29 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .camera-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 410px), 1fr)); gap: 16px; }
+.camera-view-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.camera-layout-control { width: auto; margin: 0; }
+.camera-layout-control .icon-button { width: 44px; min-width: 44px; padding: 0; }
+.camera-carousel-nav { display: flex; align-items: center; gap: 8px; }
+.camera-carousel-position { min-width: 48px; color: var(--muted); font-size: 12px; font-weight: 800; text-align: center; }
+.camera-grid.camera-grid-single { grid-template-columns: minmax(0, 1fr); touch-action: pan-y; }
+.camera-grid.camera-grid-single .camera-card { width: 100%; max-width: 1380px; margin-inline: auto; }
+.camera-grid.camera-grid-single .camera-frame { min-height: min(62dvh, 720px); }
+#overviewCameraPanel.is-wide {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: clamp(16px, 3vw, 38px);
+  background: var(--background);
+  overflow: auto;
+}
+body.camera-wall-expanded { overflow: hidden; }
+#overviewCameraPanel.is-wide .section-heading { margin: 0; }
+#overviewCameraPanel.is-wide .camera-grid { min-height: calc(100dvh - 150px); }
+#overviewCameraPanel.is-wide .camera-grid.camera-grid-single .camera-frame { min-height: min(72dvh, 860px); }
 .camera-card {
   min-width: 0;
   overflow: hidden;
@@ -752,7 +775,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .section-heading { align-items: stretch; flex-direction: column; }
   .section-heading > .button { width: 100%; }
   .segmented-control { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .camera-view-actions { justify-content: space-between; }
+  .camera-layout-control { display: inline-flex; width: auto; }
+  .camera-carousel-nav { margin-left: auto; }
   .camera-grid { grid-template-columns: 1fr; }
+  .camera-grid.camera-grid-single .camera-frame { min-height: 260px; }
+  #overviewCameraPanel.is-wide { padding: 14px; }
+  #overviewCameraPanel.is-wide .camera-grid.camera-grid-single .camera-frame { min-height: min(66dvh, 620px); }
   .camera-frame, .detail-preview-panel .camera-frame { min-height: 210px; }
   .camera-detail-layout { display: flex; flex-direction: column; }
   .camera-detail-layout.creating-camera { justify-content: flex-start; }
