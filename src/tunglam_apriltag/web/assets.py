@@ -11,6 +11,7 @@ WEB_ASSETS = {
     "app.js": "text/javascript; charset=utf-8",
     "camera-directory.js": "text/javascript; charset=utf-8",
     "camera-detail.js": "text/javascript; charset=utf-8",
+    "detection-overlay.js": "text/javascript; charset=utf-8",
     "camera-stream.js": "text/javascript; charset=utf-8",
     "camera-access.js": "text/javascript; charset=utf-8",
     "apriltag-families.png": "image/png",

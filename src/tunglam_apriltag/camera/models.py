@@ -16,8 +16,9 @@ class CameraConfig:
     label: str
     zone: str
     source: str
-    width: int = 1280
-    height: int = 720
+    resolution_mode: str = "auto"
+    width: int = 3840
+    height: int = 2160
     fps: int = 15
     enabled: bool = True
     tag_ids: tuple[int, ...] = ()
@@ -68,6 +69,8 @@ class CameraSnapshot:
     debug_detections: tuple[dict[str, Any], ...] = ()
     frame_width: int = 0
     frame_height: int = 0
+    source_width: int = 0
+    source_height: int = 0
 
 
 @dataclasses.dataclass(frozen=True)

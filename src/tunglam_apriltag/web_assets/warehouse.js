@@ -26,6 +26,7 @@ export class WarehouseView {
     this.familyName = document.getElementById("warehouseFamilyName");
     this.familyCapacity = document.getElementById("warehouseFamilyCapacity");
     this.familyLimit = document.getElementById("warehouseFamilyLimit");
+    this.gridConstraint = document.getElementById("warehouseGridConstraint");
     this.count = document.getElementById("warehouseCount");
     this.notice = document.getElementById("warehouseNotice");
     this.saveButton = document.getElementById("warehouseSave");
@@ -40,6 +41,9 @@ export class WarehouseView {
       }
     });
     this.family.addEventListener("change", () => this.changeFamily());
+    [this.rows, this.columns, this.start].forEach(input => {
+      input.addEventListener("input", () => this.updateGridConstraint());
+    });
     this.name.addEventListener("input", () => this.renderWarehouseName());
     this.form.addEventListener("submit", event => this.save(event));
   }
@@ -50,7 +54,7 @@ export class WarehouseView {
       family: FALLBACK_FAMILY.name,
       rows: 0,
       columns: 0,
-      start_tag_id: 1,
+      start_tag_id: 0,
       cells: [],
     };
     this.name.value = warehouse.name || this.text("warehouseDefaultName");
@@ -58,7 +62,7 @@ export class WarehouseView {
     this.populateFamilies(warehouse.family || FALLBACK_FAMILY.name);
     this.rows.value = warehouse.rows || 4;
     this.columns.value = warehouse.columns || 6;
-    this.start.value = warehouse.start_tag_id ?? 1;
+    this.start.value = warehouse.start_tag_id ?? 0;
     this.renderFamilySummary();
     this.notice.textContent = "";
     if (!warehouse.rows || !warehouse.columns) {
@@ -111,6 +115,7 @@ export class WarehouseView {
     this.familySample.src = `/assets/apriltag-sample-${family.name}.png`;
     this.familySample.alt = this.text("warehouseFamilySampleAlt", {family: family.name});
     this.start.max = String(family.maximum_id);
+    this.updateGridConstraint();
     this.grid.querySelectorAll("[data-warehouse-cell]").forEach(input => {
       input.max = String(family.maximum_id);
     });
@@ -126,6 +131,48 @@ export class WarehouseView {
   renderWarehouseName() {
     const name = this.name.value.trim();
     this.displayName.textContent = name ? ` - ${name}` : "";
+  }
+
+  updateGridConstraint() {
+    const family = this.selectedFamily();
+    const startValue = Number(this.start.value);
+    const start = Number.isInteger(startValue) && startValue >= 0
+      ? Math.min(startValue, family.maximum_id)
+      : 0;
+    const availableIds = Math.max(0, family.maximum_id - start + 1);
+    const limit = Math.min(family.grid_limit, availableIds);
+    const rows = Number(this.rows.value);
+    const columns = Number(this.columns.value);
+    const validRows = Number.isInteger(rows) && rows > 0 ? rows : 1;
+    const validColumns = Number.isInteger(columns) && columns > 0 ? columns : 1;
+    const maximumRows = Math.max(1, Math.floor(limit / validColumns));
+    const maximumColumns = Math.max(1, Math.floor(limit / validRows));
+    this.rows.max = String(maximumRows);
+    this.columns.max = String(maximumColumns);
+    const count = Number.isInteger(rows) && Number.isInteger(columns) && rows > 0 && columns > 0
+      ? rows * columns
+      : 0;
+    const exceeded = count > limit;
+    this.gridConstraint.classList.toggle("is-invalid", exceeded);
+    this.gridConstraint.textContent = exceeded
+      ? this.text("warehouseGridUsageExceeded", {
+        count: this.formatNumber(count),
+        limit: this.formatNumber(limit),
+        over: this.formatNumber(count - limit),
+        rows: this.formatNumber(validRows),
+        columns: this.formatNumber(validColumns),
+        maximumRows: this.formatNumber(maximumRows),
+        maximumColumns: this.formatNumber(maximumColumns),
+      })
+      : this.text("warehouseGridUsage", {
+        count: this.formatNumber(count),
+        limit: this.formatNumber(limit),
+        start: this.formatNumber(start),
+        rows: this.formatNumber(validRows),
+        columns: this.formatNumber(validColumns),
+        maximumRows: this.formatNumber(maximumRows),
+        maximumColumns: this.formatNumber(maximumColumns),
+      });
   }
 
   renderOverview(warehouseStatus) {
@@ -154,7 +201,11 @@ export class WarehouseView {
       states.forEach((state, columnIndex) => {
         const cell = row.insertCell();
         cell.className = this.stateClass(state);
-        cell.textContent = this.stateLabel(state);
+        this.renderStateContent(
+          cell,
+          state,
+          warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
+        );
         cell.tabIndex = 0;
         cell.role = "button";
         cell.addEventListener("click", () => this.showSlotDetail(rowIndex + 1, columnIndex + 1));
@@ -175,17 +226,21 @@ export class WarehouseView {
     this.grid.querySelectorAll("[data-position]").forEach(cell => {
       const [row, column] = cell.dataset.position.split(":").map(Number);
       const state = matrix[row - 1]?.[column - 1] || "UNKNOWN";
+      const age = warehouseStatus.state_age_s?.[row - 1]?.[column - 1];
       cell.classList.remove(...STATE_CLASSES);
       cell.classList.add(this.stateClass(state));
       const label = cell.querySelector(".cell-state");
       if (label) label.textContent = this.stateLabel(state);
+      this.updateEmptyDuration(cell.querySelector(".cell-state-content"), state, age);
     });
   }
 
   buildGrid(overrides = {}) {
-    const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, 50);
-    const columns = this.numberValue(this.columns, this.text("warehouseColumns"), 1, 50);
     const family = this.selectedFamily();
+    const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, family.grid_limit);
+    const columns = this.numberValue(
+      this.columns, this.text("warehouseColumns"), 1, family.grid_limit,
+    );
     const start = this.numberValue(this.start, this.text("warehouseStart"), 0, family.maximum_id);
     this.validateWarehouseRange(rows, columns, start, family);
 
@@ -216,10 +271,13 @@ export class WarehouseView {
         const inputId = `warehouseCell-${rowNumber}-${column}`;
         label.htmlFor = inputId;
         label.append(document.createTextNode(`H${rowNumber} · C${column}`));
+        const stateContent = document.createElement("span");
+        stateContent.className = "cell-state-content";
         const state = document.createElement("span");
         state.className = "cell-state";
         state.textContent = this.text("unknown");
-        label.append(state);
+        stateContent.append(state);
+        label.append(stateContent);
         const input = document.createElement("input");
         input.id = inputId;
         input.type = "number";
@@ -265,9 +323,11 @@ export class WarehouseView {
   }
 
   payload() {
-    const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, 50);
-    const columns = this.numberValue(this.columns, this.text("warehouseColumns"), 1, 50);
     const family = this.selectedFamily();
+    const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, family.grid_limit);
+    const columns = this.numberValue(
+      this.columns, this.text("warehouseColumns"), 1, family.grid_limit,
+    );
     const start = this.numberValue(this.start, this.text("warehouseStart"), 0, family.maximum_id);
     this.validateWarehouseRange(rows, columns, start, family);
     const inputs = [...this.grid.querySelectorAll("[data-warehouse-cell]")];
@@ -319,7 +379,9 @@ export class WarehouseView {
     if (start + positions - 1 > family.maximum_id) {
       throw new Error(this.text("warehouseIdRangeExceeded", {
         family: family.name,
-        max: this.formatNumber(family.maximum_id),
+        start: this.formatNumber(start),
+        available: this.formatNumber(family.maximum_id - start + 1),
+        count: this.formatNumber(positions),
       }));
     }
   }
@@ -345,6 +407,40 @@ export class WarehouseView {
       OCCUPIED_CANDIDATE: "occupiedCandidate",
       UNKNOWN: "unknown",
     }[state] || "unknown");
+  }
+
+  formatDuration(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const remainingSeconds = total % 60;
+    return [hours, minutes, remainingSeconds]
+      .map(value => String(value).padStart(2, "0"))
+      .join(":");
+  }
+
+  renderStateContent(cell, state, age) {
+    const content = document.createElement("span");
+    content.className = "warehouse-state-content";
+    const label = document.createElement("span");
+    label.className = "warehouse-state-label";
+    label.textContent = this.stateLabel(state);
+    content.append(label);
+    this.updateEmptyDuration(content, state, age);
+    cell.replaceChildren(content);
+  }
+
+  updateEmptyDuration(content, state, age) {
+    if (!content) return;
+    content.querySelector(".empty-duration")?.remove();
+    if (state !== "EMPTY" || age == null || !Number.isFinite(Number(age))) return;
+    const duration = this.formatDuration(age);
+    const timer = document.createElement("span");
+    timer.className = "empty-duration";
+    timer.textContent = duration;
+    timer.title = this.text("emptyDuration", {duration});
+    timer.setAttribute("aria-label", timer.title);
+    content.append(timer);
   }
 
   async showSlotDetail(row, column) {

@@ -14,6 +14,7 @@
   --warning: #fbbf24;
   --danger: #f87171;
   --danger-strong: #ef4444;
+  --notification: #b91c1c;
   --glow-line: rgba(52, 211, 153, .78);
   --glow-medium: rgba(52, 211, 153, .28);
   --glow-soft: rgba(52, 211, 153, .13);
@@ -48,6 +49,7 @@
   --warning: #a16207;
   --danger: #b91c1c;
   --danger-strong: #991b1b;
+  --notification: #991b1b;
   --glow-line: rgba(16, 185, 129, .62);
   --glow-medium: rgba(16, 185, 129, .2);
   --glow-soft: rgba(16, 185, 129, .09);
@@ -158,6 +160,42 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.8;
+}
+.navigation-icon {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+}
+.event-notification-badge {
+  position: absolute;
+  z-index: 1;
+  top: -9px;
+  right: -13px;
+  display: grid;
+  min-width: 19px;
+  height: 19px;
+  place-items: center;
+  padding: 0 5px;
+  border: 2px solid var(--surface-strong);
+  border-radius: 999px;
+  background: var(--notification);
+  color: #ffffff;
+  font: 800 10px/1 "Fira Code", Consolas, monospace;
+  box-shadow: 0 2px 7px color-mix(in srgb, var(--notification) 40%, transparent);
+  pointer-events: none;
+}
+.event-notification-badge[hidden] { display: none; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  margin: -1px;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
 }
 .sidebar-footer {
   display: grid;
@@ -415,10 +453,11 @@ body.camera-wall-expanded { overflow: hidden; }
 }
 .detection-overlay text {
   fill: #ecfdf5;
-  font: 700 18px "Fira Code", Consolas, monospace;
+  font-family: "Fira Code", Consolas, monospace;
+  font-weight: 700;
   paint-order: stroke;
   stroke: rgba(2, 6, 23, .92);
-  stroke-width: 5px;
+  stroke-width: var(--detection-label-stroke, 2px);
   stroke-linejoin: round;
 }
 .idle-preview { display: grid; max-width: 310px; justify-items: center; gap: 7px; padding: 28px 18px; color: var(--camera-frame-muted); text-align: center; }
@@ -542,6 +581,10 @@ body.camera-wall-expanded { overflow: hidden; }
 }
 .camera-debug-table td { color: var(--text); font-family: "Fira Code", Consolas, monospace; }
 .camera-debug-table td:first-child { color: var(--accent); font-weight: 800; }
+.camera-debug-table .camera-debug-hamming { font-weight: 800; }
+.camera-debug-table .camera-debug-hamming.is-clean { color: var(--accent); }
+.camera-debug-table .camera-debug-hamming.is-corrected { color: var(--warning); }
+.camera-debug-table .camera-debug-hamming.is-warning { color: var(--danger); }
 .camera-detail-layout.creating-camera {
   grid-template-columns: minmax(0, 860px);
   justify-content: center;
@@ -609,6 +652,8 @@ body.camera-wall-expanded { overflow: hidden; }
 .switch-row span { display: grid; }
 .switch-row strong { font-size: 13px; }
 .switch-row small { color: var(--muted); font-size: 11px; }
+.profile-settings { margin: -4px 0 13px 28px; }
+.profile-settings .field { margin-bottom: 0; }
 .camera-editor > .button + .button { margin-top: 9px; }
 .form-notice { min-height: 20px; margin: 9px 0 0; color: var(--danger); font-size: 12px; }
 .roi-canvas { touch-action: none; cursor: crosshair; }
@@ -657,6 +702,8 @@ body.camera-wall-expanded { overflow: hidden; }
   justify-content: space-between;
   gap: 8px;
 }
+.warehouse-grid-constraint { grid-column: 1 / -1; margin: 0; }
+.warehouse-grid-constraint.is-invalid { color: var(--danger); }
 .warehouse-settings .field { margin: 0; }
 .warehouse-settings .field input { min-height: 44px; }
 .warehouse-settings-actions {
@@ -809,7 +856,9 @@ body.camera-wall-expanded { overflow: hidden; }
 .warehouse-table td, .warehouse-status-table td { min-width: 92px; padding: 8px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-soft); text-align: center; }
 .warehouse-table td label { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 5px; color: var(--muted); font-size: 9px; font-weight: 800; }
 .warehouse-table td input { width: 100%; min-height: 36px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: 700 13px "Fira Code", Consolas, monospace; }
+.cell-state-content, .warehouse-state-content { display: inline-grid; min-width: 8ch; place-items: center; gap: 3px; }
 .cell-state { font-size: 8px; }
+.empty-duration { min-width: 8ch; color: currentColor; font: 700 11px/1.2 "Fira Code", Consolas, monospace; letter-spacing: 0; opacity: .85; white-space: nowrap; }
 .warehouse-status-table td { height: 70px; font-size: 12px; font-weight: 800; }
 .warehouse-table td.empty, .warehouse-status-table td.empty { border-color: var(--accent); background: rgba(16, 185, 129, .14); color: #34d399; box-shadow: var(--glow-shadow-soft); }
 .warehouse-table td.occupied, .warehouse-status-table td.occupied { border-color: #f97316; background: rgba(249, 115, 22, .12); color: #fb923c; }
@@ -818,20 +867,50 @@ body.camera-wall-expanded { overflow: hidden; }
 .warehouse-table td.unknown, .warehouse-status-table td.unknown { color: var(--muted); }
 .slot-detail { margin-top: 12px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; color: var(--muted); font-size: 13px; }
 
-.event-list { overflow: hidden; box-shadow: none; }
-.event-row { display: grid; grid-template-columns: minmax(160px, .7fr) minmax(220px, 1fr) auto; gap: 18px; align-items: center; padding: 13px 16px; border-bottom: 1px solid var(--border-soft); }
-.event-row:last-child { border-bottom: 0; }
-.event-row time, .event-row span { color: var(--muted); font-size: 12px; }
-.event-row strong { color: var(--accent); font: 700 12px "Fira Code", Consolas, monospace; }
+.event-filters { display: flex; max-width: 1240px; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.event-filter { display: inline-flex; min-height: 44px; align-items: center; gap: 9px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; font-weight: 750; }
+.event-filter strong { min-width: 22px; padding: 2px 6px; border-radius: 4px; background: var(--surface-strong); color: var(--text); font: 700 11px "Fira Code", Consolas, monospace; text-align: center; }
+.event-filter[aria-pressed="true"] { border-color: var(--accent); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.event-filter:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
+.event-list { display: grid; max-width: 1240px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.event-group { display: grid; gap: 12px; padding: 15px 16px; border-bottom: 1px solid var(--border-soft); border-left: 4px solid var(--border); }
+.event-group:last-child { border-bottom: 0; }
+.event-group.is-attention { border-left-color: #f97316; }
+.event-group.is-recovery { border-left-color: #10b981; }
+.event-group.is-info { border-left-color: #60a5fa; }
+.event-group-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.event-group-heading { display: grid; min-width: 0; gap: 5px; }
+.event-group-heading h3 { margin: 0; color: var(--text); font-size: 15px; line-height: 1.35; }
+.event-severity { width: fit-content; color: var(--muted); font-size: 10px; font-weight: 800; text-transform: uppercase; }
+.event-group.is-attention .event-severity { color: #fb923c; }
+.event-group.is-recovery .event-severity { color: #34d399; }
+.event-group.is-info .event-severity { color: #60a5fa; }
+.event-time { display: grid; gap: 2px; }
+.event-clock { color: var(--text); font: 700 13px "Fira Code", Consolas, monospace; }
+.event-date { color: var(--muted); font-size: 11px; }
+.event-group-body { display: grid; grid-template-columns: max-content minmax(220px, 1fr) max-content; align-items: center; gap: 12px 18px; }
+.event-change { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.event-state { padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 11px; font-weight: 800; white-space: nowrap; }
+.event-state.previous { color: var(--muted); }
+.event-state.is-empty { border-color: #10b981; color: #34d399; }
+.event-state.is-occupied { border-color: #f97316; color: #fb923c; }
+.event-state.is-fault { border-color: #ef4444; color: #fca5a5; }
+.event-arrow { color: var(--muted); font: 700 13px "Fira Code", Consolas, monospace; }
+.event-evidence { min-width: 0; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.event-confidence { color: var(--text); font: 700 11px "Fira Code", Consolas, monospace; }
+.event-target-details { border-top: 1px solid var(--border-soft); }
+.event-target-details summary { min-height: 44px; padding-top: 10px; color: var(--accent); cursor: pointer; font-size: 12px; font-weight: 750; }
+.event-target-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.event-target-details .event-target-list { padding-bottom: 2px; }
+.event-target-list span { padding: 3px 7px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-soft); color: var(--text); font: 700 10px "Fira Code", Consolas, monospace; }
 
 .metric,
 .camera-editor,
 .detail-preview-panel,
 .camera-debug-panel,
-.warehouse-settings,
-.warehouse-board,
-.warehouse-monitor,
-.event-list {
+  .warehouse-settings,
+  .warehouse-board,
+  .warehouse-monitor {
   transition: transform .2s ease-out, border-color .2s ease-out, box-shadow .2s ease-out;
 }
 
@@ -844,8 +923,7 @@ body.camera-wall-expanded { overflow: hidden; }
   .camera-debug-panel:hover,
   .warehouse-settings:hover,
   .warehouse-board:hover,
-  .warehouse-monitor:hover,
-  .event-list:hover {
+  .warehouse-monitor:hover {
     transform: translateY(-3px);
     border-color: color-mix(in srgb, var(--accent) 72%, var(--border));
     box-shadow: var(--glow-shadow);
@@ -881,7 +959,7 @@ body.camera-wall-expanded { overflow: hidden; }
 @media (max-width: 900px) {
   :root { --sidebar-width: 76px; }
   .brand-logo { width: 54px; object-fit: cover; object-position: left; }
-  .brand-block strong, .brand-block span, .navigation span, .logout-button { display: none; }
+  .brand-block strong, .brand-block span, .navigation span[data-i18n], .logout-button { display: none; }
   .navigation button { justify-content: center; padding-inline: 8px; }
   .navigation svg { width: 21px; height: 21px; }
   .sidebar-footer { justify-items: center; }
@@ -908,7 +986,7 @@ body.camera-wall-expanded { overflow: hidden; }
   .brand-block, .sidebar-footer { display: none; }
   .navigation { grid-template-columns: repeat(4, 1fr); gap: 3px; }
   .navigation button { min-height: 54px; flex-direction: column; gap: 1px; padding: 4px; font-size: 10px; }
-  .navigation span { display: block; }
+  .navigation span[data-i18n] { display: block; }
   .workspace { min-width: 0; margin-left: 0; padding-bottom: 74px; }
   .topbar {
     position: static;
@@ -1045,7 +1123,13 @@ body.camera-wall-expanded { overflow: hidden; }
   }
   .warehouse-table,
   .warehouse-status-table { min-width: 560px; }
-  .event-row { grid-template-columns: 1fr; gap: 3px; }
+  .event-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .event-filter { justify-content: space-between; }
+  .event-group { padding: 13px 12px; }
+  .event-group-header { align-items: flex-start; }
+  .event-group-heading h3 { font-size: 14px; }
+  .event-group-body { grid-template-columns: 1fr; gap: 8px; }
+  .event-time { flex: 0 0 auto; text-align: right; }
   .toast { right: 16px; bottom: 82px; }
   body { font-size: 16px; }
 }
@@ -1096,5 +1180,4 @@ body.camera-wall-expanded { overflow: hidden; }
   .warehouse-settings:hover,
   .warehouse-board:hover,
   .warehouse-monitor:hover,
-  .event-list:hover { transform: none; }
 }

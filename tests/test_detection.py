@@ -223,6 +223,8 @@ class TestCameraSimulated:
 
         assert "-timeout" in command
         assert "-rw_timeout" not in command
+        assert command[command.index("-hwaccel") + 1] == "auto"
+        assert command.index("-hwaccel") < command.index("-i")
 
     def test_ffmpeg_rtsp_uses_stream_resolution_when_requested_size_is_higher(
         self, monkeypatch: pytest.MonkeyPatch
@@ -243,6 +245,27 @@ class TestCameraSimulated:
         )
 
         assert camera._resolve_output_resolution() == (1920, 1080)  # noqa: SLF001
+
+    def test_ffmpeg_rtsp_auto_mode_uses_native_stream_resolution(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class Result:
+            stdout = "4096x2160\n"
+
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which",
+            lambda name: "C:/tools/ffprobe.exe" if name == "ffprobe" else None,
+        )
+        monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: Result())
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream",
+            width=3840,
+            height=2160,
+            fps=5,
+            prefer_native_resolution=True,
+        )
+
+        assert camera._resolve_output_resolution() == (4096, 2160)  # noqa: SLF001
 
 
 # ---------------------------------------------------------------------------

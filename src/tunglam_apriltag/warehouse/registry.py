@@ -118,7 +118,7 @@ class SlotRegistry:
             views = tuple(
                 SlotCameraView(camera.camera_id)
                 for camera in camera_items
-                if camera.accepts(tag_id)
+                if getattr(camera, "enabled", True) and camera.accepts(tag_id)
             )
             slots.append(
                 SlotConfig(

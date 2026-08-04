@@ -25,7 +25,7 @@ class WarehouseConfig:
 
     rows: int = 0
     columns: int = 0
-    start_tag_id: int = 1
+    start_tag_id: int = 0
     cells: tuple[WarehouseCell, ...] = ()
     name: str = DEFAULT_WAREHOUSE_NAME
     family: str = DEFAULT_TAG_FAMILY

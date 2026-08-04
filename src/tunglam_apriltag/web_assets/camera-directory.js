@@ -12,6 +12,7 @@ export class CameraDirectory {
       camera.id,
       camera.label,
       camera.zone,
+      camera.resolution_mode,
       camera.width,
       camera.height,
       camera.fps,
@@ -71,11 +72,18 @@ export class CameraDirectory {
       processing_stale: "processingStaleState",
       stopped: "stoppedState",
     }[state] || "offlineState");
-    card.querySelector("[data-directory-rate]").textContent = this.text("resolutionAndFps", {
-      width: camera.width,
-      height: camera.height,
-      fps: Number(runtime?.fps || camera.fps).toFixed(1),
-    });
+    const fps = Number(runtime?.fps || camera.fps).toFixed(1);
+    const automatic = camera.resolution_mode !== "manual";
+    const actualWidth = Number(runtime?.source_width || 0);
+    const actualHeight = Number(runtime?.source_height || 0);
+    card.querySelector("[data-directory-rate]").textContent = automatic
+      ? this.text(
+        actualWidth && actualHeight
+          ? "automaticResolutionAndFps"
+          : "automaticResolutionPending",
+        {width: actualWidth, height: actualHeight, fps},
+      )
+      : this.text("resolutionAndFps", {width: camera.width, height: camera.height, fps});
     card.querySelector("[data-directory-ids]").textContent = this.text("allIds");
     card.querySelector("button").textContent = this.text("edit");
   }

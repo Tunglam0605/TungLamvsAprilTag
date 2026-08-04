@@ -62,9 +62,6 @@ class SlotStateEngine:
                 view.camera_id for view in slot.views if view.camera_id in healthy_camera_ids
             )
             evidence = self._fresh_evidence(slot.slot_id, relevant, observation.processed_at)
-            if relevant and len(evidence) != len(relevant):
-                return self._current_or_snapshot(slot.slot_id, observation.processed_at, relevant)
-
             signature = self._signature(evidence)
             if signature == self._last_applied_signatures.get(slot.slot_id):
                 return self._current_or_snapshot(slot.slot_id, observation.processed_at, relevant)
@@ -77,7 +74,19 @@ class SlotStateEngine:
             if not new_evidence and relevant:
                 return self._current_or_snapshot(slot.slot_id, observation.processed_at, relevant)
 
-            fused = self._aggregate(new_evidence)
+            new_visible = self._visible_evidence(new_evidence)
+            any_visible = self._visible_evidence(evidence)
+            if new_visible:
+                # Seeing the expected tag is positive evidence from one healthy
+                # camera.  It must recover a slot without waiting for slower
+                # cameras to produce a frame in the same freshness window.
+                fused = self._aggregate(new_visible)
+            elif len(evidence) != len(relevant) or any_visible:
+                # Missing-tag evidence is only safe when every currently
+                # healthy camera has supplied a fresh frame and none sees it.
+                return self._current_or_snapshot(slot.slot_id, observation.processed_at, relevant)
+            else:
+                fused = self._aggregate(new_evidence)
             current = self._fsms[slot.slot_id].apply(
                 (fused,) if fused is not None else (),
                 healthy_camera_ids=relevant,
@@ -100,6 +109,16 @@ class SlotStateEngine:
         transitions: list[SlotTransition] = []
         with self._lock:
             for slot, _view in self.registry.views_for_camera(camera_id):
+                # A reconnect can recreate a worker and restart its frame
+                # sequence at one. Discard its previous evidence so the first
+                # post-reconnect frame is never rejected as an old frame.
+                self._evidence[slot.slot_id].pop(camera_id, None)
+                self._last_applied_signatures.pop(slot.slot_id, None)
+                self._applied_evidence_ids[slot.slot_id] = {
+                    identity
+                    for identity in self._applied_evidence_ids[slot.slot_id]
+                    if identity[0] != camera_id
+                }
                 relevant = tuple(
                     view.camera_id for view in slot.views if view.camera_id in healthy_camera_ids
                 )
@@ -160,13 +179,7 @@ class SlotStateEngine:
     def _aggregate(self, evidence: tuple[SlotObservation, ...]) -> SlotObservation | None:
         if not evidence:
             return None
-        visible = tuple(
-            item
-            for item in evidence
-            if item.visible
-            and item.decision_margin is not None
-            and item.decision_margin >= self.policy.minimum_decision_margin
-        )
+        visible = self._visible_evidence(evidence)
         selected = max(
             visible or evidence,
             key=lambda item: (item.processed_at, item.camera_id, item.frame_sequence),
@@ -174,6 +187,17 @@ class SlotStateEngine:
         if visible:
             return selected
         return dataclasses.replace(selected, visible=False, decision_margin=None)
+
+    def _visible_evidence(
+        self, evidence: tuple[SlotObservation, ...]
+    ) -> tuple[SlotObservation, ...]:
+        return tuple(
+            item
+            for item in evidence
+            if item.visible
+            and item.decision_margin is not None
+            and item.decision_margin >= self.policy.minimum_decision_margin
+        )
 
     @staticmethod
     def _unassigned_state(slot_id: str) -> SlotState:
@@ -184,6 +208,7 @@ class SlotStateEngine:
             confidence=0.0,
             reason="camera_unassigned",
             changed_at=0.0,
+            stable_changed_at=0.0,
             last_observation_at=None,
             observation_age_ms=None,
             source_camera_ids=(),

@@ -137,7 +137,8 @@ class WarehouseEventStore:
         try:
             with self._reader_lock:
                 rows = self._reader_connection.execute(
-                    """SELECT observed_at, camera_id, camera_label, zone, tag_id, decision_margin
+                    """SELECT id, observed_at, camera_id, camera_label, zone,
+                              tag_id, decision_margin
                        FROM observation_events ORDER BY observed_at DESC LIMIT ?""",
                     (safe_limit,),
                 ).fetchall()
@@ -146,6 +147,7 @@ class WarehouseEventStore:
             return []
         return [
             {
+                "id": event_id,
                 "observed_at": observed_at,
                 "camera_id": camera_id,
                 "camera_label": label,
@@ -153,7 +155,7 @@ class WarehouseEventStore:
                 "tag_id": tag_id,
                 "decision_margin": round(margin, 1),
             }
-            for observed_at, camera_id, label, zone, tag_id, margin in rows
+            for event_id, observed_at, camera_id, label, zone, tag_id, margin in rows
         ]
 
     def events(self, event_type: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
@@ -168,16 +170,17 @@ class WarehouseEventStore:
                 if "slot" in selected:
                     events.extend(
                         {
+                            "id": row[0],
                             "type": "slot",
-                            "occurred_at": row[0],
-                            "slot_id": row[1],
-                            "old_state": row[2],
-                            "new_state": row[3],
-                            "confidence": row[4],
-                            "reason": row[5],
+                            "occurred_at": row[1],
+                            "slot_id": row[2],
+                            "old_state": row[3],
+                            "new_state": row[4],
+                            "confidence": row[5],
+                            "reason": row[6],
                         }
                         for row in self._reader_connection.execute(
-                            "SELECT occurred_at,slot_id,old_state,new_state,confidence,reason "
+                            "SELECT id,occurred_at,slot_id,old_state,new_state,confidence,reason "
                             "FROM slot_state_events ORDER BY occurred_at DESC LIMIT ?",
                             (safe_limit,),
                         )
@@ -185,15 +188,16 @@ class WarehouseEventStore:
                 if "camera" in selected:
                     events.extend(
                         {
+                            "id": row[0],
                             "type": "camera",
-                            "occurred_at": row[0],
-                            "camera_id": row[1],
-                            "old_state": row[2],
-                            "new_state": row[3],
-                            "reason": row[4],
+                            "occurred_at": row[1],
+                            "camera_id": row[2],
+                            "old_state": row[3],
+                            "new_state": row[4],
+                            "reason": row[5],
                         }
                         for row in self._reader_connection.execute(
-                            "SELECT occurred_at,camera_id,old_state,new_state,reason "
+                            "SELECT id,occurred_at,camera_id,old_state,new_state,reason "
                             "FROM camera_health_events ORDER BY occurred_at DESC LIMIT ?",
                             (safe_limit,),
                         )

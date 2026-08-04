@@ -55,8 +55,9 @@ label = "Cổng A"
 zone = "Cổng nhập hàng"
 # Placeholder only: keep real RTSP credentials in uncommitted monitoring.toml.
 source = "rtsp://user:password@camera-ip:554/stream1"
-width = 1280
-height = 720
+resolution_mode = "auto"
+width = 3840
+height = 2160
 fps = 15
 enabled = true
 # Every detected tag is routed through the slot registry and its camera views.

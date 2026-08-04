@@ -1,3 +1,5 @@
+import {renderDetectionOverlay} from "./detection-overlay.js";
+
 const FULL_FRAME = Object.freeze({x: 0, y: 0, width: 1, height: 1});
 
 export class CameraDetail {
@@ -59,6 +61,8 @@ export class CameraDetail {
     this.debugToggle = document.getElementById("cameraDebugEnabled");
     this.overlaySetting = document.getElementById("detectionOverlaySetting");
     this.overlayToggle = document.getElementById("cameraDrawDetections");
+    this.customProfileToggle = document.getElementById("cameraCustomProfile");
+    this.profileSettings = document.getElementById("cameraProfileSettings");
     this.previewResizeObserver = new ResizeObserver(() => this.renderDetectionOverlay());
     this.previewResizeObserver.observe(this.preview);
 
@@ -69,6 +73,7 @@ export class CameraDetail {
     this.resetButton.addEventListener("click", () => this.resetFullFrame());
     this.overlayToggle.addEventListener("change", () => this.toggleDetectionOverlay());
     this.debugToggle.addEventListener("change", () => this.toggleDebug());
+    this.customProfileToggle.addEventListener("change", () => this.toggleProfileSettings());
   }
 
   open(cameraId) {
@@ -92,8 +97,9 @@ export class CameraDetail {
       label: "",
       zone: "",
       source: "",
-      width: 1920,
-      height: 1080,
+      resolution_mode: "auto",
+      width: 3840,
+      height: 2160,
       fps: 15,
       enabled: true,
       tag_ids: [],
@@ -188,48 +194,7 @@ export class CameraDetail {
 
   renderDetectionOverlay() {
     const frame = this.preview.querySelector(".camera-frame");
-    if (!frame) return;
-    frame.querySelectorAll(".detection-overlay").forEach(overlay => overlay.remove());
-    if (!this.drawDetections || !this.debugData?.has_frame) return;
-    const detections = this.debugData.detections || [];
-    if (!detections.length) return;
-    const image = frame.querySelector("img.preview");
-    if (!image) return;
-    if (!image.complete || !image.clientWidth || !image.clientHeight) {
-      if (!image.dataset.overlayLoadListener) {
-        image.dataset.overlayLoadListener = "true";
-        image.addEventListener("load", () => {
-          delete image.dataset.overlayLoadListener;
-          this.renderDetectionOverlay();
-        }, {once: true});
-      }
-      return;
-    }
-    const frameBounds = frame.getBoundingClientRect();
-    const imageBounds = image.getBoundingClientRect();
-    const width = this.debugData.frame_width;
-    const height = this.debugData.frame_height;
-    if (!width || !height) return;
-    const namespace = "http://www.w3.org/2000/svg";
-    const overlay = document.createElementNS(namespace, "svg");
-    overlay.classList.add("detection-overlay");
-    overlay.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    overlay.setAttribute("width", String(imageBounds.width));
-    overlay.setAttribute("height", String(imageBounds.height));
-    overlay.style.left = `${imageBounds.left - frameBounds.left}px`;
-    overlay.style.top = `${imageBounds.top - frameBounds.top}px`;
-    detections.forEach(detection => {
-      if (!Array.isArray(detection.corners_px) || detection.corners_px.length !== 4) return;
-      const polygon = document.createElementNS(namespace, "polygon");
-      polygon.setAttribute("points", detection.corners_px.map(point => point.join(",")).join(" "));
-      overlay.append(polygon);
-      const text = document.createElementNS(namespace, "text");
-      text.setAttribute("x", String(detection.corners_px[0][0]));
-      text.setAttribute("y", String(Math.max(20, detection.corners_px[0][1] - 7)));
-      text.textContent = `ID ${detection.id}`;
-      overlay.append(text);
-    });
-    frame.append(overlay);
+    renderDetectionOverlay(frame, this.drawDetections ? this.debugData : null);
   }
 
   async refreshDebug() {
@@ -315,9 +280,17 @@ export class CameraDetail {
         detection.margin,
         detection.hamming,
       ];
-      values.forEach(value => {
+      values.forEach((value, index) => {
         const cell = document.createElement("td");
-        cell.textContent = String(value);
+        if (index === values.length - 1) {
+          const hamming = this.hammingStatus(detection.hamming);
+          cell.className = `camera-debug-hamming ${hamming.className}`;
+          cell.textContent = hamming.label;
+          cell.title = hamming.description;
+          cell.setAttribute("aria-label", hamming.description);
+        } else {
+          cell.textContent = String(value);
+        }
         row.append(cell);
       });
       body.append(row);
@@ -325,6 +298,29 @@ export class CameraDetail {
     table.append(head, body);
     scroll.append(table);
     this.debugContent.append(scroll);
+  }
+
+  hammingStatus(value) {
+    const hamming = Number(value) || 0;
+    if (hamming === 0) {
+      return {
+        className: "is-clean",
+        label: this.text("cameraDebugHammingClean", {count: hamming}),
+        description: this.text("cameraDebugHammingCleanHint"),
+      };
+    }
+    if (hamming === 1) {
+      return {
+        className: "is-corrected",
+        label: this.text("cameraDebugHammingCorrected", {count: hamming}),
+        description: this.text("cameraDebugHammingCorrectedHint"),
+      };
+    }
+    return {
+      className: "is-warning",
+      label: this.text("cameraDebugHammingWarning", {count: hamming}),
+      description: this.text("cameraDebugHammingWarningHint", {count: hamming}),
+    };
   }
 
   renderDebugEmpty(message) {
@@ -339,7 +335,9 @@ export class CameraDetail {
     document.getElementById("cameraLabel").value = camera.label;
     document.getElementById("cameraZone").value = camera.zone;
     document.getElementById("cameraSource").value = camera.source;
+    this.customProfileToggle.checked = camera.resolution_mode === "manual";
     document.getElementById("cameraProfile").value = `${camera.width}x${camera.height}`;
+    this.toggleProfileSettings();
     document.getElementById("cameraFps").value = String(camera.fps);
     document.getElementById("cameraEnabled").checked = camera.enabled;
   }
@@ -404,19 +402,27 @@ export class CameraDetail {
     }
   }
 
+  toggleProfileSettings() {
+    const custom = this.customProfileToggle.checked;
+    this.profileSettings.hidden = !custom;
+    this.customProfileToggle.setAttribute("aria-expanded", String(custom));
+  }
+
   cameraFromForm() {
     const config = this.getConfig();
     const previous = config.cameras.find(camera => camera.id === this.cameraId);
     const label = document.getElementById("cameraLabel").value.trim();
-    const [width, height] = document.getElementById("cameraProfile").value
-      .split("x")
-      .map(Number);
+    const resolutionMode = this.customProfileToggle.checked ? "manual" : "auto";
+    const [width, height] = resolutionMode === "manual"
+      ? document.getElementById("cameraProfile").value.split("x").map(Number)
+      : [3840, 2160];
     const id = previous?.id || this.uniqueCameraId(label);
     return {
       id,
       label,
       zone: document.getElementById("cameraZone").value.trim(),
       source: document.getElementById("cameraSource").value.trim(),
+      resolution_mode: resolutionMode,
       width,
       height,
       fps: Number(document.getElementById("cameraFps").value),

@@ -1,3 +1,5 @@
+import {renderDetectionOverlay} from "./detection-overlay.js";
+
 const PLAY_ICON = `
   <svg viewBox="0 0 24 24" aria-hidden="true">
     <circle cx="12" cy="12" r="9"></circle>
@@ -98,11 +100,22 @@ export class CameraStreams {
     status.textContent = this.stateLabel(camera.state);
     status.className = `status-label ${this.stateClass(camera.state)}`;
     card.classList.toggle("is-online", camera.state === "online");
-    card.querySelector(".camera-rate").textContent = this.text("resolutionAndFps", {
-      width: configured.width,
-      height: configured.height,
-      fps: Number(camera.fps || configured.fps).toFixed(1),
-    });
+    const fps = Number(camera.fps || configured.fps).toFixed(1);
+    const automatic = configured.resolution_mode !== "manual";
+    const actualWidth = Number(camera.source_width || 0);
+    const actualHeight = Number(camera.source_height || 0);
+    card.querySelector(".camera-rate").textContent = automatic
+      ? this.text(
+        actualWidth && actualHeight
+          ? "automaticResolutionAndFps"
+          : "automaticResolutionPending",
+        {width: actualWidth, height: actualHeight, fps},
+      )
+      : this.text("resolutionAndFps", {
+        width: configured.width,
+        height: configured.height,
+        fps,
+      });
     card.querySelector(".camera-ids").textContent = this.text("allIds");
 
     const active = this.isActive(host, camera.id);
@@ -136,6 +149,7 @@ export class CameraStreams {
     }
     if (frame.dataset.mode === "stream" && frame.querySelector("img.preview")) {
       frame.querySelector("img.preview").alt = `${camera.label} ${this.text("liveStream")}`;
+      this.renderDetectionOverlay(frame, camera);
       return;
     }
     frame.dataset.mode = "stream";
@@ -146,6 +160,12 @@ export class CameraStreams {
     image.alt = `${camera.label} ${this.text("liveStream")}`;
     image.src = this.streamUrl(camera.id);
     frame.append(image);
+    this.renderDetectionOverlay(frame, camera);
+  }
+
+  renderDetectionOverlay(frame, camera) {
+    const enabled = localStorage.getItem(`apriltag_draw_detections:${camera.id}`) === "true";
+    renderDetectionOverlay(frame, enabled ? camera.overlay : null);
   }
 
   updateActions(host, card, camera, active) {

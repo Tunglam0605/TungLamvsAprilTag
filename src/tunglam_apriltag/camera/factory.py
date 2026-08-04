@@ -16,6 +16,7 @@ def make_camera_source(
     height: int,
     fps: int,
     read_timeout_s: float = 5.0,
+    prefer_native_resolution: bool = False,
 ) -> CameraSource:
     """Create a source without adding a second reconnect loop."""
     if (
@@ -29,5 +30,6 @@ def make_camera_source(
             height=height,
             fps=fps,
             read_timeout_s=read_timeout_s,
+            prefer_native_resolution=prefer_native_resolution,
         )
     return OpenCvCameraSource(source, width=width, height=height, fps=fps)

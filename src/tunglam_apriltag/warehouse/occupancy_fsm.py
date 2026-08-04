@@ -37,6 +37,7 @@ class SlotState:
     confidence: float
     reason: str
     changed_at: float
+    stable_changed_at: float
     last_observation_at: float | None
     observation_age_ms: float | None
     source_camera_ids: tuple[str, ...]
@@ -50,6 +51,8 @@ class SlotOccupancyFsm:
         self.policy = policy
         self._state = OccupancyState.UNKNOWN
         self._changed_at = 0.0
+        self._stable_state = "UNKNOWN"
+        self._stable_changed_at = 0.0
         self._last_observation_at: float | None = None
         self._visible_votes: deque[bool] = deque(maxlen=policy.visible_window_frames)
         self._empty_frames = 0
@@ -170,6 +173,9 @@ class SlotOccupancyFsm:
         confidence = min(1.0, sum(self._visible_votes) / max(1, self.policy.minimum_visible_votes))
         if stable in {"OCCUPIED", "FAULT"}:
             confidence = 1.0
+        if stable != self._stable_state:
+            self._stable_state = stable
+            self._stable_changed_at = now
         return SlotState(
             self.slot_id,
             self._state,
@@ -177,6 +183,7 @@ class SlotOccupancyFsm:
             confidence,
             reason,
             self._changed_at,
+            self._stable_changed_at,
             self._last_observation_at,
             age_ms,
             source_camera_ids,

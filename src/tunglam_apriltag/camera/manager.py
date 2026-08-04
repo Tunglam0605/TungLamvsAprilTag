@@ -47,6 +47,7 @@ CAMERA_RESOLUTION_PRESETS = (
     (3840, 2160),  # 8 MP
 )
 CAMERA_FPS_PRESETS = (5, 10, 15)
+AUTOMATIC_RESOLUTION = CAMERA_RESOLUTION_PRESETS[-1]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -243,6 +244,7 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 "label": camera.label,
                 "zone": camera.zone,
                 "source": camera.source,
+                "resolution_mode": camera.resolution_mode,
                 "width": camera.width,
                 "height": camera.height,
                 "fps": camera.fps,
@@ -315,6 +317,13 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
     label = _string(value.get("label", camera_id), "camera.label", max_length=80)
     zone = _string(value.get("zone", "default"), "camera.zone", max_length=80)
     source = _string(value.get("source"), "camera.source", max_length=2048)
+    resolution_mode = _string(
+        value.get("resolution_mode", "auto"),
+        "camera.resolution_mode",
+        max_length=16,
+    )
+    if resolution_mode not in {"auto", "manual"}:
+        raise ValueError("camera.resolution_mode must be 'auto' or 'manual'")
     tag_ids_raw = value.get("tag_ids", [])
     if not isinstance(tag_ids_raw, list):
         raise ValueError("camera.tag_ids must be an array of integer IDs")
@@ -329,6 +338,8 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
     fps = _integer(value.get("fps", 15), "camera.fps", minimum=1, maximum=60)
     if (width, height) not in CAMERA_RESOLUTION_PRESETS:
         raise ValueError("camera resolution must be one of the configured presets")
+    if resolution_mode == "auto":
+        width, height = AUTOMATIC_RESOLUTION
     if fps not in CAMERA_FPS_PRESETS:
         raise ValueError("camera.fps must be one of the configured presets")
     roi = value.get("roi", {})
@@ -355,6 +366,7 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         label=label,
         zone=zone,
         source=source,
+        resolution_mode=resolution_mode,
         width=width,
         height=height,
         fps=fps,
@@ -389,8 +401,18 @@ def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
     name = _string(value.get("name", DEFAULT_WAREHOUSE_NAME), "warehouse.name", max_length=120)
     family = _string(value.get("family", DEFAULT_TAG_FAMILY), "warehouse.family", max_length=64)
     family_info = tag_family_info(family)
-    rows = _integer(value.get("rows", 0), "warehouse.rows", minimum=0, maximum=50)
-    columns = _integer(value.get("columns", 0), "warehouse.columns", minimum=0, maximum=50)
+    rows = _integer(
+        value.get("rows", 0),
+        "warehouse.rows",
+        minimum=0,
+        maximum=MAX_WAREHOUSE_GRID_CELLS,
+    )
+    columns = _integer(
+        value.get("columns", 0),
+        "warehouse.columns",
+        minimum=0,
+        maximum=MAX_WAREHOUSE_GRID_CELLS,
+    )
     if bool(rows) != bool(columns):
         raise ValueError("warehouse.rows and warehouse.columns must both be set")
     grid_limit = min(family_info.id_count, MAX_WAREHOUSE_GRID_CELLS)
@@ -400,7 +422,7 @@ def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
             f"{grid_limit} editable positions"
         )
     start_tag_id = _integer(
-        value.get("start_tag_id", 1),
+        value.get("start_tag_id", 0),
         "warehouse.start_tag_id",
         minimum=0,
         maximum=family_info.maximum_id,
@@ -605,6 +627,7 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"label = {_toml_string(camera.label)}",
                 f"zone = {_toml_string(camera.zone)}",
                 f"source = {_toml_string(camera.source)}",
+                f"resolution_mode = {_toml_string(camera.resolution_mode)}",
                 f"width = {camera.width}",
                 f"height = {camera.height}",
                 f"fps = {camera.fps}",
@@ -666,7 +689,9 @@ class CameraWorker:
         event_cooldown_s: float,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None,
         audit_callback: Callable[[CameraConfig, TagDetection], None] | None,
-        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int], None]
+        cycle_callback: Callable[
+            [CameraConfig, list[TagDetection], float, int, int, int], None
+        ]
         | None = None,
         *,
         reconnect_delay_s: float = 2.0,
@@ -787,6 +812,7 @@ class CameraWorker:
                     height=self.config.height,
                     fps=self.config.fps,
                     read_timeout_s=self._read_timeout_s,
+                    prefer_native_resolution=self.config.resolution_mode == "auto",
                 )
                 self._camera = camera
                 failure: Exception | None = None
@@ -952,7 +978,14 @@ class CameraWorker:
         ]
         self._report_observations(accepted_detections, monotonic_now)
         if self._cycle_callback is not None:
-            self._cycle_callback(self.config, detections, monotonic_now, sequence)
+            self._cycle_callback(
+                self.config,
+                detections,
+                monotonic_now,
+                sequence,
+                frame.shape[1],
+                frame.shape[0],
+            )
         jpeg = None
         if self._has_preview_clients():
             ok, encoded = cv2.imencode(
@@ -974,13 +1007,17 @@ class CameraWorker:
             debug_detections=tuple(
                 _debug_detection_summary(
                     detection,
-                    frame_width=frame.shape[1],
-                    frame_height=frame.shape[0],
+                    frame_width=processed_frame.shape[1],
+                    frame_height=processed_frame.shape[0],
+                    x_offset=x0,
+                    y_offset=y0,
                 )
                 for detection in detections
             ),
-            frame_width=frame.shape[1],
-            frame_height=frame.shape[0],
+            frame_width=processed_frame.shape[1],
+            frame_height=processed_frame.shape[0],
+            source_width=frame.shape[1],
+            source_height=frame.shape[0],
         )
 
     def _handle_processing_error(self, exc: Exception) -> None:
@@ -1056,9 +1093,13 @@ def _debug_detection_summary(
     *,
     frame_width: int,
     frame_height: int,
+    x_offset: int = 0,
+    y_offset: int = 0,
 ) -> dict[str, Any]:
-    """Return geometry measurements for an administrator-only camera debug view."""
-    corners = detection.corners_px
+    """Return detector geometry in the same ROI-local space as the preview."""
+    offset = np.array([x_offset, y_offset], dtype=np.float64)
+    corners = detection.corners_px - offset
+    center = detection.center_px - offset
     edge_vectors = np.roll(corners, -1, axis=0) - corners
     edge_lengths = np.linalg.norm(edge_vectors, axis=1)
     x_coordinates = corners[:, 0]
@@ -1080,8 +1121,8 @@ def _debug_detection_summary(
         "height_px": round(bounding_height, 1),
         "area_px2": round(float(polygon_area), 1),
         "coverage_pct": round(float(polygon_area) * 100 / frame_area, 3),
-        "center_x_px": round(float(detection.center_px[0]), 1),
-        "center_y_px": round(float(detection.center_px[1]), 1),
+        "center_x_px": round(float(center[0]), 1),
+        "center_y_px": round(float(center[1]), 1),
         "corners_px": [
             [round(float(x), 1), round(float(y), 1)] for x, y in corners.tolist()
         ],
@@ -1106,7 +1147,9 @@ class CameraMonitorManager:
         config: MonitoringConfig,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
         audit_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
-        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int], None]
+        cycle_callback: Callable[
+            [CameraConfig, list[TagDetection], float, int, int, int], None
+        ]
         | None = None,
         health_transition_callback: (
             Callable[[str, str | None, str, str | None, float], None] | None
@@ -1256,6 +1299,8 @@ class CameraMonitorManager:
                     "state": self._runtime_state(snapshot, health, monitoring_config),
                     "error": snapshot.error,
                     "fps": round(snapshot.fps, 1),
+                    "source_width": snapshot.source_width,
+                    "source_height": snapshot.source_height,
                     "last_frame_at": snapshot.last_frame_at,
                     "last_processed_frame_at": snapshot.last_processed_frame_at,
                     "consecutive_processing_failures": snapshot.consecutive_processing_failures,
@@ -1267,6 +1312,11 @@ class CameraMonitorManager:
                         health.processing_thread_alive if health is not None else False
                     ),
                     "detections": list(snapshot.detected),
+                    "overlay": {
+                        "frame_width": snapshot.frame_width,
+                        "frame_height": snapshot.frame_height,
+                        "detections": list(snapshot.debug_detections),
+                    },
                     "has_frame": snapshot.jpeg is not None,
                 }
             )

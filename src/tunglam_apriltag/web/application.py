@@ -145,7 +145,9 @@ class WebUiApplication:
             "version": __version__,
             "cameras": cameras,
             "warehouse": self._warehouse_status(cameras),
-            "recent_events": self.event_store.recent(15),
+            # The overview is operational: show consequential slot and camera
+            # transitions, not the repetitive low-level detector audit trail.
+            "recent_events": self.events(None, 100),
         }
 
     def output_status(self) -> dict[str, object]:
@@ -343,7 +345,12 @@ class WebUiApplication:
         }
 
     def events(self, event_type: str | None, limit: int) -> list[dict[str, Any]]:
-        return self.event_store.events(event_type, limit)
+        labels = {camera.camera_id: camera.label for camera in self.manager.config.cameras}
+        events = self.event_store.events(event_type, limit)
+        for event in events:
+            if event["type"] == "camera":
+                event["camera_label"] = labels.get(event["camera_id"], event["camera_id"])
+        return events
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
         del cameras
@@ -354,6 +361,7 @@ class WebUiApplication:
                 "rows": 0,
                 "columns": 0,
                 "matrix": [],
+                "state_age_s": [],
                 "summary": _summary([]),
             }
         with self._warehouse_runtime_lock:
@@ -362,18 +370,30 @@ class WebUiApplication:
             (slot.row, slot.column): runtime.engine.state(slot.slot_id)
             for slot in runtime.registry.slots
         }
+        now = time.monotonic()
         matrix = []
+        state_age_s = []
         for row in range(1, warehouse.rows + 1):
             states = []
+            ages = []
             for column in range(1, warehouse.columns + 1):
                 slot_state = state_by_position.get((row, column))
                 states.append(slot_state.stable_state if slot_state is not None else "UNKNOWN")
+                ages.append(
+                    max(0.0, now - slot_state.stable_changed_at)
+                    if slot_state is not None
+                    and slot_state.stable_state == "EMPTY"
+                    and slot_state.stable_changed_at > 0.0
+                    else None
+                )
             matrix.append(states)
+            state_age_s.append(ages)
         return {
             "generated_at": _utc(),
             "rows": warehouse.rows,
             "columns": warehouse.columns,
             "matrix": matrix,
+            "state_age_s": state_age_s,
             "summary": _summary(matrix),
         }
 
@@ -390,6 +410,8 @@ class WebUiApplication:
         detections: list[TagDetection],
         processed_at: float,
         sequence: int,
+        frame_width: int | None = None,
+        frame_height: int | None = None,
     ) -> None:
         """Associate one successful camera cycle with each explicit slot ROI."""
         with self._camera_runtime_lock:
@@ -410,8 +432,8 @@ class WebUiApplication:
                     and view.contains(
                         float(detection.center_px[0]),
                         float(detection.center_px[1]),
-                        camera.width,
-                        camera.height,
+                        frame_width or camera.width,
+                        frame_height or camera.height,
                     )
                 ),
                 None,
@@ -496,6 +518,7 @@ class WebUiApplication:
             "confidence": state.confidence,
             "reason": state.reason,
             "changed_at": state.changed_at,
+            "stable_changed_at": state.stable_changed_at,
             "last_observation_at": state.last_observation_at,
             "cameras": list(state.source_camera_ids),
         }

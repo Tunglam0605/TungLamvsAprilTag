@@ -90,6 +90,72 @@ def test_debug_detection_summary_reports_tag_pixel_geometry() -> None:
     }
 
 
+def test_cropped_detector_debug_uses_roi_local_preview_coordinates() -> None:
+    packets = []
+    cycle_detections = []
+
+    class FakeDetector:
+        def detect(self, packet: object) -> list[TagDetection]:
+            packets.append(packet)
+            return [
+                TagDetection(
+                    family="tagStandard41h12",
+                    tag_id=7,
+                    corners_px=np.array(
+                        [[10, 10], [30, 10], [30, 30], [10, 30]], dtype=float
+                    ),
+                    center_px=np.array([20, 20], dtype=float),
+                    hamming=0,
+                    decision_margin=88.5,
+                    captured_at_s=0.0,
+                )
+            ]
+
+    camera = CameraConfig(
+        camera_id="cam-a",
+        label="Camera A",
+        zone="Kho",
+        source="0",
+        roi_x=0.25,
+        roi_y=0.2,
+        roi_width=0.5,
+        roi_height=0.5,
+    )
+    worker = monitoring.CameraWorker(
+        camera,
+        event_cooldown_s=10.0,
+        presence_callback=None,
+        audit_callback=None,
+        cycle_callback=lambda _camera, detections, _at, _sequence, width, height: (
+            cycle_detections.append((detections, width, height))
+        ),
+    )
+    worker.add_preview_client(1)
+
+    snapshot = worker._process_one_frame(
+        FakeDetector(),
+        np.zeros((100, 200, 3), dtype=np.uint8),
+        0.0,
+        1,
+        1.0,
+        0.0,
+    )
+
+    assert packets[0].frame_bgr.shape == (50, 100, 3)
+    assert (snapshot.frame_width, snapshot.frame_height) == (100, 50)
+    assert snapshot.debug_detections[0]["center_x_px"] == 20.0
+    assert snapshot.debug_detections[0]["center_y_px"] == 20.0
+    assert snapshot.debug_detections[0]["corners_px"] == [
+        [10.0, 10.0],
+        [30.0, 10.0],
+        [30.0, 30.0],
+        [10.0, 30.0],
+    ]
+    translated, source_width, source_height = cycle_detections[0]
+    assert translated[0].center_px.tolist() == [70.0, 40.0]
+    assert (source_width, source_height) == (200, 100)
+
+
 @pytest.mark.parametrize(
     "profile",
     [(2304, 1296), (2688, 1520), (3840, 2160)],
@@ -97,10 +163,27 @@ def test_debug_detection_summary_reports_tag_pixel_geometry() -> None:
 def test_camera_config_accepts_high_resolution_profiles(profile: tuple[int, int]) -> None:
     width, height = profile
     config = monitoring_config_from_mapping(
-        {"cameras": [{**_camera_payload(), "width": width, "height": height}]}
+        {
+            "cameras": [
+                {
+                    **_camera_payload(),
+                    "resolution_mode": "manual",
+                    "width": width,
+                    "height": height,
+                }
+            ]
+        }
     )
 
+    assert config.cameras[0].resolution_mode == "manual"
     assert (config.cameras[0].width, config.cameras[0].height) == profile
+
+
+def test_camera_resolution_defaults_to_automatic_native_mode() -> None:
+    config = monitoring_config_from_mapping({"cameras": [_camera_payload()]})
+
+    assert config.cameras[0].resolution_mode == "auto"
+    assert (config.cameras[0].width, config.cameras[0].height) == (3840, 2160)
 
 
 def _slot_config(slot_id: str = "A01") -> dict:
@@ -631,6 +714,25 @@ class TestMonitoringConfig:
             "grid_limit": 30,
         }
 
+    @pytest.mark.parametrize("rows, columns", [(51, 1), (1, 1000)])
+    def test_warehouse_dimensions_are_limited_by_total_cells(
+        self, rows: int, columns: int
+    ) -> None:
+        config = monitoring_config_from_mapping(
+            {
+                "warehouse": {
+                    "family": "tagStandard41h12",
+                    "rows": rows,
+                    "columns": columns,
+                    "start_tag_id": 0,
+                }
+            }
+        )
+
+        assert config.warehouse.rows == rows
+        assert config.warehouse.columns == columns
+        assert len(config.warehouse.tag_ids()) == rows * columns
+
     @pytest.mark.parametrize(
         "warehouse, message",
         [
@@ -684,6 +786,7 @@ class TestWarehouseEventStore:
         events = store.recent()
         store.close()
 
+        assert events[0]["id"] > 0
         assert events[0]["camera_id"] == "gate-a"
         assert events[0]["zone"] == "Nhập hàng"
         assert events[0]["tag_id"] == 4
@@ -804,6 +907,54 @@ class TestTagPresenceIndex:
 
 
 class TestWebUi:
+    def test_warehouse_status_reports_age_only_for_confirmed_empty_slots(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(config_path, monitoring_config_from_mapping(_slot_config()))
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        try:
+            for sequence in range(1, 4):
+                processed_at = 9.0 + sequence
+                application.slot_engine.record(
+                    SlotObservation(
+                        "A01",
+                        4,
+                        "gate-a",
+                        True,
+                        80.0,
+                        20.0,
+                        processed_at,
+                        processed_at,
+                        sequence,
+                        0.0,
+                    ),
+                    healthy_camera_ids=("gate-a",),
+                )
+
+            monkeypatch.setattr(
+                "tunglam_apriltag.web.application.time.monotonic", lambda: 20.5
+            )
+            status = application._warehouse_status([])
+            assert status["matrix"] == [["EMPTY"]]
+            assert status["state_age_s"] == [[pytest.approx(8.5)]]
+
+            application.slot_engine.record(
+                SlotObservation(
+                    "A01", 4, "gate-a", False, None, None, 14.0, 14.0, 4, 0.0
+                ),
+                healthy_camera_ids=("gate-a",),
+            )
+            candidate_status = application._warehouse_status([])
+            assert candidate_status["matrix"] == [["EMPTY"]]
+            assert candidate_status["state_age_s"] == [[pytest.approx(8.5)]]
+        finally:
+            application.close()
+
     def test_saving_warehouse_family_updates_every_camera(self, tmp_path: pathlib.Path) -> None:
         config_path = tmp_path / "monitoring.toml"
         application = WebUiApplication(
@@ -1085,6 +1236,10 @@ class TestWebUi:
         assert "/stream.mjpg" in stream_source
         assert "activeByHost" in stream_source
 
+        overlay_asset = load_asset("detection-overlay.js")
+        assert overlay_asset is not None
+        assert "renderDetectionOverlay" in overlay_asset[0].decode("utf-8")
+
         overview_asset = load_asset("overview-camera-view.js")
         assert overview_asset is not None
         assert "export class OverviewCameraView" in overview_asset[0].decode("utf-8")
@@ -1176,8 +1331,8 @@ class TestWebUi:
                 debug_body = json.loads(response.read())
             assert debug_body == {
                 "camera_id": "gate-a",
-                "frame_width": 1280,
-                "frame_height": 720,
+                "frame_width": 3840,
+                "frame_height": 2160,
                 "has_frame": False,
                 "last_processed_frame_at": None,
                 "detections": [],

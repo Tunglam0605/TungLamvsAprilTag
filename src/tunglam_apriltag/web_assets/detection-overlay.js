@@ -1,0 +1,54 @@
+export function renderDetectionOverlay(frame, debugData) {
+  if (!frame) return;
+  frame.querySelectorAll(".detection-overlay").forEach(overlay => overlay.remove());
+  const detections = debugData?.detections || [];
+  if (!detections.length) return;
+  const image = frame.querySelector("img.preview");
+  if (!image) return;
+  if (!image.complete || !image.clientWidth || !image.clientHeight) {
+    if (!image.dataset.overlayLoadListener) {
+      image.dataset.overlayLoadListener = "true";
+      image.addEventListener("load", () => {
+        delete image.dataset.overlayLoadListener;
+        renderDetectionOverlay(frame, debugData);
+      }, {once: true});
+    }
+    return;
+  }
+  const frameBounds = frame.getBoundingClientRect();
+  const imageBounds = image.getBoundingClientRect();
+  const width = Number(debugData.frame_width);
+  const height = Number(debugData.frame_height);
+  if (!width || !height) return;
+  const namespace = "http://www.w3.org/2000/svg";
+  const overlay = document.createElementNS(namespace, "svg");
+  overlay.classList.add("detection-overlay");
+  overlay.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  overlay.setAttribute("width", String(imageBounds.width));
+  overlay.setAttribute("height", String(imageBounds.height));
+  overlay.style.left = `${imageBounds.left - frameBounds.left}px`;
+  overlay.style.top = `${imageBounds.top - frameBounds.top}px`;
+  detections.forEach(detection => {
+    if (!Array.isArray(detection.corners_px) || detection.corners_px.length !== 4) return;
+    const polygon = document.createElementNS(namespace, "polygon");
+    polygon.setAttribute("points", detection.corners_px.map(point => point.join(",")).join(" "));
+    overlay.append(polygon);
+    const xCoordinates = detection.corners_px.map(point => Number(point[0]));
+    const yCoordinates = detection.corners_px.map(point => Number(point[1]));
+    const left = Math.min(...xCoordinates);
+    const right = Math.max(...xCoordinates);
+    const top = Math.min(...yCoordinates);
+    const tagEdge = Number(detection.edge_px) || Math.min(right - left, Math.max(...yCoordinates) - top);
+    const labelSize = Math.max(5, Math.min(10, tagEdge * .42));
+    const text = document.createElementNS(namespace, "text");
+    text.classList.add("detection-label");
+    text.setAttribute("x", String((left + right) / 2));
+    text.setAttribute("y", String(Math.max(labelSize + 2, top - 3)));
+    text.setAttribute("text-anchor", "middle");
+    text.style.fontSize = `${labelSize}px`;
+    text.style.setProperty("--detection-label-stroke", `${Math.max(1.2, labelSize * .27)}px`);
+    text.textContent = `ID ${detection.id}`;
+    overlay.append(text);
+  });
+  frame.append(overlay);
+}

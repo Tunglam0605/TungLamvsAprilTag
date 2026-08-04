@@ -27,6 +27,7 @@ class FfmpegRtspSource(CameraSource):
         height: int,
         fps: int,
         read_timeout_s: float = 5.0,
+        prefer_native_resolution: bool = False,
     ) -> None:
         self._source = source
         self._requested_width = width
@@ -34,6 +35,7 @@ class FfmpegRtspSource(CameraSource):
         self._width = width
         self._height = height
         self._fps = fps
+        self._prefer_native_resolution = prefer_native_resolution
         self._read_timeout_us = max(0, round(read_timeout_s * 1_000_000))
         self._frame_size = width * height * 3
         self._process: subprocess.Popen[bytes] | None = None
@@ -48,6 +50,10 @@ class FfmpegRtspSource(CameraSource):
             "-hide_banner",
             "-loglevel",
             "warning",
+            # Let FFmpeg select CUDA/DXVA/D3D11 when available. ``auto``
+            # falls back to software decoding for unsupported GPUs/codecs.
+            "-hwaccel",
+            "auto",
             "-rtsp_transport",
             "tcp",
             "-fflags",
@@ -89,7 +95,7 @@ class FfmpegRtspSource(CameraSource):
         with self._lock:
             self._process = process
         LOGGER.info(
-            "Using FFmpeg RTSP source %s at %dx%d (requested maximum)",
+            "Using FFmpeg RTSP source %s at %dx%d with automatic hardware decoding",
             redact_camera_source(self._source),
             self._width,
             self._height,
@@ -132,6 +138,13 @@ class FfmpegRtspSource(CameraSource):
             return requested
         if source_width <= 0 or source_height <= 0:
             return requested
+        if self._prefer_native_resolution:
+            LOGGER.info(
+                "Using native RTSP resolution %dx%d",
+                source_width,
+                source_height,
+            )
+            return source_width, source_height
         if source_width < requested[0] or source_height < requested[1]:
             LOGGER.info(
                 "RTSP stream is %dx%d, lower than requested %dx%d; avoiding upscale",

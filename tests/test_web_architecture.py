@@ -120,6 +120,7 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
     camera_access = (ASSET_ROOT / "camera-access.js").read_text(encoding="utf-8")
     camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    detection_overlay = (ASSET_ROOT / "detection-overlay.js").read_text(encoding="utf-8")
     camera_directory = (ASSET_ROOT / "camera-directory.js").read_text(encoding="utf-8")
     overview_cameras = (ASSET_ROOT / "overview-camera-view.js").read_text(encoding="utf-8")
     warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
@@ -131,6 +132,8 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     assert 'from "./warehouse.js"' in app
     assert "export class CameraAccess" in camera_access
     assert "export class CameraDetail" in camera_detail
+    assert 'from "./detection-overlay.js"' in camera_detail
+    assert "export function renderDetectionOverlay" in detection_overlay
     assert "export class CameraDirectory" in camera_directory
     assert "export class OverviewCameraView" in overview_cameras
     assert "export class WarehouseView" in warehouse
@@ -158,6 +161,7 @@ def test_webui_contract_supports_fault_and_processing_stale() -> None:
     )
     assert "FAULT: \"fault\"" in warehouse
     assert "processing_stale" in streams
+    assert 'from "./detection-overlay.js"' in streams
     assert "processing_stale" in directory
     assert 'this.text("allIds")' in streams
     assert 'this.text("allIds")' in directory
@@ -193,6 +197,56 @@ def test_overview_camera_view_supports_carousel_grid_and_wide_modes() -> None:
     assert "#overviewCameraPanel.is-wide" in styles
 
 
+def test_observation_log_navigation_exposes_an_accessible_unread_badge() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    source = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="eventsNavigationButton"' in page
+    assert 'id="eventNotificationBadge"' in page
+    assert 'id="eventNotificationAnnouncement"' in page
+    assert 'aria-live="polite"' in page
+    assert ".event-notification-badge[hidden]" in styles
+    assert 'count > 99 ? "99+"' in source
+    assert 'if (route === "events") markEventsRead();' in source
+    assert "EVENT_READ_STORAGE_KEY" in source
+
+
+def test_operations_log_groups_incidents_and_has_mobile_filters() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    source = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="eventFilters"' in page
+    assert 'data-event-filter="attention"' in page
+    assert "function groupEvents(events)" in source
+    assert 'item.setAttribute("role", "listitem")' in source
+    assert 'item.className = `event-group is-${severity}`' in source
+    assert 'change.className = "event-change"' in source
+    assert 'details.className = "event-target-details"' in source
+    assert "groupEvents(events.filter(" in source
+    assert ".event-filters" in styles
+    assert ".event-group-body" in styles
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in styles
+
+
+def test_warehouse_dimensions_use_family_capacity_instead_of_fixed_fifty() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    source = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+
+    assert 'id="warehouseRows" type="number" min="1" max="1000"' in page
+    assert 'id="warehouseColumns" type="number" min="1" max="1000"' in page
+    assert 'id="warehouseGridConstraint"' in page
+    assert "Math.floor(limit / validColumns)" in source
+    assert "Math.floor(limit / validRows)" in source
+    assert "this.rows.max = String(maximumRows)" in source
+    assert "this.columns.max = String(maximumColumns)" in source
+    assert "maximumRows: this.formatNumber(maximumRows)" in source
+    assert "maximumColumns: this.formatNumber(maximumColumns)" in source
+    assert "warehouseGridUsageExceeded" in source
+    assert 'this.text("warehouseRows"), 1, 50' not in source
+
+
 def test_roi_has_one_state_machine_and_one_listener_per_action() -> None:
     source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
 
@@ -204,6 +258,49 @@ def test_roi_has_one_state_machine_and_one_listener_per_action() -> None:
     assert source.count('this.finishButton.addEventListener("click"') == 1
     assert source.count('this.resetButton.addEventListener("click"') == 1
     assert source.count('this.form.addEventListener("submit"') == 1
+
+
+def test_camera_image_profile_uses_progressive_disclosure() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+
+    assert 'id="cameraCustomProfile"' in page
+    assert 'aria-controls="cameraProfileSettings"' in page
+    assert 'id="cameraProfileSettings" class="profile-settings" hidden' in page
+    assert 'resolution_mode: "auto"' in source
+    assert 'this.profileSettings.hidden = !custom;' in source
+    assert 'this.customProfileToggle.setAttribute("aria-expanded", String(custom));' in source
+
+
+def test_camera_debug_explains_hamming_corrections_in_words() -> None:
+    source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    assert "hammingStatus(value)" in source
+    assert 'cameraDebugHammingClean' in source
+    assert 'cameraDebugHammingCorrected' in source
+    assert 'cameraDebugHammingWarning' in source
+    assert 'cell.setAttribute("aria-label", hamming.description)' in source
+    assert ".camera-debug-hamming.is-warning" in styles
+    assert 'cameraDebugHamming: "Đọc mã (Hamming)"' in translations
+
+
+def test_http_ignores_normal_browser_disconnects_while_writing_a_response() -> None:
+    source = (PACKAGE_ROOT / "web" / "http.py").read_text(encoding="utf-8")
+
+    assert "CLIENT_DISCONNECT_ERRORS" in source
+    assert source.count("except CLIENT_DISCONNECT_ERRORS:") == 3
+
+
+def test_web_requests_abort_when_a_response_stalls() -> None:
+    source = (ASSET_ROOT / "api.js").read_text(encoding="utf-8")
+
+    assert "const API_TIMEOUT_MS = 8000;" in source
+    assert "const IMAGE_TIMEOUT_MS = 10000;" in source
+    assert "new AbortController()" in source
+    assert "setTimeout(() => controller.abort(), timeoutMs)" in source
+    assert "clearTimeout(timeout);" in source
 
 
 def test_camera_online_glow_is_driven_by_runtime_state() -> None:
@@ -229,7 +326,7 @@ def test_card_hover_glow_only_targets_hover_capable_pointers() -> None:
     assert "box-shadow: var(--glow-shadow)" in styles
     assert "--online-glow" not in styles
     assert "transform: translateY(-3px)" in styles
-    assert ".event-list:hover { transform: none; }" in styles
+    assert ".event-list:hover" not in styles
 
 
 def test_warehouse_settings_groups_are_pinned_to_one_row() -> None:
@@ -276,3 +373,17 @@ def test_warehouse_mobile_layout_is_contained_inside_the_viewport() -> None:
     assert ".warehouse-board { padding: 12px; overflow: hidden; }" in mobile
     assert "overscroll-behavior-inline: contain;" in mobile
     assert ".warehouse-status-table { min-width: 560px; }" in mobile
+
+
+def test_empty_slot_timer_has_a_stable_layout_and_uses_backend_age() -> None:
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    script = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+
+    assert "formatDuration(seconds)" in script
+    assert "warehouseStatus.state_age_s" in script
+    assert 'timer.className = "empty-duration"' in script
+    assert 'state !== "EMPTY"' in script
+    assert "age == null" in script
+    duration_block = styles.split(".empty-duration {", 1)[1].split("}", 1)[0]
+    assert "min-width: 8ch;" in duration_block
+    assert "monospace" in duration_block

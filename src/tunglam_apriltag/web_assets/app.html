@@ -29,9 +29,13 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V7l9-4 9 4v14"/><path d="m3 7 9 4 9-4M7 9v12m5-10v10m5-12v12"/></svg>
           <span data-i18n="warehouse">Quản lý kho</span>
         </button>
-        <button type="button" data-route="events">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+        <button id="eventsNavigationButton" class="events-navigation-button" type="button" data-route="events">
+          <span class="navigation-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+            <span id="eventNotificationBadge" class="event-notification-badge" hidden>0</span>
+          </span>
           <span data-i18n="events">Nhật ký quan sát</span>
+          <span id="eventNotificationAnnouncement" class="sr-only" aria-live="polite"></span>
         </button>
       </nav>
 
@@ -174,9 +178,10 @@
                 </figure>
               </section>
               <div class="warehouse-setup-fields">
-                <div class="field"><label for="warehouseRows" data-i18n="warehouseRows">Số hàng</label><input id="warehouseRows" type="number" min="1" max="50" required></div>
-                <div class="field"><label for="warehouseColumns" data-i18n="warehouseColumns">Số cột</label><input id="warehouseColumns" type="number" min="1" max="50" required></div>
+                <div class="field"><label for="warehouseRows" data-i18n="warehouseRows">Số hàng</label><input id="warehouseRows" type="number" min="1" max="1000" aria-describedby="warehouseGridConstraint" required></div>
+                <div class="field"><label for="warehouseColumns" data-i18n="warehouseColumns">Số cột</label><input id="warehouseColumns" type="number" min="1" max="1000" aria-describedby="warehouseGridConstraint" required></div>
                 <div class="field"><label for="warehouseStart" data-i18n="warehouseStart">Mã bắt đầu</label><input id="warehouseStart" type="number" min="0" max="2147483647" required></div>
+                <p id="warehouseGridConstraint" class="field-hint warehouse-grid-constraint" aria-live="polite"></p>
               </div>
               <div class="warehouse-settings-actions">
                 <button id="warehouseGenerate" class="button secondary" type="button" data-i18n="warehouseGenerate">Tạo lại lưới</button>
@@ -196,9 +201,15 @@
 
         <section id="view-events" class="view" data-view="events" hidden>
           <div class="section-heading">
-            <div><h2 data-i18n="events">Nhật ký quan sát</h2><p data-i18n="eventHint">Các lần nhận diện hợp lệ gần đây.</p></div>
+            <div><h2 data-i18n="events">Nhật ký vận hành</h2><p data-i18n="eventHint">Chỉ lưu các thay đổi trạng thái ô kho và camera cần theo dõi.</p></div>
           </div>
-          <div id="eventList" class="panel event-list"></div>
+          <div id="eventFilters" class="event-filters" role="group" aria-label="Lọc nhật ký">
+            <button class="event-filter" type="button" data-event-filter="all" aria-pressed="true"><span data-i18n="eventFilterAll">Tất cả</span><strong data-event-filter-count>0</strong></button>
+            <button class="event-filter" type="button" data-event-filter="attention" aria-pressed="false"><span data-i18n="eventFilterAttention">Cần chú ý</span><strong data-event-filter-count>0</strong></button>
+            <button class="event-filter" type="button" data-event-filter="recovery" aria-pressed="false"><span data-i18n="eventFilterRecovery">Phục hồi</span><strong data-event-filter-count>0</strong></button>
+            <button class="event-filter" type="button" data-event-filter="camera" aria-pressed="false"><span data-i18n="eventFilterCamera">Camera</span><strong data-event-filter-count>0</strong></button>
+          </div>
+          <div id="eventList" class="event-list"></div>
         </section>
 
         <section id="view-camera" class="view" data-view="camera" hidden>
@@ -215,17 +226,23 @@
               <div class="field"><label for="cameraLabel" data-i18n="label">Tên hiển thị</label><input id="cameraLabel" maxlength="80" required></div>
               <div class="field"><label for="cameraZone" data-i18n="zone">Khu vực kho</label><input id="cameraZone" maxlength="80" required></div>
               <div class="field"><label for="cameraSource" data-i18n="source">Nguồn RTSP</label><input id="cameraSource" maxlength="2048" required></div>
-              <div class="field"><label for="cameraProfile" data-i18n="cameraProfile">Cấu hình hình ảnh</label>
-                <select id="cameraProfile" required>
-                  <option value="960x540">960 × 540</option>
-                  <option value="1280x720">1280 × 720</option>
-                  <option value="1920x1080">1920 × 1080</option>
-                  <option value="2304x1296">3M · 2304 × 1296</option>
-                  <option value="2688x1520">4M · 2688 × 1520</option>
-                  <option value="3840x2160">8M · 3840 × 2160</option>
-                </select>
+              <label class="switch-row" for="cameraCustomProfile">
+                <input id="cameraCustomProfile" type="checkbox" aria-controls="cameraProfileSettings" aria-expanded="false">
+                <span><strong data-i18n="customImageProfile">Tùy chỉnh chất lượng hình ảnh</strong><small data-i18n="customImageProfileHint">Tắt để tự động dùng độ phân giải cao nhất; bật khi cần giới hạn tải CPU.</small></span>
+              </label>
+              <div id="cameraProfileSettings" class="profile-settings" hidden>
+                <div class="field"><label for="cameraProfile" data-i18n="cameraProfile">Cấu hình hình ảnh</label>
+                  <select id="cameraProfile" required>
+                    <option value="960x540">960 × 540</option>
+                    <option value="1280x720">1280 × 720</option>
+                    <option value="1920x1080">1920 × 1080</option>
+                    <option value="2304x1296">3M · 2304 × 1296</option>
+                    <option value="2688x1520">4M · 2688 × 1520</option>
+                    <option value="3840x2160">8M · 3840 × 2160</option>
+                  </select>
+                </div>
+                <p class="field-hint resolution-hint" data-i18n="cameraProfileHint">Giới hạn độ phân giải dùng cho nhận diện.</p>
               </div>
-              <p class="field-hint resolution-hint" data-i18n="cameraProfileHint">Chọn mức xử lý tối đa. Nếu luồng camera thấp hơn, hệ thống tự dùng độ phân giải thực tế của luồng.</p>
               <div class="field">
                 <label for="cameraFps" data-i18n="processingFps">FPS xử lý</label>
                 <select id="cameraFps" required><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option></select>

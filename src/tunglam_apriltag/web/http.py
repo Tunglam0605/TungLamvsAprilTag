@@ -15,6 +15,7 @@ from tunglam_apriltag.web.assets import load_asset
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
 
 LOGGER = logging.getLogger(__name__)
+CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
 
 
 def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
@@ -32,14 +33,17 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             body: bytes,
             content_type: str,
         ) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.end_headers()
+                self.wfile.write(body)
+            except CLIENT_DISCONNECT_ERRORS:
+                return
 
         def _send_json(
             self,
@@ -48,16 +52,19 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             cookie: str | None = None,
         ) -> None:
             body = json.dumps(value, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            if cookie:
-                self.send_header("Set-Cookie", cookie)
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                if cookie:
+                    self.send_header("Set-Cookie", cookie)
+                self.end_headers()
+                self.wfile.write(body)
+            except CLIENT_DISCONNECT_ERRORS:
+                return
 
         def _json_body(self) -> dict[str, Any]:
             raw_length = self.headers.get("Content-Length", "0")
@@ -143,7 +150,7 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self.wfile.write(jpeg)
                     self.wfile.write(b"\r\n")
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            except CLIENT_DISCONNECT_ERRORS:
                 return
             finally:
                 application.add_preview_client(camera_id, -1)

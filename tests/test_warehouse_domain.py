@@ -241,6 +241,87 @@ def test_multicamera_visible_evidence_wins_over_missing() -> None:
     assert state.stable_state == "EMPTY"
 
 
+def test_visible_camera_recovers_without_waiting_for_other_healthy_camera() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-b")),
+            )
+        ],
+        camera_ids=("cam-a", "cam-b"),
+        rows=1,
+        columns=1,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=2,
+        recovery_confirm_frames=2,
+        minimum_visible_votes=2,
+        visible_window_frames=2,
+    )
+    engine = SlotStateEngine(registry, policy)
+    engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=0.0)
+
+    first = engine.record(_observation(True, 1.0), healthy_camera_ids=("cam-a", "cam-b"))
+    second = engine.record(
+        SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 2.0, 2.0, 2, 0.0),
+        healthy_camera_ids=("cam-a", "cam-b"),
+    )
+
+    assert first.stable_state == "UNKNOWN"
+    assert second.stable_state == "EMPTY"
+
+
+def test_missing_tag_still_waits_for_every_healthy_camera() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-b")),
+            )
+        ],
+        camera_ids=("cam-a", "cam-b"),
+        rows=1,
+        columns=1,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(registry, policy)
+    healthy = ("cam-a", "cam-b")
+    engine.record(_observation(True, 1.0), healthy_camera_ids=healthy)
+
+    state = engine.record(_missing_observation("cam-a", 2.0), healthy_camera_ids=healthy)
+
+    assert state.stable_state == "EMPTY"
+
+
+def test_legacy_registry_ignores_disabled_cameras() -> None:
+    class Camera:
+        def __init__(self, camera_id: str, enabled: bool) -> None:
+            self.camera_id = camera_id
+            self.enabled = enabled
+
+        @staticmethod
+        def accepts(_tag_id: int) -> bool:
+            return True
+
+    registry = SlotRegistry.from_legacy(
+        WarehouseConfig(rows=1, columns=1, start_tag_id=4),
+        (Camera("cam-off", False), Camera("cam-on", True)),
+    )
+
+    assert tuple(view.camera_id for view in registry.by_id("R01C01").views) == ("cam-on",)
+
+
 def test_multicamera_fusion_is_callback_order_independent() -> None:
     registry = SlotRegistry(
         [
@@ -370,6 +451,51 @@ def test_camera_fault_returns_slot_transition() -> None:
     assert transitions[0].previous.stable_state == "EMPTY"
     assert transitions[0].current.stable_state == "FAULT"
     assert engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=3.0) == ()
+
+
+def test_reconnected_camera_sequence_can_restore_visible_tag() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-vp")),
+            )
+        ],
+        camera_ids=("cam-a", "cam-vp"),
+        rows=1,
+        columns=1,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        occupied_confirm_s=1.0,
+        recovery_confirm_frames=1,
+    )
+    engine = SlotStateEngine(registry, policy)
+    visible = lambda camera, sequence, now: SlotObservation(  # noqa: E731
+        "A01", 4, camera, True, 80.0, 20.0, now, now, sequence, 0.0
+    )
+    missing = lambda sequence, now: SlotObservation(  # noqa: E731
+        "A01", 4, "cam-a", False, None, None, now, now, sequence, 0.0
+    )
+
+    first = engine.record(
+        visible("cam-vp", 50, 0.0), healthy_camera_ids=("cam-a", "cam-vp")
+    )
+    assert first.stable_state == "EMPTY"
+    engine.camera_unhealthy("cam-vp", healthy_camera_ids=("cam-a",), now=0.1)
+    engine.record(missing(1, 1.0), healthy_camera_ids=("cam-a",))
+    assert engine.record(missing(2, 2.1), healthy_camera_ids=("cam-a",)).stable_state == "OCCUPIED"
+
+    recovered = engine.record(
+        visible("cam-vp", 1, 2.2), healthy_camera_ids=("cam-a", "cam-vp")
+    )
+
+    assert recovered.stable_state == "EMPTY"
 
 
 def test_event_reads_return_without_blocking_after_flush_timeout(
