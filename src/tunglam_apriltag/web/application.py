@@ -262,6 +262,10 @@ class WebUiApplication:
         frame_height = (
             snapshot.frame_height if snapshot and snapshot.frame_height else camera.height
         )
+        runtime = next(
+            (item for item in self.manager.status() if item["id"] == camera_id),
+            {},
+        )
         return {
             "camera_id": camera_id,
             "frame_width": frame_width,
@@ -271,6 +275,17 @@ class WebUiApplication:
                 snapshot.last_processed_frame_at if snapshot is not None else None
             ),
             "detections": list(snapshot.debug_detections) if snapshot is not None else [],
+            "performance_mode": runtime.get("performance_mode", camera.performance_mode),
+            "decode_backend": runtime.get("decode_backend"),
+            "decode_fallback_reason": runtime.get("decode_fallback_reason"),
+            "detector_backend": runtime.get("detector_backend"),
+            "effective_detector_threads": runtime.get("effective_detector_threads"),
+            "effective_detector_width": runtime.get("effective_detector_width"),
+            "effective_detector_height": runtime.get("effective_detector_height"),
+            "effective_quad_decimate": runtime.get("effective_quad_decimate"),
+            "detector_scale": runtime.get("detector_scale"),
+            "adaptive_state": runtime.get("adaptive_state"),
+            "adaptive_reason": runtime.get("adaptive_reason"),
         }
 
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
@@ -336,6 +351,19 @@ class WebUiApplication:
                     "frame_bytes": camera.get("frame_bytes", 0),
                     "preview_clients": camera.get("preview_clients", 0),
                     "configured_fps": camera.get("configured_fps"),
+                    "performance_mode": camera.get("performance_mode"),
+                    "decode_backend": camera.get("decode_backend"),
+                    "decode_fallback_reason": camera.get("decode_fallback_reason"),
+                    "detector_backend": camera.get("detector_backend"),
+                    "effective_detector_threads": camera.get(
+                        "effective_detector_threads"
+                    ),
+                    "effective_detector_width": camera.get("effective_detector_width"),
+                    "effective_detector_height": camera.get("effective_detector_height"),
+                    "effective_quad_decimate": camera.get("effective_quad_decimate"),
+                    "detector_scale": camera.get("detector_scale"),
+                    "adaptive_state": camera.get("adaptive_state"),
+                    "adaptive_reason": camera.get("adaptive_reason"),
                     "last_frame_at": camera["last_frame_at"],
                     "last_processed_frame_at": camera["last_processed_frame_at"],
                     "frame_age_ms": _age_ms(camera["last_frame_at"], now),

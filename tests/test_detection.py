@@ -5,6 +5,8 @@ Uses synthetic or fixture images; does NOT require a real camera.
 
 from __future__ import annotations
 
+import subprocess
+
 import numpy as np
 import pytest
 
@@ -62,7 +64,6 @@ class TestDetectorConfig:
         )
         results = detector.detect(packet)
         assert results == []
-
 
 # ---------------------------------------------------------------------------
 # FPS counter (from app)
@@ -246,8 +247,128 @@ class TestCameraSimulated:
 
         assert "-timeout" in command
         assert "-rw_timeout" not in command
-        assert command[command.index("-hwaccel") + 1] == "auto"
+        assert "-hwaccel" not in command
+        assert camera.decode_backend == "software"
+        assert camera.decode_fallback_reason == "no_supported_hardware_backend"
+
+    def test_ffmpeg_rtsp_selects_a_supported_platform_hardware_backend(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        command: list[str] = []
+
+        class Result:
+            stdout = "Hardware acceleration methods:\nd3d11va\ncuda\n"
+            stderr = ""
+
+        class FakeProcess:
+            stdout = object()
+
+        def fake_which(name: str) -> str | None:
+            if name == "ffmpeg":
+                return "C:/tools/hardware-ffmpeg.exe"
+            return None
+
+        def fake_popen(args: list[str], **_kwargs: object) -> FakeProcess:
+            command.extend(args)
+            return FakeProcess()
+
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
+        monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: Result())
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which", fake_which
+        )
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp._hardware_backend_candidates",
+            lambda: ("d3d11va", "cuda"),
+        )
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream", width=64, height=48, fps=5
+        )
+
+        camera.open()
+
+        assert command[command.index("-hwaccel") + 1] == "d3d11va"
         assert command.index("-hwaccel") < command.index("-i")
+        assert camera.decode_backend == "d3d11va"
+        assert camera.decode_fallback_reason is None
+
+    def test_ffmpeg_rtsp_falls_back_to_software_before_the_first_frame(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        commands: list[list[str]] = []
+        payload = bytes(range(12))
+
+        class Result:
+            stdout = "Hardware acceleration methods:\nd3d11va\n"
+            stderr = ""
+
+        class FakeOutput:
+            def __init__(self, content: bytes) -> None:
+                self._content = content
+                self.closed = False
+
+            def read(self, size: int) -> bytes:
+                assert size == 12
+                return self._content
+
+            def close(self) -> None:
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self, content: bytes) -> None:
+                self.stdout = FakeOutput(content)
+                self.finished = False
+
+            def poll(self) -> int | None:
+                return 0 if self.finished else None
+
+            def terminate(self) -> None:
+                self.finished = True
+
+            def wait(self, timeout: float) -> None:
+                self.finished = True
+
+            def kill(self) -> None:
+                self.finished = True
+
+        processes = [FakeProcess(b""), FakeProcess(payload)]
+
+        def fake_which(name: str) -> str | None:
+            if name == "ffmpeg":
+                return "C:/tools/fallback-ffmpeg.exe"
+            return None
+
+        def fake_popen(args: list[str], **_kwargs: object) -> FakeProcess:
+            commands.append(args)
+            return processes[len(commands) - 1]
+
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
+        monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: Result())
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which", fake_which
+        )
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp._hardware_backend_candidates",
+            lambda: ("d3d11va",),
+        )
+        camera = FfmpegRtspSource(
+            "rtsp://fallback.example.invalid/stream", width=2, height=2, fps=5
+        )
+
+        camera.open()
+        frame, captured_at_s = camera.read()
+
+        assert frame is not None
+        assert frame.shape == (2, 2, 3)
+        assert frame.tobytes() == payload
+        assert captured_at_s is not None
+        assert camera.decode_backend == "software"
+        assert camera.decode_fallback_reason == "hardware_decode_failed"
+        assert len(commands) == 2
+        assert commands[0][commands[0].index("-hwaccel") + 1] == "d3d11va"
+        assert "-hwaccel" not in commands[1]
+        assert processes[0].stdout.closed
+        camera.release()
 
     def test_ffmpeg_rtsp_caps_configured_fps_before_scaling(
         self, monkeypatch: pytest.MonkeyPatch
@@ -347,6 +468,64 @@ class TestCameraSimulated:
         )
 
         assert camera._resolve_output_resolution() == (4096, 2160)  # noqa: SLF001
+
+    def test_ffmpeg_rtsp_auto_mode_uses_cached_native_resolution_after_probe_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class Result:
+            stdout = "2304x1296\n"
+
+        source_url = "rtsp://cached-resolution.example.invalid/stream"
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which",
+            lambda name: "C:/tools/ffprobe.exe" if name == "ffprobe" else None,
+        )
+        monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: Result())
+        first = FfmpegRtspSource(
+            source_url,
+            width=3840,
+            height=2160,
+            fps=5,
+            prefer_native_resolution=True,
+        )
+        assert first._resolve_output_resolution() == (2304, 1296)  # noqa: SLF001
+
+        def fail_probe(*_args: object, **_kwargs: object) -> None:
+            raise subprocess.TimeoutExpired("ffprobe", timeout=5.0)
+
+        monkeypatch.setattr("subprocess.run", fail_probe)
+        reconnect = FfmpegRtspSource(
+            source_url,
+            width=3840,
+            height=2160,
+            fps=5,
+            prefer_native_resolution=True,
+        )
+
+        assert reconnect._resolve_output_resolution() == (2304, 1296)  # noqa: SLF001
+
+    def test_ffmpeg_rtsp_auto_mode_retries_when_probe_fails_without_cache(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which",
+            lambda name: "C:/tools/ffprobe.exe" if name == "ffprobe" else None,
+        )
+
+        def fail_probe(*_args: object, **_kwargs: object) -> None:
+            raise subprocess.TimeoutExpired("ffprobe", timeout=5.0)
+
+        monkeypatch.setattr("subprocess.run", fail_probe)
+        camera = FfmpegRtspSource(
+            "rtsp://uncached-resolution.example.invalid/stream",
+            width=3840,
+            height=2160,
+            fps=5,
+            prefer_native_resolution=True,
+        )
+
+        with pytest.raises(RuntimeError, match="without upscaling"):
+            camera._resolve_output_resolution()  # noqa: SLF001
 
 
 # ---------------------------------------------------------------------------

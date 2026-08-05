@@ -295,6 +295,61 @@ def test_camera_image_profile_uses_progressive_disclosure() -> None:
     assert 'this.customProfileToggle.setAttribute("aria-expanded", String(custom));' in source
 
 
+def test_camera_performance_mode_uses_progressive_disclosure() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    assert 'id="cameraAutomaticPerformance"' in page
+    assert 'aria-controls="cameraAutomaticPerformanceSettings cameraPerformanceSettings"' in page
+    assert 'id="cameraAutomaticPerformanceSettings" class="performance-advanced"' in page
+    assert 'data-i18n="automaticLimits"' in page
+    assert 'id="cameraPerformanceSettings" class="profile-settings" hidden' in page
+    assert 'id="cameraDetectorMaxWidth"' in page
+    assert 'id="cameraDetectorMaxWidth" type="number" min="320" max="3840"' in page
+    assert 'id="cameraMinimumTagEdge"' in page
+    assert 'performance_mode: "auto"' in source
+    assert 'detector_max_width: 1280' in source
+    assert 'this.automaticPerformanceSettings.hidden = !automatic;' in source
+    assert 'this.performanceSettings.hidden = automatic;' in source
+    assert 'performance_mode: automaticPerformance ? "auto" : "manual"' in source
+    assert 'detector_max_width: Number(' in source
+    assert 'minimum_working_tag_edge_px: Number(' in source
+    assert "detectorWorkWidth:" in translations
+    assert "minimumReadableTagEdge:" in translations
+
+
+def test_camera_debug_renders_effective_adaptive_runtime_metrics() -> None:
+    source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    assert "renderAdaptiveMetrics()" in source
+    for field in (
+        "effective_detector_width",
+        "effective_detector_height",
+        "effective_detector_threads",
+        "effective_quad_decimate",
+        "source_width",
+        "source_height",
+        "detector_backend",
+        "decode_backend",
+        "decode_fallback_reason",
+        "adaptive_state",
+        "adaptive_reason",
+    ):
+        assert field in source
+    assert ".camera-runtime-metrics" in styles
+    assert ".camera-decode-fallback" in styles
+    assert "runtimeDetectorResolution:" in translations
+    assert "runtimeSourceResolution:" in translations
+    assert "decodeBackendHardware:" in translations
+    assert "runtimeDecodeFallback:" in translations
+    assert "adaptiveStateCpuLimited:" in translations
+    assert "adaptiveReasonLabel(reason)" in source
+    assert "adaptiveReasonLatencyAboveBudget:" in translations
+
+
 def test_camera_debug_explains_hamming_corrections_in_words() -> None:
     source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
     styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")

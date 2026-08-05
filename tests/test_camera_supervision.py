@@ -134,7 +134,7 @@ def test_worker_performance_reports_rates_counters_and_ewma_latencies() -> None:
 
     performance = worker.performance(now=10.5)
 
-    assert performance == {
+    expected_pipeline = {
         "capture_fps": 5.0,
         "processing_fps": 4.0,
         "detector_latency_ms": 12.0,
@@ -147,6 +147,12 @@ def test_worker_performance_reports_rates_counters_and_ewma_latencies() -> None:
         "preview_clients": 1,
         "configured_fps": 5,
     }
+    assert {key: performance[key] for key in expected_pipeline} == expected_pipeline
+    assert performance["performance_mode"] == "auto"
+    assert performance["effective_detector_threads"] == 1
+    assert performance["effective_quad_decimate"] == 3.0
+    assert performance["working_resolution"] == "1280x720"
+    assert performance["adaptive_reason"] == "awaiting_manager_plan"
 
     worker.add_preview_client(-1)
     assert worker.performance(now=10.5)["jpeg_latency_ms"] is None

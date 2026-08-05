@@ -18,6 +18,13 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from tunglam_apriltag.camera.adaptive_performance import (
+    SUPPORTED_QUAD_DECIMATES,
+    AdaptivePerformanceController,
+    CameraPerformanceDecision,
+    CameraPerformanceProfile,
+    PerformancePlan,
+)
 from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.factory import make_camera_source
 from tunglam_apriltag.camera.health import FrameHealth, runtime_state
@@ -53,6 +60,9 @@ CAMERA_RESOLUTION_PRESETS = (
 )
 CAMERA_FPS_PRESETS = (5, 10, 15)
 AUTOMATIC_RESOLUTION = CAMERA_RESOLUTION_PRESETS[-1]
+CAMERA_PERFORMANCE_MODES = ("auto", "manual")
+DEFAULT_DETECTOR_INITIAL_WIDTH = 1280
+DEFAULT_MINIMUM_WORKING_TAG_EDGE_PX = 14.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -261,6 +271,9 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 "quad_decimate": camera.quad_decimate,
                 "refine_edges": camera.refine_edges,
                 "minimum_decision_margin": camera.minimum_decision_margin,
+                "performance_mode": camera.performance_mode,
+                "detector_max_width": camera.detector_max_width,
+                "minimum_working_tag_edge_px": camera.minimum_working_tag_edge_px,
                 "roi": {
                     "x": camera.roi_x,
                     "y": camera.roi_y,
@@ -347,6 +360,31 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         width, height = AUTOMATIC_RESOLUTION
     if fps not in CAMERA_FPS_PRESETS:
         raise ValueError("camera.fps must be one of the configured presets")
+    performance_mode = _string(
+        value.get("performance_mode", "auto"),
+        "camera.performance_mode",
+        max_length=16,
+    )
+    if performance_mode not in CAMERA_PERFORMANCE_MODES:
+        raise ValueError("camera.performance_mode must be 'auto' or 'manual'")
+    detector_initial_width = _integer(
+        value.get(
+            "detector_initial_width",
+            value.get("detector_max_width", DEFAULT_DETECTOR_INITIAL_WIDTH),
+        ),
+        "camera.detector_max_width",
+        minimum=320,
+        maximum=3840,
+    )
+    minimum_working_tag_edge_px = _number(
+        value.get(
+            "minimum_working_tag_edge_px",
+            DEFAULT_MINIMUM_WORKING_TAG_EDGE_PX,
+        ),
+        "camera.minimum_working_tag_edge_px",
+        minimum=8.0,
+        maximum=256.0,
+    )
     roi = value.get("roi", {})
     if not isinstance(roi, Mapping):
         raise ValueError("camera.roi must be an object")
@@ -397,6 +435,9 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         roi_y=roi_y,
         roi_width=roi_width,
         roi_height=roi_height,
+        performance_mode=performance_mode,
+        detector_initial_width=detector_initial_width,
+        minimum_working_tag_edge_px=minimum_working_tag_edge_px,
     )
 
 
@@ -644,6 +685,9 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"quad_decimate = {camera.quad_decimate}",
                 f"refine_edges = {'true' if camera.refine_edges else 'false'}",
                 f"minimum_decision_margin = {camera.minimum_decision_margin}",
+                f"performance_mode = {_toml_string(camera.performance_mode)}",
+                f"detector_max_width = {camera.detector_max_width}",
+                f"minimum_working_tag_edge_px = {camera.minimum_working_tag_edge_px}",
                 f"roi_x = {camera.roi_x}",
                 f"roi_y = {camera.roi_y}",
                 f"roi_width = {camera.roi_width}",
@@ -705,9 +749,7 @@ class CameraWorker:
         event_cooldown_s: float,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None,
         audit_callback: Callable[[CameraConfig, TagDetection], None] | None,
-        cycle_callback: Callable[
-            [CameraConfig, list[TagDetection], float, int, int, int], None
-        ]
+        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int, int, int], None]
         | None = None,
         *,
         reconnect_delay_s: float = 2.0,
@@ -716,6 +758,7 @@ class CameraWorker:
         frozen_difference_threshold: float = 2.0,
         frozen_detection_enabled: bool = True,
         read_timeout_s: float = 5.0,
+        effective_detector_threads: int | None = None,
     ) -> None:
         self.config = config
         self._event_cooldown_s = event_cooldown_s
@@ -726,6 +769,35 @@ class CameraWorker:
         self._processing_failure_limit = max(1, processing_failure_limit)
         self._processing_retry_delay_s = max(0.0, processing_retry_delay_s)
         self._read_timeout_s = max(0.1, read_timeout_s)
+        automatic_performance = config.performance_mode == "auto"
+        initial_decimate = (
+            _initial_auto_quad_decimate(config, config.width)
+            if automatic_performance
+            else config.quad_decimate
+        )
+        initial_threads = max(
+            1,
+            (
+                config.threads
+                if not automatic_performance or effective_detector_threads is None
+                else effective_detector_threads
+            ),
+        )
+        self._requested_detector_threads = initial_threads
+        self._requested_quad_decimate = initial_decimate
+        self._effective_detector_threads = initial_threads
+        self._effective_quad_decimate = initial_decimate
+        initial_roi_width = max(1, round(config.width * config.roi_width))
+        initial_roi_height = max(1, round(config.height * config.roi_height))
+        initial_detector_width = max(1, round(initial_roi_width / initial_decimate))
+        initial_detector_height = max(1, round(initial_roi_height / initial_decimate))
+        self._detector_thread_budget: int | None = None
+        self._derived_detector_thread_budget: int | None = None
+        self._allocated_detector_threads: int | None = None
+        self._tag_edge_guard_satisfied: bool | None = None
+        self._minimum_work_tag_edge_px: float | None = None
+        self._minimum_observed_tag_edge_px: float | None = None
+        self._dimension_quad_decimate = initial_decimate
         self._last_reported: dict[int, float] = {}
         self._consecutive_processing_failures = 0
         self._last_processing_error: str | None = None
@@ -760,6 +832,16 @@ class CameraWorker:
         self._detector_latency_ms: float | None = None
         self._pipeline_latency_ms: float | None = None
         self._jpeg_latency_ms: float | None = None
+        self._decode_backend: str | None = None
+        self._decode_fallback_reason: str | None = None
+        self._detector_backend: str | None = None
+        self._effective_detector_width = initial_detector_width
+        self._effective_detector_height = initial_detector_height
+        self._detector_scale = 1.0 / initial_decimate
+        self._adaptive_state = "warming" if automatic_performance else "manual"
+        self._adaptive_reason = (
+            "awaiting_manager_plan" if automatic_performance else "manual_override"
+        )
         self._generation_lock = threading.RLock()
         self._frame_ready = threading.Condition()
         self._connection_generation = 0
@@ -858,7 +940,7 @@ class CameraWorker:
                     self._jpeg_latency_ms = None
             self._preview_ready.notify_all()
 
-    def performance(self, *, now: float | None = None) -> dict[str, int | float | None]:
+    def performance(self, *, now: float | None = None) -> dict[str, Any]:
         """Return lightweight pipeline counters without touching frame pixels."""
         measured_at = time.perf_counter() if now is None else now
         with self._preview_lock:
@@ -881,16 +963,10 @@ class CameraWorker:
             return {
                 "capture_fps": round(capture_fps, 1),
                 "processing_fps": round(processing_fps, 1),
-                "detector_latency_ms": self._rounded_latency(
-                    self._detector_latency_ms
-                ),
-                "pipeline_latency_ms": self._rounded_latency(
-                    self._pipeline_latency_ms
-                ),
+                "detector_latency_ms": self._rounded_latency(self._detector_latency_ms),
+                "pipeline_latency_ms": self._rounded_latency(self._pipeline_latency_ms),
                 "jpeg_latency_ms": (
-                    self._rounded_latency(self._jpeg_latency_ms)
-                    if preview_clients > 0
-                    else None
+                    self._rounded_latency(self._jpeg_latency_ms) if preview_clients > 0 else None
                 ),
                 "captured_frames": self._captured_frames,
                 "processed_frames": self._processed_frames,
@@ -898,6 +974,27 @@ class CameraWorker:
                 "frame_bytes": self._frame_bytes,
                 "preview_clients": preview_clients,
                 "configured_fps": self.config.fps,
+                "performance_mode": self.config.performance_mode,
+                "decode_backend": self._decode_backend,
+                "decode_fallback_reason": self._decode_fallback_reason,
+                "detector_backend": self._detector_backend,
+                "effective_detector_threads": self._effective_detector_threads,
+                "effective_detector_width": self._effective_detector_width,
+                "effective_detector_height": self._effective_detector_height,
+                "effective_quad_decimate": self._effective_quad_decimate,
+                "detector_scale": round(self._detector_scale, 4),
+                "adaptive_state": self._adaptive_state,
+                "adaptive_reason": self._adaptive_reason,
+                "detector_thread_budget": self._detector_thread_budget,
+                "derived_detector_thread_budget": self._derived_detector_thread_budget,
+                "allocated_detector_threads": self._allocated_detector_threads,
+                "tag_edge_guard_satisfied": self._tag_edge_guard_satisfied,
+                "minimum_observed_tag_edge_px": self._minimum_observed_tag_edge_px,
+                "minimum_work_tag_edge_px": self._minimum_work_tag_edge_px,
+                "dimension_quad_decimate": self._dimension_quad_decimate,
+                "working_resolution": (
+                    f"{self._effective_detector_width}x{self._effective_detector_height}"
+                ),
             }
 
     def _has_preview_clients(self) -> bool:
@@ -921,9 +1018,7 @@ class CameraWorker:
             )
             self._last_capture_tick = now
 
-    def _record_processed_performance(
-        self, now: float, pipeline_latency_ms: float
-    ) -> None:
+    def _record_processed_performance(self, now: float, pipeline_latency_ms: float) -> None:
         with self._performance_lock:
             self._processed_frames += 1
             (
@@ -938,9 +1033,7 @@ class CameraWorker:
                 now,
             )
             self._last_processing_tick = now
-            self._pipeline_latency_ms = self._ewma(
-                self._pipeline_latency_ms, pipeline_latency_ms
-            )
+            self._pipeline_latency_ms = self._ewma(self._pipeline_latency_ms, pipeline_latency_ms)
 
     def _record_skipped_frames(self, count: int) -> None:
         if count <= 0:
@@ -952,19 +1045,59 @@ class CameraWorker:
         self, detector_latency_ms: float, jpeg_latency_ms: float | None
     ) -> None:
         with self._performance_lock:
-            self._detector_latency_ms = self._ewma(
-                self._detector_latency_ms, detector_latency_ms
-            )
+            self._detector_latency_ms = self._ewma(self._detector_latency_ms, detector_latency_ms)
             if jpeg_latency_ms is not None:
-                self._jpeg_latency_ms = self._ewma(
-                    self._jpeg_latency_ms, jpeg_latency_ms
-                )
+                self._jpeg_latency_ms = self._ewma(self._jpeg_latency_ms, jpeg_latency_ms)
 
     def _record_jpeg_latency(self, jpeg_latency_ms: float) -> None:
         with self._performance_lock:
-            self._jpeg_latency_ms = self._ewma(
-                self._jpeg_latency_ms, jpeg_latency_ms
-            )
+            self._jpeg_latency_ms = self._ewma(self._jpeg_latency_ms, jpeg_latency_ms)
+
+    def _record_decode_backend(self, camera: object) -> None:
+        backend = getattr(camera, "decode_backend", None)
+        fallback_reason = getattr(camera, "decode_fallback_reason", None)
+        with self._performance_lock:
+            self._decode_backend = str(backend) if backend else None
+            self._decode_fallback_reason = str(fallback_reason) if fallback_reason else None
+
+    def apply_performance_plan(
+        self,
+        decision: CameraPerformanceDecision,
+        plan: PerformancePlan,
+    ) -> None:
+        with self._performance_lock:
+            self._requested_detector_threads = decision.threads
+            self._requested_quad_decimate = decision.quad_decimate
+            self._detector_thread_budget = plan.effective_thread_budget
+            self._derived_detector_thread_budget = plan.derived_thread_budget
+            self._allocated_detector_threads = plan.allocated_threads
+
+    def _detector_configuration(self) -> tuple[int, float]:
+        with self._performance_lock:
+            return self._requested_detector_threads, self._requested_quad_decimate
+
+    def _record_detector_runtime(self, detector: object, settings: tuple[int, float]) -> None:
+        with self._performance_lock:
+            backend = getattr(detector, "backend", None)
+            self._detector_backend = str(backend) if backend else None
+            self._effective_detector_threads, self._effective_quad_decimate = settings
+
+    def _record_detector_geometry(self, roi_width: int, roi_height: int) -> None:
+        with self._performance_lock:
+            decimate = self._effective_quad_decimate
+            self._effective_detector_width = max(1, round(roi_width / decimate))
+            self._effective_detector_height = max(1, round(roi_height / decimate))
+            self._detector_scale = 1.0 / decimate
+
+    def _record_tag_edge_evidence(self, detections: list[TagDetection]) -> None:
+        edge = _minimum_tag_edge_px(detections)
+        if edge is None:
+            return
+        with self._performance_lock:
+            if self._minimum_observed_tag_edge_px is None:
+                self._minimum_observed_tag_edge_px = edge
+            else:
+                self._minimum_observed_tag_edge_px = min(self._minimum_observed_tag_edge_px, edge)
 
     @staticmethod
     def _advance_rate_window(
@@ -974,11 +1107,7 @@ class CameraWorker:
         last_tick: float | None,
         now: float,
     ) -> tuple[float, int, float]:
-        if (
-            last_tick is None
-            or started_at is None
-            or now - last_tick > _PERFORMANCE_STALE_AFTER_S
-        ):
+        if last_tick is None or started_at is None or now - last_tick > _PERFORMANCE_STALE_AFTER_S:
             return now, 0, 0.0
         intervals += 1
         elapsed = now - started_at
@@ -1157,24 +1286,24 @@ class CameraWorker:
                 failure: Exception | None = None
                 try:
                     with camera:
-                        output_fps_capped = bool(
-                            getattr(camera, "output_fps_capped", False)
-                        )
+                        self._record_decode_backend(camera)
+                        output_fps_capped = bool(getattr(camera, "output_fps_capped", False))
                         frame_interval_s = 1.0 / self.config.fps
                         early_tolerance_s = min(frame_interval_s * 0.1, 0.01)
                         next_publish_at: float | None = None
                         for frame, captured_at_s in camera:
                             if self._stop_event.is_set():
                                 break
+                            # A hardware backend can transparently fall back after
+                            # the first read. Keep telemetry aligned with reality.
+                            self._record_decode_backend(camera)
                             capture_tick = time.perf_counter()
                             self._record_capture_performance(frame, capture_tick)
                             if not output_fps_capped:
                                 if next_publish_at is None:
                                     next_publish_at = capture_tick + frame_interval_s
                                 else:
-                                    earliest_publish_at = (
-                                        next_publish_at - early_tolerance_s
-                                    )
+                                    earliest_publish_at = next_publish_at - early_tolerance_s
                                     if capture_tick < earliest_publish_at and not math.isclose(
                                         capture_tick,
                                         earliest_publish_at,
@@ -1187,8 +1316,7 @@ class CameraWorker:
                                         next_publish_at += frame_interval_s
                                     else:
                                         elapsed_intervals = int(
-                                            (capture_tick - next_publish_at)
-                                            / frame_interval_s
+                                            (capture_tick - next_publish_at) / frame_interval_s
                                         )
                                         next_publish_at += (
                                             elapsed_intervals + 1
@@ -1255,14 +1383,10 @@ class CameraWorker:
         window_started = time.monotonic()
         measured_fps = 0.0
         last_sequence = 0
+        detector_settings = self._detector_configuration()
         try:
-            detector = AprilTagDetector(
-                family=self.config.family,
-                threads=self.config.threads,
-                quad_decimate=self.config.quad_decimate,
-                refine_edges=self.config.refine_edges,
-                minimum_decision_margin=self.config.minimum_decision_margin,
-            )
+            detector = self._create_detector(detector_settings)
+            self._record_detector_runtime(detector, detector_settings)
         except Exception as exc:
             self._handle_processing_error(exc)
             self._restart_requested.set()
@@ -1288,6 +1412,11 @@ class CameraWorker:
 
             pipeline_started = time.perf_counter()
             try:
+                requested_settings = self._detector_configuration()
+                if requested_settings != detector_settings:
+                    detector = self._create_detector(requested_settings)
+                    detector_settings = requested_settings
+                    self._record_detector_runtime(detector, detector_settings)
                 snapshot = self._process_one_frame(
                     detector,
                     frame,
@@ -1323,9 +1452,17 @@ class CameraWorker:
         if self._stop_event.is_set():
             self._update_snapshot(state="stopped")
 
-    def _next_frame(
-        self, last_sequence: int
-    ) -> tuple[np.ndarray, float, int, int] | None:
+    def _create_detector(self, settings: tuple[int, float]) -> AprilTagDetector:
+        threads, quad_decimate = settings
+        return AprilTagDetector(
+            family=self.config.family,
+            threads=threads,
+            quad_decimate=quad_decimate,
+            refine_edges=self.config.refine_edges,
+            minimum_decision_margin=self.config.minimum_decision_margin,
+        )
+
+    def _next_frame(self, last_sequence: int) -> tuple[np.ndarray, float, int, int] | None:
         """Wait for one newer captured frame, or return when capture has stopped."""
         with self._frame_ready:
             while (
@@ -1358,6 +1495,7 @@ class CameraWorker:
         processed_at = time.time()
         x0, y0, x1, y1 = self.config.roi_bounds(frame.shape)
         processed_frame = frame[y0:y1, x0:x1]
+        roi_height, roi_width = processed_frame.shape[:2]
         packet = FramePacket(
             frame_bgr=processed_frame,
             captured_at_s=captured_at_s,
@@ -1367,6 +1505,8 @@ class CameraWorker:
         raw_detections = detector.detect(packet)
         detector_latency_ms = (time.perf_counter() - detector_started) * 1000.0
         self._record_stage_latencies(detector_latency_ms, None)
+        self._record_detector_geometry(roi_width, roi_height)
+        self._record_tag_edge_evidence(raw_detections)
         detections = [
             _translate_detection(detection, x0, y0)
             for detection in raw_detections
@@ -1515,18 +1655,16 @@ class CameraWorker:
         connection_generation: int | None = None,
     ) -> bool:
         for detection in detections:
-            if (
-                connection_generation is not None
-                and not self._connection_is_current(connection_generation)
+            if connection_generation is not None and not self._connection_is_current(
+                connection_generation
             ):
                 return False
             if self._presence_callback is not None:
                 self._presence_callback(self.config, detection)
             if self._audit_callback is None:
                 continue
-            if (
-                connection_generation is not None
-                and not self._connection_is_current(connection_generation)
+            if connection_generation is not None and not self._connection_is_current(
+                connection_generation
             ):
                 return False
             last_seen = self._last_reported.get(detection.tag_id)
@@ -1579,9 +1717,7 @@ def _debug_detection_summary(
         "coverage_pct": round(float(polygon_area) * 100 / frame_area, 3),
         "center_x_px": round(float(center[0]), 1),
         "center_y_px": round(float(center[1]), 1),
-        "corners_px": [
-            [round(float(x), 1), round(float(y), 1)] for x, y in corners.tolist()
-        ],
+        "corners_px": [[round(float(x), 1), round(float(y), 1)] for x, y in corners.tolist()],
     }
 
 
@@ -1595,6 +1731,60 @@ def _translate_detection(detection: TagDetection, x_offset: int, y_offset: int) 
     )
 
 
+def _minimum_tag_edge_px(detections: list[TagDetection]) -> float | None:
+    """Return the shortest visible outer tag edge in ROI/source pixels."""
+    shortest: float | None = None
+    for detection in detections:
+        corners = np.asarray(detection.corners_px, dtype=np.float64)
+        if corners.shape != (4, 2):
+            continue
+        edges = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+        candidate = float(np.min(edges))
+        if not np.isfinite(candidate) or candidate <= 0.0:
+            continue
+        shortest = candidate if shortest is None else min(shortest, candidate)
+    return shortest
+
+
+def _initial_auto_quad_decimate(config: CameraConfig, source_width: int) -> float:
+    """Choose the configured detector work-width ceiling without changing capture."""
+    required = max(1, round(source_width * config.roi_width)) / config.detector_initial_width
+    return next(
+        (value for value in SUPPORTED_QUAD_DECIMATES if value >= required),
+        SUPPORTED_QUAD_DECIMATES[-1],
+    )
+
+
+def _detector_thread_allocations(config: MonitoringConfig) -> dict[str, int]:
+    """Allocate the host CPU budget before runtime latency evidence exists."""
+    profiles = tuple(
+        CameraPerformanceProfile(
+            camera_id=camera.camera_id,
+            source_width=camera.width,
+            source_height=camera.height,
+            target_fps=camera.fps,
+            roi_width_ratio=camera.roi_width,
+            roi_height_ratio=camera.roi_height,
+            current_threads=camera.threads,
+            current_quad_decimate=(
+                camera.quad_decimate
+                if camera.performance_mode == "manual"
+                else _initial_auto_quad_decimate(camera, camera.width)
+            ),
+            detector_max_width=camera.detector_max_width,
+            minimum_working_tag_edge_px=camera.minimum_working_tag_edge_px,
+            manual_threads=camera.threads if camera.performance_mode == "manual" else None,
+            manual_quad_decimate=(
+                camera.quad_decimate if camera.performance_mode == "manual" else None
+            ),
+        )
+        for camera in config.cameras
+        if camera.enabled
+    )
+    plan = AdaptivePerformanceController(maximum_threads_per_camera=4).plan(profiles)
+    return {decision.camera_id: decision.threads for decision in plan.decisions}
+
+
 class CameraMonitorManager:
     """Own active camera workers and apply configuration changes independently."""
 
@@ -1603,9 +1793,7 @@ class CameraMonitorManager:
         config: MonitoringConfig,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
         audit_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
-        cycle_callback: Callable[
-            [CameraConfig, list[TagDetection], float, int, int, int], None
-        ]
+        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int, int, int], None]
         | None = None,
         health_transition_callback: (
             Callable[[str, str | None, str, str | None, float], None] | None
@@ -1634,6 +1822,8 @@ class CameraMonitorManager:
 
     def start(self) -> None:
         with self._lock:
+            detector_threads = _detector_thread_allocations(self._config)
+            created_workers: list[CameraWorker] = []
             for camera in self._config.cameras:
                 if camera.enabled and camera.camera_id not in self._workers:
                     worker = CameraWorker(
@@ -1649,12 +1839,15 @@ class CameraMonitorManager:
                         ),
                         frozen_detection_enabled=self._config.camera_frozen_after_s > 0.0,
                         read_timeout_s=self._config.camera_read_timeout_s,
+                        effective_detector_threads=detector_threads[camera.camera_id],
                     )
                     self._workers[camera.camera_id] = worker
+                    created_workers.append(worker)
                     preview_clients = self._preview_clients.get(camera.camera_id, 0)
                     if preview_clients:
                         worker.add_preview_client(preview_clients)
-                    worker.start()
+            for worker in created_workers:
+                worker.start()
             if self._supervisor_thread is None:
                 self._supervisor_stop.clear()
                 self._supervisor_thread = threading.Thread(
@@ -1666,6 +1859,8 @@ class CameraMonitorManager:
     def replace_config(self, config: MonitoringConfig) -> None:
         """Apply camera changes without interrupting unchanged workers."""
         with self._lock:
+            old_detector_threads = _detector_thread_allocations(self._config)
+            new_detector_threads = _detector_thread_allocations(config)
             enabled_cameras = {
                 camera.camera_id: camera for camera in config.cameras if camera.enabled
             }
@@ -1688,6 +1883,8 @@ class CameraMonitorManager:
                     not worker_settings_changed
                     and camera_id in enabled_cameras
                     and worker.config == enabled_cameras[camera_id]
+                    and old_detector_threads.get(camera_id)
+                    == new_detector_threads.get(camera_id)
                 )
             }
             workers_to_stop = tuple(
@@ -1764,6 +1961,10 @@ class CameraMonitorManager:
                     "fps": round(snapshot.fps, 1),
                     "source_width": snapshot.source_width,
                     "source_height": snapshot.source_height,
+                    "source_resolution": (
+                        f"{snapshot.source_width or camera_config.width}x"
+                        f"{snapshot.source_height or camera_config.height}"
+                    ),
                     "last_frame_at": snapshot.last_frame_at,
                     "last_processed_frame_at": snapshot.last_processed_frame_at,
                     "consecutive_processing_failures": snapshot.consecutive_processing_failures,
@@ -1839,9 +2040,7 @@ class CameraMonitorManager:
             return "stale"
         return state
 
-    def _emit_health_transition(
-        self, camera_id: str, state: str, reason: str | None
-    ) -> None:
+    def _emit_health_transition(self, camera_id: str, state: str, reason: str | None) -> None:
         """Persisted observers must never be able to stop the supervisor."""
         with self._lock:
             old_state = self._health_states.get(camera_id)
@@ -1885,6 +2084,7 @@ class CameraMonitorManager:
                 frozen_difference_threshold=config.camera_frozen_difference_threshold,
                 frozen_detection_enabled=config.camera_frozen_after_s > 0.0,
                 read_timeout_s=config.camera_read_timeout_s,
+                effective_detector_threads=_detector_thread_allocations(config)[camera_id],
             )
             # A stream handler can disconnect while the old worker is stopping.
             # Read the manager-owned count only when attaching the replacement.
@@ -1901,9 +2101,7 @@ class CameraMonitorManager:
         return health() if callable(health) else None
 
     @staticmethod
-    def _worker_performance(
-        worker: object | None, config: CameraConfig
-    ) -> dict[str, int | float | None]:
+    def _worker_performance(worker: object | None, config: CameraConfig) -> dict[str, Any]:
         get_performance = getattr(worker, "performance", None)
         if callable(get_performance):
             return get_performance()
@@ -1919,6 +2117,19 @@ class CameraMonitorManager:
             "frame_bytes": 0,
             "preview_clients": 0,
             "configured_fps": config.fps,
+            "performance_mode": config.performance_mode,
+            "decode_backend": None,
+            "decode_fallback_reason": None,
+            "detector_backend": None,
+            "effective_detector_threads": 0,
+            "effective_detector_width": 0,
+            "effective_detector_height": 0,
+            "effective_quad_decimate": (
+                1.0 if config.performance_mode == "auto" else config.quad_decimate
+            ),
+            "detector_scale": 0.0,
+            "adaptive_state": ("disabled" if not config.enabled else "starting"),
+            "adaptive_reason": ("camera_disabled" if not config.enabled else "worker_starting"),
         }
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:

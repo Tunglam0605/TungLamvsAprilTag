@@ -32,6 +32,9 @@ class CameraConfig:
     roi_y: float = 0.0
     roi_width: float = 1.0
     roi_height: float = 1.0
+    performance_mode: str = "auto"
+    detector_initial_width: int = 1280
+    minimum_working_tag_edge_px: float = 14.0
 
     def accepts(self, tag_id: int) -> bool:
         """All camera workers forward every detected AprilTag to slot routing."""
@@ -42,6 +45,11 @@ class CameraConfig:
         """All detected tags are available for monitoring and commissioning."""
         del tag_id
         return True
+
+    @property
+    def detector_max_width(self) -> int:
+        """Public configuration name; supports older persisted field names."""
+        return self.detector_initial_width
 
     def roi_bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
         """Return safe pixel bounds for this camera's normalised ROI."""

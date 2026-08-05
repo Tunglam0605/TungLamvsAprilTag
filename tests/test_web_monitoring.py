@@ -338,6 +338,56 @@ def test_camera_resolution_defaults_to_automatic_native_mode() -> None:
     assert (config.cameras[0].width, config.cameras[0].height) == (3840, 2160)
 
 
+def test_camera_performance_defaults_to_automatic_bounded_work_size() -> None:
+    camera = monitoring_config_from_mapping({"cameras": [_camera_payload()]}).cameras[0]
+
+    assert camera.performance_mode == "auto"
+    assert camera.detector_max_width == 1280
+    assert camera.minimum_working_tag_edge_px == 14.0
+
+
+def test_manual_camera_performance_policy_round_trips(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "monitoring.toml"
+    payload = {
+        **_camera_payload(),
+        "performance_mode": "manual",
+        "detector_max_width": 1920,
+        "minimum_working_tag_edge_px": 18.5,
+    }
+
+    save_monitoring_config(
+        path,
+        monitoring_config_from_mapping({"cameras": [payload]}),
+    )
+    restored = load_monitoring_config(path)
+    mapping = monitoring.monitoring_config_to_mapping(restored)
+
+    assert restored.cameras[0].performance_mode == "manual"
+    assert restored.cameras[0].detector_max_width == 1920
+    assert restored.cameras[0].minimum_working_tag_edge_px == 18.5
+    assert mapping["cameras"][0]["performance_mode"] == "manual"
+    assert mapping["cameras"][0]["detector_max_width"] == 1920
+    assert mapping["cameras"][0]["minimum_working_tag_edge_px"] == 18.5
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("performance_mode", "turbo"),
+        ("detector_max_width", 319),
+        ("detector_max_width", 3841),
+        ("minimum_working_tag_edge_px", 7.9),
+        ("minimum_working_tag_edge_px", 256.1),
+    ],
+)
+def test_camera_performance_policy_rejects_invalid_values(field: str, value: object) -> None:
+    payload = _camera_payload()
+    payload[field] = value
+
+    with pytest.raises(ValueError, match=field):
+        monitoring_config_from_mapping({"cameras": [payload]})
+
+
 def _slot_config(slot_id: str = "A01") -> dict:
     return {
         "schema_version": 2,
@@ -1728,6 +1778,17 @@ class TestWebUi:
                 "has_frame": False,
                 "last_processed_frame_at": None,
                 "detections": [],
+                "performance_mode": "auto",
+                "decode_backend": None,
+                "decode_fallback_reason": None,
+                "detector_backend": None,
+                "effective_detector_threads": 0,
+                "effective_detector_width": 0,
+                "effective_detector_height": 0,
+                "effective_quad_decimate": 1.0,
+                "detector_scale": 0.0,
+                "adaptive_state": "disabled",
+                "adaptive_reason": "camera_disabled",
             }
 
             redacted_config = Request(

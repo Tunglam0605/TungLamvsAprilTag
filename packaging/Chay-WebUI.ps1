@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Lan,
+    [switch]$NoLan,
     [ValidateRange(1, 65535)]
     [int]$Port = 8080
 )
@@ -43,11 +44,12 @@ if ([string]::IsNullOrWhiteSpace($cameraAdminToken)) {
 $env:APRILTAG_WEBUI_TOKEN = $webUiToken
 $env:APRILTAG_CAMERA_ADMIN_TOKEN = $cameraAdminToken
 $env:Path = "$ffmpegDirectory;$env:Path"
-$bind = if ($Lan) { "0.0.0.0" } else { "127.0.0.1" }
+$enableLan = ($Lan -or -not $NoLan)
+$bind = if ($enableLan) { "0.0.0.0" } else { "127.0.0.1" }
 $url = "http://127.0.0.1:$Port"
 
 Write-Host "Dang khoi dong WebUI tai $url"
-if ($Lan) {
+if ($enableLan) {
     Write-Host "Che do LAN dang bat. Dien thoai cung mang mo http://IP-MAY-TINH:$Port"
 }
 

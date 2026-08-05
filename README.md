@@ -80,7 +80,16 @@ start_tag_id = 1
 [[cameras]]
 id = "gate-a"
 source = "rtsp://user:password@camera-ip:554/stream1"
+resolution_mode = "auto"
+performance_mode = "auto"
+detector_initial_width = 1280
+minimum_working_tag_edge_px = 14.0
 ```
+
+In automatic performance mode, capture and WebUI preview remain at the camera's
+native resolution. Only the detector input is resized from measured latency and
+tag size. The process reserves CPU for FFmpeg, WebUI, and the operating system;
+manual mode continues to use the configured `threads` and `quad_decimate` exactly.
 
 Gán mỗi slot cần giám sát vào ít nhất một camera view. Khi chỉnh grid kho,
 ID tag trong grid là nguồn chân lý; các observation ngoài grid không thể thay

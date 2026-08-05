@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 import cv2
+import numpy as np
 import pytest
 
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
@@ -78,3 +79,33 @@ class TestDetectorFixtures:
         )
         results = detector.detect(blank)
         assert results == []
+
+    def test_cpp_backend_matches_ctypes_backend(self, test_image, monkeypatch):
+        pytest.importorskip("tunglam_apriltag.detection._native_detector")
+
+        native = AprilTagDetector(family="tag36h11", minimum_decision_margin=0.0)
+        if native.backend != "cpp":
+            pytest.skip("native detector is disabled by APRILTAG_NATIVE_DETECTOR")
+        native_results = native.detect(
+            FramePacket(frame_bgr=test_image, captured_at_s=1.0, sequence=1)
+        )
+
+        monkeypatch.setenv("APRILTAG_NATIVE_DETECTOR", "0")
+        fallback = AprilTagDetector(family="tag36h11", minimum_decision_margin=0.0)
+        assert fallback.backend == "python-ctypes"
+        fallback_results = fallback.detect(
+            FramePacket(frame_bgr=test_image, captured_at_s=1.0, sequence=1)
+        )
+
+        def result_key(item):
+            return item.tag_id, item.center_px[0], item.center_px[1]
+
+        native_results.sort(key=result_key)
+        fallback_results.sort(key=result_key)
+        assert [(item.tag_id, item.hamming) for item in native_results] == [
+            (item.tag_id, item.hamming) for item in fallback_results
+        ]
+        for actual, expected in zip(native_results, fallback_results):
+            assert actual.decision_margin == pytest.approx(expected.decision_margin, abs=0.1)
+            np.testing.assert_allclose(actual.center_px, expected.center_px, atol=0.1)
+            np.testing.assert_allclose(actual.corners_px, expected.corners_px, atol=0.1)

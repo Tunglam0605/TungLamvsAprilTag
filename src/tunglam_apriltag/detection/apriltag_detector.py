@@ -30,15 +30,24 @@ Quá trình detection của thư viện gốc:
 
 from __future__ import annotations
 
+import ctypes
 import logging  # Ghi log
+import os
+from pathlib import Path
 
 import cv2  # Chuyển ảnh màu sang xám
 import numpy as np  # Xử lý mảng
+import pupil_apriltags
 from pupil_apriltags import Detector  # Thư viện AprilTag chính
 
 from tunglam_apriltag.models import FramePacket, TagDetection  # Data contracts
 
 LOGGER = logging.getLogger(__name__)
+
+try:
+    from tunglam_apriltag.detection import _native_detector
+except ImportError:
+    _native_detector = None
 
 
 class AprilTagDetector:
@@ -81,13 +90,39 @@ class AprilTagDetector:
         self._family = family
         self._minimum_decision_margin = minimum_decision_margin
 
-        # Tạo đối tượng detector từ thư viện pupil-apriltags
-        self._detector = Detector(
-            families=family,        # Họ tag, vd: "tag36h11"
-            nthreads=threads,       # Số luồng xử lý
-            quad_decimate=quad_decimate,  # Giảm độ phân giải
-            refine_edges=refine_edges,    # Tinh chỉnh cạnh
-        )
+        self._native = None
+        self._native_dependencies: tuple[object, ...] = ()
+        native_enabled = os.environ.get("APRILTAG_NATIVE_DETECTOR", "1").strip().lower()
+        if _native_detector is not None and native_enabled not in {"0", "false", "no", "off"}:
+            dll_path = Path(pupil_apriltags.__file__).resolve().parent / "lib" / "apriltag.dll"
+            try:
+                dependency_dir = dll_path.parent.parent.parent / "pupil_apriltags.libs"
+                self._native_dependencies = tuple(
+                    ctypes.WinDLL(str(dependency_dir / name))
+                    for name in ("msvcr100.dll", "pthreadVC2.dll")
+                )
+                self._native = _native_detector.create_detector(
+                    str(dll_path),
+                    family,
+                    threads=threads,
+                    quad_decimate=quad_decimate,
+                    refine_edges=int(refine_edges),
+                )
+            except (OSError, RuntimeError, ValueError):
+                self._native_dependencies = ()
+                LOGGER.exception(
+                    "Native detector initialization failed; using pupil-apriltags fallback"
+                )
+
+        self._detector = None
+        if self._native is None:
+            # Tạo đối tượng detector từ thư viện pupil-apriltags
+            self._detector = Detector(
+                families=family,        # Họ tag, vd: "tag36h11"
+                nthreads=threads,       # Số luồng xử lý
+                quad_decimate=quad_decimate,  # Giảm độ phân giải
+                refine_edges=refine_edges,    # Tinh chỉnh cạnh
+            )
 
     def detect(self, frame: FramePacket) -> list[TagDetection]:
         """detect() — Phát hiện AprilTag trong một frame.
@@ -102,12 +137,13 @@ class AprilTagDetector:
         list[TagDetection]
             Danh sách các tag tìm thấy (đã lọc). Empty list nếu không có tag nào.
         """
-        # Bước 1: Chuyển ảnh BGR (3 kênh màu) → grayscale (1 kênh)
-        # AprilTag chỉ xử lý ảnh xám, không cần màu
-        grayscale = _to_grayscale(frame.frame_bgr)
+        if self._native is not None:
+            grayscale = _to_grayscale(frame.frame_bgr)
+            raw = _native_detector.detect(self._native, grayscale)
+            return self._native_results(raw, frame.captured_at_s)
 
-        # Bước 2: Gọi thư viện AprilTag để detect
-        # raw là list các đối tượng Detection từ pupil_apriltags
+        # Fallback dùng khi extension C++ chưa được build hoặc bị tắt.
+        grayscale = _to_grayscale(frame.frame_bgr)
         raw = self._detector.detect(grayscale)
 
         # Bước 3: Lọc và đóng gói kết quả
@@ -144,10 +180,43 @@ class AprilTagDetector:
 
         return results
 
+    def _native_results(
+        self, raw: list[tuple[float, ...]], captured_at_s: float
+    ) -> list[TagDetection]:
+        results: list[TagDetection] = []
+        for det in raw:
+            tag_id = int(det[0])
+            decision_margin = float(det[2])
+            if decision_margin < self._minimum_decision_margin:
+                LOGGER.debug(
+                    "Skipping id=%d decision_margin=%.2f < %.2f",
+                    tag_id,
+                    decision_margin,
+                    self._minimum_decision_margin,
+                )
+                continue
+            results.append(
+                TagDetection(
+                    family=self._family,
+                    tag_id=tag_id,
+                    hamming=int(det[1]),
+                    decision_margin=decision_margin,
+                    center_px=np.asarray(det[3:5], dtype=np.float64),
+                    corners_px=np.asarray(det[5:13], dtype=np.float64).reshape(4, 2),
+                    captured_at_s=captured_at_s,
+                )
+            )
+        return results
+
     @property
     def family(self) -> str:
         """Họ AprilTag đang dùng."""
         return self._family
+
+    @property
+    def backend(self) -> str:
+        """Detector backend selected for this instance."""
+        return "cpp" if self._native is not None else "python-ctypes"
 
 
 def _to_grayscale(frame_bgr: np.ndarray) -> np.ndarray:

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -14,6 +16,53 @@ from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.redaction import redact_camera_source
 
 LOGGER = logging.getLogger(__name__)
+
+_SOFTWARE_DECODE_BACKEND = "software"
+_NATIVE_RESOLUTION_CACHE: dict[str, tuple[int, int]] = {}
+_NATIVE_RESOLUTION_CACHE_LOCK = threading.Lock()
+
+
+@functools.lru_cache(maxsize=8)
+def _probe_hardware_accelerators(ffmpeg_path: str) -> frozenset[str]:
+    """Return hardware acceleration methods compiled into one FFmpeg binary."""
+    try:
+        result = subprocess.run(
+            [ffmpeg_path, "-hide_banner", "-loglevel", "error", "-hwaccels"],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=5.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        LOGGER.debug("Could not query FFmpeg hardware acceleration support")
+        return frozenset()
+    output = "\n".join((getattr(result, "stdout", "") or "", getattr(result, "stderr", "") or ""))
+    return frozenset(
+        line.strip().lower()
+        for line in output.splitlines()
+        if line.strip().replace("_", "").isalnum()
+    )
+
+
+def _hardware_backend_candidates() -> tuple[str, ...]:
+    """Order portable FFmpeg backends by the host platform's native path."""
+    if sys.platform == "win32":
+        return "d3d11va", "dxva2", "qsv", "cuda"
+    if sys.platform == "darwin":
+        return ("videotoolbox",)
+    return "vaapi", "qsv", "cuda", "vdpau"
+
+
+def _cached_native_resolution(source: str) -> tuple[int, int] | None:
+    cache_key = redact_camera_source(source)
+    with _NATIVE_RESOLUTION_CACHE_LOCK:
+        return _NATIVE_RESOLUTION_CACHE.get(cache_key)
+
+
+def _remember_native_resolution(source: str, resolution: tuple[int, int]) -> None:
+    cache_key = redact_camera_source(source)
+    with _NATIVE_RESOLUTION_CACHE_LOCK:
+        _NATIVE_RESOLUTION_CACHE[cache_key] = resolution
 
 
 class FfmpegRtspSource(CameraSource):
@@ -40,52 +89,106 @@ class FfmpegRtspSource(CameraSource):
         self._frame_size = width * height * 3
         self._process: subprocess.Popen[bytes] | None = None
         self._lock = threading.Lock()
+        self._closed = True
+        self._decode_backend: str | None = None
+        self._decode_fallback_reason: str | None = None
+        self._software_fallback_attempted = False
+        self._frames_read = 0
 
     def open(self) -> None:
         self.release()
-        self._width, self._height = self._resolve_output_resolution()
-        self._frame_size = self._width * self._height * 3
+        with self._lock:
+            self._closed = False
+        try:
+            self._width, self._height = self._resolve_output_resolution()
+            self._frame_size = self._width * self._height * 3
+            ffmpeg_path = shutil.which("ffmpeg")
+            self._decode_backend = self._select_decode_backend(ffmpeg_path)
+            self._decode_fallback_reason = (
+                "no_supported_hardware_backend"
+                if self._decode_backend == _SOFTWARE_DECODE_BACKEND
+                else None
+            )
+            self._software_fallback_attempted = False
+            self._frames_read = 0
+            process = self._spawn_process(
+                ffmpeg_path or "ffmpeg",
+                self._decode_backend,
+            )
+        except Exception:
+            with self._lock:
+                self._closed = True
+            raise
+        with self._lock:
+            if self._closed:
+                self._stop_process(process)
+                raise RuntimeError("FFmpeg source was closed while opening")
+            self._process = process
+        LOGGER.info(
+            "Using FFmpeg RTSP source %s at %dx%d with %s decoding",
+            redact_camera_source(self._source),
+            self._width,
+            self._height,
+            self._decode_backend,
+        )
+
+    def _select_decode_backend(self, ffmpeg_path: str | None) -> str:
+        if ffmpeg_path is None:
+            return _SOFTWARE_DECODE_BACKEND
+        available = _probe_hardware_accelerators(ffmpeg_path)
+        return next(
+            (candidate for candidate in _hardware_backend_candidates() if candidate in available),
+            _SOFTWARE_DECODE_BACKEND,
+        )
+
+    def _spawn_process(
+        self,
+        ffmpeg_path: str,
+        decode_backend: str,
+    ) -> subprocess.Popen[bytes]:
         command = [
-            "ffmpeg",
+            ffmpeg_path,
             "-hide_banner",
             "-loglevel",
             "warning",
-            # Let FFmpeg select CUDA/DXVA/D3D11 when available. ``auto``
-            # falls back to software decoding for unsupported GPUs/codecs.
-            "-hwaccel",
-            "auto",
-            "-rtsp_transport",
-            "tcp",
-            "-fflags",
-            "nobuffer",
-            "-flags",
-            "low_delay",
-            # ``-timeout`` is the RTSP input option supported by current
-            # Windows FFmpeg builds.  ``-rw_timeout`` makes FFmpeg exit
-            # before opening the stream on FFmpeg 8.x.
-            "-timeout",
-            str(self._read_timeout_us),
-            "-i",
-            self._source,
-            "-an",
-            "-vf",
-            # Keep the first source frame in each configured-FPS time bucket.
-            # Unlike FFmpeg's ``fps`` filter, this caps fast streams without
-            # duplicating frames when a camera is slower than the configured cap.
-            (
-                "select=isnan(prev_selected_t)+"
-                f"gt(floor(t*{self._fps}+0.000001)\\,"
-                f"floor(prev_selected_t*{self._fps}+0.000001)),"
-                f"scale={self._width}:{self._height}"
-            ),
-            "-vsync",
-            "0",
-            "-pix_fmt",
-            "bgr24",
-            "-f",
-            "rawvideo",
-            "-",
         ]
+        if decode_backend != _SOFTWARE_DECODE_BACKEND:
+            command.extend(("-hwaccel", decode_backend))
+        command.extend(
+            [
+                "-rtsp_transport",
+                "tcp",
+                "-fflags",
+                "nobuffer",
+                "-flags",
+                "low_delay",
+                # ``-timeout`` is the RTSP input option supported by current
+                # Windows FFmpeg builds.  ``-rw_timeout`` makes FFmpeg exit
+                # before opening the stream on FFmpeg 8.x.
+                "-timeout",
+                str(self._read_timeout_us),
+                "-i",
+                self._source,
+                "-an",
+                "-vf",
+                # Keep the first source frame in each configured-FPS time bucket.
+                # Unlike FFmpeg's ``fps`` filter, this caps fast streams without
+                # duplicating frames when a camera is slower than the configured cap.
+                (
+                    "select=isnan(prev_selected_t)+"
+                    f"gt(floor(t*{self._fps}+0.000001)\\,"
+                    f"floor(prev_selected_t*{self._fps}+0.000001)),"
+                    f"scale={self._width}:{self._height}"
+                ),
+                "-vsync",
+                "0",
+                "-pix_fmt",
+                "bgr24",
+                "-f",
+                "rawvideo",
+                "-",
+            ]
+        )
         try:
             process = subprocess.Popen(
                 command,
@@ -100,21 +203,13 @@ class FfmpegRtspSource(CameraSource):
             process.kill()
             process.wait(timeout=2)
             raise RuntimeError("FFmpeg did not provide a video output pipe")
-        with self._lock:
-            self._process = process
-        LOGGER.info(
-            "Using FFmpeg RTSP source %s at %dx%d with automatic hardware decoding",
-            redact_camera_source(self._source),
-            self._width,
-            self._height,
-        )
+        return process
 
     def _resolve_output_resolution(self) -> tuple[int, int]:
         """Limit processing size without ever upscaling a smaller RTSP stream."""
-        requested = self._requested_width, self._requested_height
         probe = shutil.which("ffprobe")
         if probe is None:
-            return requested
+            return self._resolution_after_probe_failure("ffprobe is unavailable")
         command = [
             probe,
             "-v",
@@ -141,11 +236,18 @@ class FfmpegRtspSource(CameraSource):
             )
             width_text, height_text = result.stdout.strip().split("x", maxsplit=1)
             source_width, source_height = int(width_text), int(height_text)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            LOGGER.debug("Could not probe RTSP resolution; using requested maximum")
-            return requested
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return self._resolution_after_probe_failure("ffprobe failed", cause=exc)
         if source_width <= 0 or source_height <= 0:
-            return requested
+            return self._resolution_after_probe_failure("ffprobe returned an invalid resolution")
+        _remember_native_resolution(
+            self._source,
+            (source_width, source_height),
+        )
+        return self._output_resolution(source_width, source_height)
+
+    def _output_resolution(self, source_width: int, source_height: int) -> tuple[int, int]:
+        requested = self._requested_width, self._requested_height
         if self._prefer_native_resolution:
             LOGGER.info(
                 "Using native RTSP resolution %dx%d",
@@ -163,6 +265,31 @@ class FfmpegRtspSource(CameraSource):
             return source_width, source_height
         return requested
 
+    def _resolution_after_probe_failure(
+        self,
+        reason: str,
+        *,
+        cause: BaseException | None = None,
+    ) -> tuple[int, int]:
+        cached = _cached_native_resolution(self._source)
+        if cached is not None:
+            LOGGER.warning(
+                "%s for %s; using cached native resolution %dx%d",
+                reason,
+                redact_camera_source(self._source),
+                *cached,
+            )
+            return self._output_resolution(*cached)
+        if not self._prefer_native_resolution:
+            LOGGER.debug("%s; using manually requested resolution", reason)
+            return self._requested_width, self._requested_height
+        error = RuntimeError(
+            "Could not determine native RTSP resolution; retrying without upscaling"
+        )
+        if cause is not None:
+            raise error from cause
+        raise error
+
     def read(self) -> tuple[np.ndarray, float] | tuple[None, None]:
         with self._lock:
             process = self._process
@@ -171,9 +298,23 @@ class FfmpegRtspSource(CameraSource):
         try:
             raw_frame = process.stdout.read(self._frame_size)
         except (OSError, ValueError):
-            return None, None
+            raw_frame = b""
+        if (
+            len(raw_frame) != self._frame_size
+            and self._frames_read == 0
+            and self._decode_backend not in {None, _SOFTWARE_DECODE_BACKEND}
+            and not self._software_fallback_attempted
+        ):
+            process = self._fallback_to_software(process)
+            if process is None or process.stdout is None:
+                return None, None
+            try:
+                raw_frame = process.stdout.read(self._frame_size)
+            except (OSError, ValueError):
+                return None, None
         if len(raw_frame) != self._frame_size:
             return None, None
+        self._frames_read += 1
         # ``raw_frame`` is immutable bytes. NumPy keeps it alive as the
         # backing store, so this view is safe to return without duplicating
         # the full BGR frame.
@@ -184,11 +325,48 @@ class FfmpegRtspSource(CameraSource):
         )
         return frame, time.monotonic()
 
+    def _fallback_to_software(
+        self,
+        failed_process: subprocess.Popen[bytes],
+    ) -> subprocess.Popen[bytes] | None:
+        with self._lock:
+            if self._closed or self._process is not failed_process:
+                return None
+            self._process = None
+            self._software_fallback_attempted = True
+            failed_backend = self._decode_backend
+            self._decode_backend = _SOFTWARE_DECODE_BACKEND
+            self._decode_fallback_reason = "hardware_decode_failed"
+        self._stop_process(failed_process)
+        LOGGER.warning(
+            "FFmpeg %s decoding produced no frame for %s; falling back to software",
+            failed_backend,
+            redact_camera_source(self._source),
+        )
+        ffmpeg_path = shutil.which("ffmpeg") or "ffmpeg"
+        try:
+            process = self._spawn_process(ffmpeg_path, _SOFTWARE_DECODE_BACKEND)
+        except RuntimeError:
+            LOGGER.exception("Failed to restart FFmpeg with software decoding")
+            return None
+        with self._lock:
+            if self._closed:
+                self._stop_process(process)
+                return None
+            self._process = process
+        return process
+
     def release(self) -> None:
         with self._lock:
+            self._closed = True
             process, self._process = self._process, None
         if process is None:
             return
+        self._stop_process(process)
+        LOGGER.debug("FFmpeg RTSP source released")
+
+    @staticmethod
+    def _stop_process(process: subprocess.Popen[bytes]) -> None:
         if process.poll() is None:
             process.terminate()
         if process.stdout is not None:
@@ -201,7 +379,6 @@ class FfmpegRtspSource(CameraSource):
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 LOGGER.warning("FFmpeg process did not exit after forced termination")
-        LOGGER.debug("FFmpeg RTSP source released")
 
     @property
     def actual_resolution(self) -> tuple[int, int]:
@@ -210,6 +387,16 @@ class FfmpegRtspSource(CameraSource):
     @property
     def actual_fps(self) -> None:
         return None
+
+    @property
+    def decode_backend(self) -> str | None:
+        """Return the active FFmpeg hardware backend, or ``software``."""
+        return self._decode_backend
+
+    @property
+    def decode_fallback_reason(self) -> str | None:
+        """Return why software decoding was selected, when applicable."""
+        return self._decode_fallback_reason
 
     @property
     def output_fps_capped(self) -> bool:

@@ -62,6 +62,11 @@ fps = 15
 enabled = true
 # Every detected tag is routed through the slot registry and its camera views.
 family = "tagStandard41h12"
+# Auto mode keeps capture/preview native and adapts only detector workload.
+performance_mode = "auto"
+detector_max_width = 1280
+minimum_working_tag_edge_px = 14.0
+# Used exactly when performance_mode = "manual".
 threads = 1
 quad_decimate = 1.0
 refine_edges = false

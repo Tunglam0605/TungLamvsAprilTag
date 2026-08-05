@@ -63,6 +63,11 @@ export class CameraDetail {
     this.overlayToggle = document.getElementById("cameraDrawDetections");
     this.customProfileToggle = document.getElementById("cameraCustomProfile");
     this.profileSettings = document.getElementById("cameraProfileSettings");
+    this.automaticPerformanceToggle = document.getElementById("cameraAutomaticPerformance");
+    this.automaticPerformanceSettings = document.getElementById(
+      "cameraAutomaticPerformanceSettings",
+    );
+    this.performanceSettings = document.getElementById("cameraPerformanceSettings");
     this.previewResizeObserver = new ResizeObserver(() => this.renderDetectionOverlay());
     this.previewResizeObserver.observe(this.preview);
 
@@ -74,6 +79,10 @@ export class CameraDetail {
     this.overlayToggle.addEventListener("change", () => this.toggleDetectionOverlay());
     this.debugToggle.addEventListener("change", () => this.toggleDebug());
     this.customProfileToggle.addEventListener("change", () => this.toggleProfileSettings());
+    this.automaticPerformanceToggle.addEventListener(
+      "change",
+      () => this.togglePerformanceSettings(),
+    );
   }
 
   open(cameraId) {
@@ -102,6 +111,11 @@ export class CameraDetail {
       height: 2160,
       fps: 15,
       enabled: true,
+      performance_mode: "auto",
+      detector_max_width: 1280,
+      minimum_working_tag_edge_px: 14,
+      threads: 1,
+      quad_decimate: 1,
       tag_ids: [],
       discovery_mode: false,
       roi: FULL_FRAME,
@@ -228,6 +242,7 @@ export class CameraDetail {
   renderDebug() {
     if (!this.debugPanel || this.debugPanel.hidden) return;
     this.debugContent.replaceChildren();
+    this.renderAdaptiveMetrics();
     if (this.debugLoading && !this.debugData) {
       this.renderDebugEmpty(this.text("cameraDebugLoading"));
       this.debugStatus.textContent = "";
@@ -252,12 +267,14 @@ export class CameraDetail {
       this.renderDebugEmpty(this.text("cameraDebugNoTags"));
       return;
     }
+    const runtime = (this.getStatus().cameras || []).find(camera => camera.id === this.cameraId);
+    const quadDecimate = Math.max(1, Number(runtime?.effective_quad_decimate || 1));
     const scroll = document.createElement("div");
     scroll.className = "camera-debug-table-scroll";
     const table = document.createElement("table");
     table.className = "camera-debug-table";
     const headers = [
-      "cameraDebugId", "cameraDebugFamily", "cameraDebugEdge", "cameraDebugBounds",
+      "cameraDebugId", "cameraDebugFamily", "cameraDebugSourceEdge", "cameraDebugDetectorEdge", "cameraDebugBounds",
       "cameraDebugArea", "cameraDebugCoverage", "cameraDebugCenter", "cameraDebugMargin",
       "cameraDebugHamming",
     ];
@@ -277,6 +294,7 @@ export class CameraDetail {
         detection.id,
         detection.family,
         `${detection.edge_px} px`,
+        `${(Number(detection.edge_px) / quadDecimate).toFixed(1)} px`,
         `${detection.width_px} × ${detection.height_px} px`,
         `${detection.area_px2} px²`,
         `${detection.coverage_pct}%`,
@@ -294,6 +312,11 @@ export class CameraDetail {
           cell.setAttribute("aria-label", hamming.description);
         } else {
           cell.textContent = String(value);
+          if (index === 3) {
+            cell.title = this.text("cameraDebugDetectorEdgeHint", {
+              decimate: quadDecimate.toFixed(1),
+            });
+          }
         }
         row.append(cell);
       });
@@ -302,6 +325,139 @@ export class CameraDetail {
     table.append(head, body);
     scroll.append(table);
     this.debugContent.append(scroll);
+  }
+
+  renderAdaptiveMetrics() {
+    const runtime = (this.getStatus().cameras || []).find(camera => camera.id === this.cameraId);
+    if (!runtime) return;
+    const detectorWidth = Number(runtime.effective_detector_width || 0);
+    const detectorHeight = Number(runtime.effective_detector_height || 0);
+    const detectorResolution = detectorWidth && detectorHeight
+      ? `${detectorWidth} × ${detectorHeight}`
+      : this.runtimeResolution(runtime.working_resolution);
+    const sourceWidth = Number(runtime.source_width || 0);
+    const sourceHeight = Number(runtime.source_height || 0);
+    const sourceResolution = sourceWidth && sourceHeight
+      ? `${sourceWidth} × ${sourceHeight}`
+      : this.runtimeResolution(runtime.source_resolution);
+    const decodeBackendValue = runtime.decode_backend ?? runtime.hardware_decode_backend;
+    const decodeBackend = this.decodeBackendLabel(decodeBackendValue);
+    const decodeFallbackReason = (
+      runtime.decode_fallback_reason ?? runtime.hardware_decode_fallback_reason
+    );
+    const detectorBackend = {
+      cpp: "C++",
+      "python-ctypes": "Python/ctypes",
+    }[runtime.detector_backend] || runtime.detector_backend;
+    const effectiveThreads = (
+      runtime.effective_detector_threads ?? runtime.effective_threads
+    );
+    const effectiveDecimate = (
+      runtime.effective_quad_decimate ?? runtime.quad_decimate_effective
+    );
+    const entries = [
+      ["runtimePerformanceMode", this.performanceModeLabel(runtime.performance_mode)],
+      ["runtimeAdaptiveState", this.adaptiveStateLabel(runtime.adaptive_state)],
+      ["runtimeDecodeBackend", decodeBackend],
+      ["runtimeDetectorBackend", detectorBackend],
+      ["runtimeDetectorResolution", detectorResolution],
+      ["runtimeSourceResolution", sourceResolution],
+      [
+        "runtimeDetectorThreads",
+        Number(effectiveThreads) > 0
+          ? this.text("runtimeDetectorThreadValue", {count: effectiveThreads})
+          : null,
+      ],
+      [
+        "runtimeDetectorDecimate",
+        Number(effectiveDecimate) > 0
+          ? this.text("runtimeDetectorDecimateValue", {
+            value: Number(effectiveDecimate).toFixed(1),
+          })
+          : null,
+      ],
+    ].filter(([, value]) => value !== null && value !== undefined && value !== "");
+    if (!entries.length && !decodeFallbackReason) return;
+
+    const metrics = document.createElement("dl");
+    metrics.className = "camera-runtime-metrics";
+    metrics.setAttribute("aria-label", this.text("runtimeMetricsLabel"));
+    entries.forEach(([labelKey, value]) => {
+      const item = document.createElement("div");
+      const label = document.createElement("dt");
+      const output = document.createElement("dd");
+      label.textContent = this.text(labelKey);
+      output.textContent = String(value);
+      item.append(label, output);
+      metrics.append(item);
+    });
+    this.debugContent.append(metrics);
+
+    if (decodeFallbackReason) {
+      const fallback = document.createElement("p");
+      fallback.className = "camera-decode-fallback";
+      fallback.textContent = this.text("runtimeDecodeFallback", {
+        reason: decodeFallbackReason,
+      });
+      this.debugContent.append(fallback);
+    }
+
+    if (runtime.adaptive_reason) {
+      const reason = document.createElement("p");
+      reason.className = "camera-adaptive-reason";
+      reason.textContent = this.text("runtimeAdaptiveReason", {
+        reason: this.adaptiveReasonLabel(runtime.adaptive_reason),
+      });
+      this.debugContent.append(reason);
+    }
+  }
+
+  runtimeResolution(value) {
+    if (Array.isArray(value) && value.length >= 2) return `${value[0]} × ${value[1]}`;
+    if (value && typeof value === "object") {
+      const width = value.width ?? value[0];
+      const height = value.height ?? value[1];
+      if (Number(width) > 0 && Number(height) > 0) return `${width} × ${height}`;
+    }
+    if (typeof value !== "string") return null;
+    return value.replace(/^(\d+)\s*x\s*(\d+)$/i, "$1 × $2");
+  }
+
+  decodeBackendLabel(backend) {
+    if (backend === null || backend === undefined || backend === "") return null;
+    const normalized = String(backend).trim().toLowerCase();
+    if (normalized === "software") return this.text("decodeBackendSoftware");
+    return this.text("decodeBackendHardware", {
+      backend: String(backend).trim().toUpperCase(),
+    });
+  }
+
+  performanceModeLabel(mode) {
+    if (mode === "auto") return this.text("performanceModeAuto");
+    if (mode === "manual") return this.text("performanceModeManual");
+    return mode;
+  }
+
+  adaptiveStateLabel(state) {
+    const key = {
+      warming: "adaptiveStateWarming",
+      balanced: "adaptiveStateBalanced",
+      cpu_limited: "adaptiveStateCpuLimited",
+      quality_limited: "adaptiveStateQualityLimited",
+      manual: "adaptiveStateManual",
+    }[state];
+    return key ? this.text(key) : state;
+  }
+
+  adaptiveReasonLabel(reason) {
+    const key = {
+      manual_override: "adaptiveReasonManualOverride",
+      minimum_tag_edge: "adaptiveReasonMinimumTagEdge",
+      collecting_runtime_evidence: "adaptiveReasonCollectingEvidence",
+      detector_latency_above_budget: "adaptiveReasonLatencyAboveBudget",
+      within_latency_budget: "adaptiveReasonWithinBudget",
+    }[reason];
+    return key ? this.text(key) : reason;
   }
 
   hammingStatus(value) {
@@ -343,6 +499,16 @@ export class CameraDetail {
     document.getElementById("cameraProfile").value = `${camera.width}x${camera.height}`;
     this.toggleProfileSettings();
     document.getElementById("cameraFps").value = String(camera.fps);
+    this.automaticPerformanceToggle.checked = camera.performance_mode !== "manual";
+    document.getElementById("cameraDetectorMaxWidth").value = String(
+      camera.detector_initial_width ?? camera.detector_max_width ?? 1280,
+    );
+    document.getElementById("cameraMinimumTagEdge").value = String(
+      camera.minimum_working_tag_edge_px ?? 14,
+    );
+    document.getElementById("cameraDetectorThreads").value = String(camera.threads || 1);
+    document.getElementById("cameraQuadDecimate").value = String(camera.quad_decimate || 1);
+    this.togglePerformanceSettings();
     document.getElementById("cameraEnabled").checked = camera.enabled;
   }
 
@@ -412,6 +578,13 @@ export class CameraDetail {
     this.customProfileToggle.setAttribute("aria-expanded", String(custom));
   }
 
+  togglePerformanceSettings() {
+    const automatic = this.automaticPerformanceToggle.checked;
+    this.automaticPerformanceSettings.hidden = !automatic;
+    this.performanceSettings.hidden = automatic;
+    this.automaticPerformanceToggle.setAttribute("aria-expanded", String(!automatic));
+  }
+
   cameraFromForm() {
     const config = this.getConfig();
     const previous = config.cameras.find(camera => camera.id === this.cameraId);
@@ -421,6 +594,7 @@ export class CameraDetail {
       ? document.getElementById("cameraProfile").value.split("x").map(Number)
       : [3840, 2160];
     const id = previous?.id || this.uniqueCameraId(label);
+    const automaticPerformance = this.automaticPerformanceToggle.checked;
     return {
       id,
       label,
@@ -438,8 +612,15 @@ export class CameraDetail {
       // A warehouse has one printed tag family. Prefer its selected family so
       // newly added cameras and edits stay aligned with the warehouse default.
       family: config.warehouse?.family || previous?.family || "tagStandard41h12",
-      threads: previous?.threads || 1,
-      quad_decimate: previous?.quad_decimate || 1,
+      performance_mode: automaticPerformance ? "auto" : "manual",
+      detector_max_width: Number(
+        document.getElementById("cameraDetectorMaxWidth").value,
+      ),
+      minimum_working_tag_edge_px: Number(
+        document.getElementById("cameraMinimumTagEdge").value,
+      ),
+      threads: Number(document.getElementById("cameraDetectorThreads").value),
+      quad_decimate: Number(document.getElementById("cameraQuadDecimate").value),
       refine_edges: previous?.refine_edges || false,
       minimum_decision_margin: previous?.minimum_decision_margin ?? 35,
       roi: this.cloneRoi(this.draftRoi),
