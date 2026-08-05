@@ -12,6 +12,7 @@ export class CameraStreams {
     this.text = text;
     this.onOpenCamera = onOpenCamera;
     this.activeByHost = new WeakMap();
+    this.activeOwnerByCameraId = new Map();
     this.revisions = new Map();
     this.runtimeById = new Map();
   }
@@ -38,9 +39,25 @@ export class CameraStreams {
 
   suspend(host) {
     // A hidden route must not keep either its MJPEG connection or play state.
+    const activeCameraIds = this.activeFor(host);
+    activeCameraIds.forEach(cameraId => {
+      if (this.activeOwnerByCameraId.get(cameraId) === host) {
+        this.activeOwnerByCameraId.delete(cameraId);
+      }
+    });
+    activeCameraIds.clear();
+    this.disconnect(host);
+  }
+
+  pause(host) {
+    // Releasing the <img> closes MJPEG while preserving the user's play state.
+    this.disconnect(host);
+  }
+
+  disconnect(host) {
+    host.querySelectorAll("img.preview").forEach(image => image.removeAttribute("src"));
     host.replaceChildren();
     delete host.dataset.cameraSignature;
-    this.activeFor(host).clear();
   }
 
   activeFor(host) {
@@ -128,6 +145,7 @@ export class CameraStreams {
     const frame = card.querySelector(".camera-frame");
     if (!active) {
       if (frame.dataset.mode !== "idle") {
+        frame.querySelectorAll("img.preview").forEach(image => image.removeAttribute("src"));
         frame.dataset.mode = "idle";
         frame.innerHTML = `
           <div class="idle-preview">
@@ -199,8 +217,24 @@ export class CameraStreams {
 
   setActive(host, cameraId, active) {
     const activeCameraIds = this.activeFor(host);
-    if (active) activeCameraIds.add(cameraId);
-    else activeCameraIds.delete(cameraId);
+    if (active) {
+      const previousHost = this.activeOwnerByCameraId.get(cameraId);
+      if (previousHost && previousHost !== host) {
+        this.activeFor(previousHost).delete(cameraId);
+        this.updateCamera(previousHost, cameraId);
+      }
+      this.activeOwnerByCameraId.set(cameraId, host);
+      activeCameraIds.add(cameraId);
+    } else {
+      activeCameraIds.delete(cameraId);
+      if (this.activeOwnerByCameraId.get(cameraId) === host) {
+        this.activeOwnerByCameraId.delete(cameraId);
+      }
+    }
+    this.updateCamera(host, cameraId);
+  }
+
+  updateCamera(host, cameraId) {
     host.querySelectorAll("[data-camera-id]").forEach(card => {
       if (card.dataset.cameraId !== cameraId) return;
       const runtime = this.runtimeById.get(cameraId);

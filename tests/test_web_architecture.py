@@ -147,6 +147,23 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     )
 
 
+def test_detection_overlay_uses_three_hamming_quality_levels() -> None:
+    overlay = (ASSET_ROOT / "detection-overlay.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+
+    assert "export function detectionQuality" in overlay
+    assert 'hamming === 0) return {className: "quality-clean"' in overlay
+    assert 'hamming === 1) return {className: "quality-corrected"' in overlay
+    assert 'return {className: "quality-warning"' in overlay
+    assert 'text.classList.add("detection-label", quality.className)' in overlay
+    assert 'polygon.setAttribute("aria-label"' in overlay
+    assert ".detection-overlay .quality-clean" in styles
+    assert ".detection-overlay .quality-corrected" in styles
+    assert ".detection-overlay .quality-warning" in styles
+    assert "stroke-dasharray: 8 4;" in styles
+    assert "stroke-dasharray: 3 2;" in styles
+
+
 def test_webui_contract_supports_fault_and_processing_stale() -> None:
     app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
@@ -167,15 +184,21 @@ def test_webui_contract_supports_fault_and_processing_stale() -> None:
     assert 'this.text("allIds")' in directory
     assert "cameraTags" not in page + detail
     assert "suspend(host)" in streams
+    assert "pause(host)" in streams
+    assert 'image.removeAttribute("src")' in streams
     assert "host.replaceChildren()" in streams
-    assert "this.activeFor(host).clear();" in streams
+    assert "activeCameraIds.clear();" in streams
     assert "this.activeByHost = new WeakMap();" in streams
+    assert "this.activeOwnerByCameraId = new Map();" in streams
     assert "setActive(host, cameraId, active)" in streams
     assert "host.querySelectorAll(\"[data-camera-id]\")" in streams
     assert "overviewCameras.suspend();" in app
     assert 'if (viewName !== "camera") detail.suspendPreview();' in app
     assert "this.streams.suspend(this.preview);" in detail
+    assert "this.streams.pause(this.preview);" in detail
     assert "this.streams.isActive(this.preview, item.id)" in detail
+    assert 'document.addEventListener("visibilitychange"' in app
+    assert 'window.addEventListener("pagehide"' in app
 
 
 def test_overview_camera_view_supports_carousel_grid_and_wide_modes() -> None:
@@ -291,6 +314,8 @@ def test_http_ignores_normal_browser_disconnects_while_writing_a_response() -> N
 
     assert "CLIENT_DISCONNECT_ERRORS" in source
     assert source.count("except CLIENT_DISCONNECT_ERRORS:") == 3
+    assert "TimeoutError" in source
+    assert "self.connection.settimeout(5.0)" in source
 
 
 def test_web_requests_abort_when_a_response_stalls() -> None:
@@ -359,6 +384,23 @@ def test_warehouse_settings_groups_are_pinned_to_one_row() -> None:
         assert "grid-row: 1;" in block
 
 
+def test_warehouse_family_preview_and_grid_actions_share_field_alignment() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    warehouse_layout = styles.split(".warehouse-family-summary {", 1)[1].split(
+        ".count-chip", 1
+    )[0]
+
+    title_position = page.index('id="warehouseFamilyTitle"')
+    sample_position = page.index('class="warehouse-tag-sample"')
+    copy_position = page.index('class="warehouse-family-copy"')
+    assert title_position < sample_position < copy_position
+    assert "grid-template-rows: auto 84px;" in warehouse_layout
+    assert ".warehouse-family-summary > .field-label {" in warehouse_layout
+    assert "align-self: start;" in warehouse_layout
+    assert "margin-top: 23px;" in warehouse_layout
+
+
 def test_warehouse_mobile_layout_is_contained_inside_the_viewport() -> None:
     styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
     mobile = styles.split("@media (max-width: 620px) {", 1)[1].split(
@@ -370,6 +412,7 @@ def test_warehouse_mobile_layout_is_contained_inside_the_viewport() -> None:
     assert ".warehouse-settings-heading {" in mobile
     assert ".warehouse-settings-actions {" in mobile
     assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in mobile
+    assert "margin-top: 0;" in mobile
     assert ".warehouse-board { padding: 12px; overflow: hidden; }" in mobile
     assert "overscroll-behavior-inline: contain;" in mobile
     assert ".warehouse-status-table { min-width: 560px; }" in mobile

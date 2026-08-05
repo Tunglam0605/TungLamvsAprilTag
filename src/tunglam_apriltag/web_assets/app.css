@@ -446,19 +446,38 @@ body.camera-wall-expanded { overflow: hidden; }
   overflow: visible;
 }
 .detection-overlay polygon {
-  fill: rgba(16, 185, 129, .1);
-  stroke: #34d399;
+  fill: var(--detection-fill, rgba(16, 185, 129, .1));
+  stroke: var(--detection-color, #34d399);
   stroke-width: 3;
   vector-effect: non-scaling-stroke;
 }
 .detection-overlay text {
-  fill: #ecfdf5;
+  fill: var(--detection-color, #ecfdf5);
   font-family: "Fira Code", Consolas, monospace;
   font-weight: 700;
   paint-order: stroke;
   stroke: rgba(2, 6, 23, .92);
   stroke-width: var(--detection-label-stroke, 2px);
   stroke-linejoin: round;
+}
+.detection-overlay .quality-clean {
+  --detection-color: #34d399;
+  --detection-fill: rgba(16, 185, 129, .1);
+}
+.detection-overlay polygon.quality-corrected {
+  stroke-dasharray: 8 4;
+}
+.detection-overlay .quality-corrected {
+  --detection-color: #facc15;
+  --detection-fill: rgba(250, 204, 21, .12);
+}
+.detection-overlay polygon.quality-warning {
+  stroke-width: 4;
+  stroke-dasharray: 3 2;
+}
+.detection-overlay .quality-warning {
+  --detection-color: #f87171;
+  --detection-fill: rgba(248, 113, 113, .13);
 }
 .idle-preview { display: grid; max-width: 310px; justify-items: center; gap: 7px; padding: 28px 18px; color: var(--camera-frame-muted); text-align: center; }
 .idle-preview svg { width: 30px; height: 30px; fill: none; stroke: var(--camera-frame-accent); stroke-width: 1.7; }
@@ -783,14 +802,27 @@ body.camera-wall-expanded { overflow: hidden; }
   display: grid;
   grid-column: 6 / -1;
   grid-template-columns: 84px minmax(0, 1fr) minmax(128px, 170px);
-  align-items: center;
-  gap: 12px;
+  grid-template-rows: auto 84px;
+  align-items: start;
+  column-gap: 12px;
+  row-gap: 6px;
   min-width: 0;
   padding-left: 14px;
   border-left: 1px solid var(--border-soft);
 }
+.warehouse-family-summary > .field-label {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .025em;
+  text-transform: uppercase;
+}
 .warehouse-tag-sample {
   display: grid;
+  grid-column: 1;
+  grid-row: 2;
   width: 84px;
   height: 84px;
   place-items: center;
@@ -805,14 +837,11 @@ body.camera-wall-expanded { overflow: hidden; }
   image-rendering: pixelated;
   object-fit: contain;
 }
-.warehouse-family-copy { min-width: 0; }
-.warehouse-family-copy .field-label {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
+.warehouse-family-copy {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: center;
+  min-width: 0;
 }
 .warehouse-family-copy strong {
   display: block;
@@ -824,7 +853,12 @@ body.camera-wall-expanded { overflow: hidden; }
 }
 .warehouse-family-copy p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
 .warehouse-family-copy .field-hint::before { content: none; }
-.warehouse-family-reference { min-width: 0; margin: 0; }
+.warehouse-family-reference {
+  grid-column: 3;
+  grid-row: 2;
+  min-width: 0;
+  margin: 0;
+}
 .warehouse-family-reference img {
   display: block;
   width: 100%;
@@ -843,8 +877,9 @@ body.camera-wall-expanded { overflow: hidden; }
 .warehouse-settings-actions {
   grid-column: 9 / -1;
   grid-row: auto;
-  align-self: end;
+  align-self: start;
   justify-self: stretch;
+  margin-top: 23px;
 }
 .warehouse-settings-actions .button { flex: 1; }
 .warehouse-settings > .form-notice { grid-column: 1 / -1; grid-row: auto; }
@@ -1137,7 +1172,11 @@ body.camera-wall-expanded { overflow: hidden; }
 @media (max-width: 900px) {
   .warehouse-settings { grid-template-columns: repeat(12, minmax(0, 1fr)); }
   .warehouse-identity-fields { grid-column: 1 / span 6; }
-  .warehouse-family-summary { grid-column: 7 / -1; grid-template-columns: 72px minmax(0, 1fr); }
+  .warehouse-family-summary {
+    grid-column: 7 / -1;
+    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-rows: auto 72px;
+  }
   .warehouse-family-reference { display: none; }
   .warehouse-tag-sample { width: 72px; height: 72px; }
   .warehouse-tag-sample img { width: 66px; height: 66px; }
@@ -1160,6 +1199,7 @@ body.camera-wall-expanded { overflow: hidden; }
   .warehouse-setup-fields { grid-template-columns: 1fr; }
   .warehouse-family-summary {
     grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-rows: auto 72px;
     padding: 12px 0 0;
     border-top: 1px solid var(--border-soft);
     border-left: 0;
@@ -1167,7 +1207,11 @@ body.camera-wall-expanded { overflow: hidden; }
   .warehouse-tag-sample { width: 72px; height: 72px; }
   .warehouse-tag-sample img { width: 66px; height: 66px; }
   .warehouse-family-reference { display: none; }
-  .warehouse-settings-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .warehouse-settings-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    margin-top: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

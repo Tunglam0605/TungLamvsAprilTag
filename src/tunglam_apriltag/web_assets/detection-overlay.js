@@ -1,3 +1,10 @@
+export function detectionQuality(hammingValue) {
+  const hamming = Math.max(0, Number(hammingValue) || 0);
+  if (hamming === 0) return {className: "quality-clean", hamming};
+  if (hamming === 1) return {className: "quality-corrected", hamming};
+  return {className: "quality-warning", hamming};
+}
+
 export function renderDetectionOverlay(frame, debugData) {
   if (!frame) return;
   frame.querySelectorAll(".detection-overlay").forEach(overlay => overlay.remove());
@@ -30,8 +37,14 @@ export function renderDetectionOverlay(frame, debugData) {
   overlay.style.top = `${imageBounds.top - frameBounds.top}px`;
   detections.forEach(detection => {
     if (!Array.isArray(detection.corners_px) || detection.corners_px.length !== 4) return;
+    const quality = detectionQuality(detection.hamming);
     const polygon = document.createElementNS(namespace, "polygon");
+    polygon.classList.add(quality.className);
     polygon.setAttribute("points", detection.corners_px.map(point => point.join(",")).join(" "));
+    polygon.setAttribute("aria-label", `ID ${detection.id}, Hamming ${quality.hamming}`);
+    const title = document.createElementNS(namespace, "title");
+    title.textContent = `ID ${detection.id}, Hamming ${quality.hamming}`;
+    polygon.append(title);
     overlay.append(polygon);
     const xCoordinates = detection.corners_px.map(point => Number(point[0]));
     const yCoordinates = detection.corners_px.map(point => Number(point[1]));
@@ -41,7 +54,7 @@ export function renderDetectionOverlay(frame, debugData) {
     const tagEdge = Number(detection.edge_px) || Math.min(right - left, Math.max(...yCoordinates) - top);
     const labelSize = Math.max(5, Math.min(10, tagEdge * .42));
     const text = document.createElementNS(namespace, "text");
-    text.classList.add("detection-label");
+    text.classList.add("detection-label", quality.className);
     text.setAttribute("x", String((left + right) / 2));
     text.setAttribute("y", String(Math.max(labelSize + 2, top - 3)));
     text.setAttribute("text-anchor", "middle");

@@ -154,7 +154,10 @@ function renderCurrentView() {
   directory.render(state.config.cameras, state.status.cameras || []);
   warehouse.updateStates(state.status.warehouse);
   if (state.route === "events") renderEvents();
-  if (state.route.startsWith("camera/")) detail.updateRuntime();
+  if (state.route.startsWith("camera/")) {
+    if (document.hidden) detail.pausePreview();
+    else detail.updateRuntime();
+  }
 }
 
 function renderMetrics() {
@@ -184,6 +187,8 @@ function renderOverview() {
   });
   if (!showCameras || state.route !== "overview") {
     overviewCameras.suspend();
+  } else if (document.hidden) {
+    overviewCameras.pause();
   } else {
     overviewCameras.render(state.status.cameras || []);
   }
@@ -583,6 +588,18 @@ document.querySelectorAll("[data-theme-button]").forEach(button => {
   });
 });
 document.getElementById("refreshButton").addEventListener("click", refreshStatus);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    overviewCameras.pause();
+    detail.pausePreview();
+    return;
+  }
+  renderCurrentView();
+});
+window.addEventListener("pagehide", () => {
+  overviewCameras.pause();
+  detail.pausePreview();
+});
 document.querySelectorAll("[data-logout-button]").forEach(button => {
   button.addEventListener("click", async () => {
     try {

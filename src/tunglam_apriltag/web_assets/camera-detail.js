@@ -145,6 +145,10 @@ export class CameraDetail {
     this.streams.suspend(this.preview);
   }
 
+  pausePreview() {
+    this.streams.pause(this.preview);
+  }
+
   applyLanguage() {
     this.updateControls();
     if (this.cameraId && !this.showingDraft && this.mode === "idle") this.renderPreview();

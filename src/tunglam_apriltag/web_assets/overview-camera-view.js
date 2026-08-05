@@ -50,6 +50,12 @@ export class OverviewCameraView {
     this.setExpanded(false);
   }
 
+  pause() {
+    this.streams.pause(this.grid);
+    this.cancelDrag();
+    this.setExpanded(false);
+  }
+
   applyLanguage() {
     this.updateControls();
   }

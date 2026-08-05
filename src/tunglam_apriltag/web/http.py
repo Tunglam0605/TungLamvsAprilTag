@@ -15,7 +15,12 @@ from tunglam_apriltag.web.assets import load_asset
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
 
 LOGGER = logging.getLogger(__name__)
-CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+CLIENT_DISCONNECT_ERRORS = (
+    BrokenPipeError,
+    ConnectionAbortedError,
+    ConnectionResetError,
+    TimeoutError,
+)
 
 
 def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
@@ -119,6 +124,9 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 return
             boundary = b"frame"
             try:
+                # Abandoned MJPEG clients must not retain handler threads when
+                # their TCP receive buffers stop accepting frames.
+                self.connection.settimeout(5.0)
                 self.send_response(HTTPStatus.OK)
                 self.send_header(
                     "Content-Type",
