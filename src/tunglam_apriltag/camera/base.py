@@ -69,6 +69,16 @@ class CameraSource(abc.ABC):
         Có thể gọi nhiều lần (phải an toàn).
         """
 
+    @property
+    def output_fps_capped(self) -> bool:
+        """Whether this source guarantees output at or below its configured FPS.
+
+        Sources default to ``False`` because camera/backend FPS requests are often
+        advisory. Existing and test sources therefore remain compatible without
+        having to implement this optional capability.
+        """
+        return False
+
     # -- Context manager ------------------------------------------------
     # "with camera:" sẽ tự động gọi open() và release()
     # __enter__: chạy khi vào khối with

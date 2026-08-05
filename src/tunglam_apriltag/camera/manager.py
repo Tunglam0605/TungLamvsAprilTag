@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import logging
+import math
 import os
 import pathlib
 import re
@@ -37,6 +39,9 @@ from tunglam_apriltag.warehouse.models import (
 from tunglam_apriltag.warehouse.registry import SlotCameraView, SlotConfig, SlotRegistry
 
 LOGGER = logging.getLogger(__name__)
+_PERFORMANCE_EWMA_ALPHA = 0.2
+_PERFORMANCE_STALE_AFTER_S = 2.0
+_JPEG_SEQUENCE = itertools.count(1)
 _CAMERA_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 CAMERA_RESOLUTION_PRESETS = (
     (960, 540),
@@ -680,6 +685,17 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+@dataclasses.dataclass(frozen=True)
+class _PreviewFrame:
+    """One immutable preview job; a newer queued job replaces an older one."""
+
+    frame: np.ndarray
+    epoch: int
+    debug_detections: tuple[dict[str, Any], ...]
+    frame_width: int
+    frame_height: int
+
+
 class CameraWorker:
     """Read and process one camera independently, always preferring the newest frame."""
 
@@ -698,6 +714,7 @@ class CameraWorker:
         processing_failure_limit: int = 3,
         processing_retry_delay_s: float = 0.05,
         frozen_difference_threshold: float = 2.0,
+        frozen_detection_enabled: bool = True,
         read_timeout_s: float = 5.0,
     ) -> None:
         self.config = config
@@ -716,14 +733,38 @@ class CameraWorker:
         self._started_at: float | None = None
         self._reconnect_count = 0
         self._restart_requested = threading.Event()
-        self._frame_health = FrameHealth(frozen_difference_threshold)
+        self._frame_health = FrameHealth(
+            frozen_difference_threshold,
+            frozen_detection_enabled=frozen_detection_enabled,
+        )
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._preview_lock = threading.Lock()
+        self._preview_ready = threading.Condition(self._preview_lock)
         self._preview_clients = 0
+        self._preview_epoch = 0
+        self._pending_preview: _PreviewFrame | None = None
+        self._performance_lock = threading.Lock()
+        self._captured_frames = 0
+        self._processed_frames = 0
+        self._skipped_frames = 0
+        self._frame_bytes = 0
+        self._capture_window_started: float | None = None
+        self._capture_window_intervals = 0
+        self._capture_fps = 0.0
+        self._last_capture_tick: float | None = None
+        self._processing_window_started: float | None = None
+        self._processing_window_intervals = 0
+        self._processing_fps = 0.0
+        self._last_processing_tick: float | None = None
+        self._detector_latency_ms: float | None = None
+        self._pipeline_latency_ms: float | None = None
+        self._jpeg_latency_ms: float | None = None
+        self._generation_lock = threading.RLock()
         self._frame_ready = threading.Condition()
+        self._connection_generation = 0
         self._camera: CameraSource | None = None
-        self._latest_frame: tuple[np.ndarray, float, int] | None = None
+        self._latest_frame: tuple[np.ndarray, float, int, int] | None = None
         self._capture_finished = False
         self._capture_thread = threading.Thread(
             target=self._capture_frames,
@@ -733,24 +774,32 @@ class CameraWorker:
             target=self._process_frames,
             name=f"apriltag-process-{config.camera_id}",
         )
+        self._preview_thread = threading.Thread(
+            target=self._encode_previews,
+            name=f"apriltag-preview-{config.camera_id}",
+        )
         self._snapshot = CameraSnapshot(None, (), None, 0.0, "starting", None)
 
     def start(self) -> None:
         self._started_at = time.monotonic()
+        self._preview_thread.start()
         self._capture_thread.start()
         self._process_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
-        with self._frame_ready:
-            self._frame_ready.notify_all()
+        self._invalidate_connection()
+        with self._preview_ready:
+            self._pending_preview = None
+            self._preview_epoch += 1
+            self._preview_ready.notify_all()
         camera = self._camera
         if camera is not None:
             camera.release()
 
     def join(self, timeout: float = 2.0) -> None:
         deadline = time.monotonic() + timeout
-        for thread in (self._capture_thread, self._process_thread):
+        for thread in (self._preview_thread, self._capture_thread, self._process_thread):
             if thread.ident is not None:
                 thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
@@ -789,16 +838,305 @@ class CameraWorker:
 
     def add_preview_client(self, delta: int) -> None:
         """Enable JPEG work only while at least one browser is watching."""
-        with self._preview_lock:
+        with self._preview_ready:
+            previous = self._preview_clients
             self._preview_clients = max(0, self._preview_clients + delta)
+            if previous > 0 and self._preview_clients == 0:
+                self._pending_preview = None
+                self._preview_epoch += 1
+                with self._lock:
+                    self._snapshot = dataclasses.replace(
+                        self._snapshot,
+                        jpeg=None,
+                        jpeg_sequence=None,
+                        jpeg_published_at=None,
+                        debug_detections=(),
+                        frame_width=0,
+                        frame_height=0,
+                    )
+                with self._performance_lock:
+                    self._jpeg_latency_ms = None
+            self._preview_ready.notify_all()
+
+    def performance(self, *, now: float | None = None) -> dict[str, int | float | None]:
+        """Return lightweight pipeline counters without touching frame pixels."""
+        measured_at = time.perf_counter() if now is None else now
+        with self._preview_lock:
+            preview_clients = self._preview_clients
+        with self._performance_lock:
+            capture_fps = self._current_rate(
+                self._capture_fps,
+                self._capture_window_started,
+                self._capture_window_intervals,
+                self._last_capture_tick,
+                measured_at,
+            )
+            processing_fps = self._current_rate(
+                self._processing_fps,
+                self._processing_window_started,
+                self._processing_window_intervals,
+                self._last_processing_tick,
+                measured_at,
+            )
+            return {
+                "capture_fps": round(capture_fps, 1),
+                "processing_fps": round(processing_fps, 1),
+                "detector_latency_ms": self._rounded_latency(
+                    self._detector_latency_ms
+                ),
+                "pipeline_latency_ms": self._rounded_latency(
+                    self._pipeline_latency_ms
+                ),
+                "jpeg_latency_ms": (
+                    self._rounded_latency(self._jpeg_latency_ms)
+                    if preview_clients > 0
+                    else None
+                ),
+                "captured_frames": self._captured_frames,
+                "processed_frames": self._processed_frames,
+                "skipped_frames": self._skipped_frames,
+                "frame_bytes": self._frame_bytes,
+                "preview_clients": preview_clients,
+                "configured_fps": self.config.fps,
+            }
 
     def _has_preview_clients(self) -> bool:
         with self._preview_lock:
             return self._preview_clients > 0
 
-    def _set_snapshot(self, snapshot: CameraSnapshot) -> None:
+    def _record_capture_performance(self, frame: np.ndarray, now: float) -> None:
+        with self._performance_lock:
+            self._captured_frames += 1
+            self._frame_bytes = int(frame.nbytes)
+            (
+                self._capture_window_started,
+                self._capture_window_intervals,
+                self._capture_fps,
+            ) = self._advance_rate_window(
+                self._capture_window_started,
+                self._capture_window_intervals,
+                self._capture_fps,
+                self._last_capture_tick,
+                now,
+            )
+            self._last_capture_tick = now
+
+    def _record_processed_performance(
+        self, now: float, pipeline_latency_ms: float
+    ) -> None:
+        with self._performance_lock:
+            self._processed_frames += 1
+            (
+                self._processing_window_started,
+                self._processing_window_intervals,
+                self._processing_fps,
+            ) = self._advance_rate_window(
+                self._processing_window_started,
+                self._processing_window_intervals,
+                self._processing_fps,
+                self._last_processing_tick,
+                now,
+            )
+            self._last_processing_tick = now
+            self._pipeline_latency_ms = self._ewma(
+                self._pipeline_latency_ms, pipeline_latency_ms
+            )
+
+    def _record_skipped_frames(self, count: int) -> None:
+        if count <= 0:
+            return
+        with self._performance_lock:
+            self._skipped_frames += count
+
+    def _record_stage_latencies(
+        self, detector_latency_ms: float, jpeg_latency_ms: float | None
+    ) -> None:
+        with self._performance_lock:
+            self._detector_latency_ms = self._ewma(
+                self._detector_latency_ms, detector_latency_ms
+            )
+            if jpeg_latency_ms is not None:
+                self._jpeg_latency_ms = self._ewma(
+                    self._jpeg_latency_ms, jpeg_latency_ms
+                )
+
+    def _record_jpeg_latency(self, jpeg_latency_ms: float) -> None:
+        with self._performance_lock:
+            self._jpeg_latency_ms = self._ewma(
+                self._jpeg_latency_ms, jpeg_latency_ms
+            )
+
+    @staticmethod
+    def _advance_rate_window(
+        started_at: float | None,
+        intervals: int,
+        measured_fps: float,
+        last_tick: float | None,
+        now: float,
+    ) -> tuple[float, int, float]:
+        if (
+            last_tick is None
+            or started_at is None
+            or now - last_tick > _PERFORMANCE_STALE_AFTER_S
+        ):
+            return now, 0, 0.0
+        intervals += 1
+        elapsed = now - started_at
+        if elapsed >= 1.0:
+            return now, 0, intervals / elapsed
+        return started_at, intervals, measured_fps
+
+    @staticmethod
+    def _current_rate(
+        measured_fps: float,
+        started_at: float | None,
+        intervals: int,
+        last_tick: float | None,
+        now: float,
+    ) -> float:
+        if last_tick is None or now - last_tick > _PERFORMANCE_STALE_AFTER_S:
+            return 0.0
+        if measured_fps > 0.0:
+            return measured_fps
+        if started_at is None or intervals <= 0 or last_tick <= started_at:
+            return 0.0
+        return intervals / (last_tick - started_at)
+
+    @staticmethod
+    def _ewma(previous: float | None, current: float) -> float:
+        if previous is None:
+            return current
+        return previous + _PERFORMANCE_EWMA_ALPHA * (current - previous)
+
+    @staticmethod
+    def _rounded_latency(value: float | None) -> float | None:
+        return round(value, 2) if value is not None else None
+
+    def _update_snapshot(self, **changes: Any) -> CameraSnapshot:
+        """Merge one stage's fields without rolling back newer stage output."""
         with self._lock:
-            self._snapshot = snapshot
+            self._snapshot = dataclasses.replace(self._snapshot, **changes)
+            return self._snapshot
+
+    def _queue_preview(
+        self,
+        frame: np.ndarray,
+        debug_detections: tuple[dict[str, Any], ...],
+    ) -> None:
+        """Offer a processed ROI to the encoder without blocking detection."""
+        with self._preview_ready:
+            if self._stop_event.is_set() or self._preview_clients <= 0:
+                return
+            self._pending_preview = _PreviewFrame(
+                frame=frame,
+                epoch=self._preview_epoch,
+                debug_detections=debug_detections,
+                frame_width=frame.shape[1],
+                frame_height=frame.shape[0],
+            )
+            self._preview_ready.notify()
+
+    def _next_preview(self) -> _PreviewFrame | None:
+        with self._preview_ready:
+            while not self._stop_event.is_set() and self._pending_preview is None:
+                self._preview_ready.wait(timeout=0.25)
+            if self._stop_event.is_set():
+                return None
+            preview = self._pending_preview
+            self._pending_preview = None
+            return preview
+
+    def _encode_previews(self) -> None:
+        """Encode only the newest queued ROI and atomically publish its overlay."""
+        while not self._stop_event.is_set():
+            preview = self._next_preview()
+            if preview is None:
+                return
+            started_at = time.perf_counter()
+            try:
+                ok, encoded = cv2.imencode(
+                    ".jpg",
+                    preview.frame,
+                    [cv2.IMWRITE_JPEG_QUALITY, 82],
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "Camera %s JPEG preview encode failed: %s",
+                    self.config.camera_id,
+                    type(exc).__name__,
+                )
+                continue
+            latency_ms = (time.perf_counter() - started_at) * 1000.0
+            if not ok:
+                continue
+            jpeg = bytes(encoded)
+            with self._preview_ready:
+                if (
+                    self._stop_event.is_set()
+                    or self._preview_clients <= 0
+                    or preview.epoch != self._preview_epoch
+                ):
+                    continue
+                with self._lock:
+                    self._snapshot = dataclasses.replace(
+                        self._snapshot,
+                        jpeg=jpeg,
+                        jpeg_sequence=next(_JPEG_SEQUENCE),
+                        jpeg_published_at=time.time(),
+                        debug_detections=preview.debug_detections,
+                        frame_width=preview.frame_width,
+                        frame_height=preview.frame_height,
+                    )
+                self._record_jpeg_latency(latency_ms)
+
+    def _invalidate_preview(self) -> None:
+        """Discard queued/in-flight output after a stream or processing failure."""
+        with self._preview_ready:
+            self._pending_preview = None
+            self._preview_epoch += 1
+            self._preview_ready.notify_all()
+
+    def _begin_connection(self) -> int:
+        """Return a generation token that owns frames from one source session."""
+        with self._generation_lock, self._frame_ready:
+            self._connection_generation += 1
+            self._latest_frame = None
+            self._frame_ready.notify_all()
+            return self._connection_generation
+
+    def _invalidate_connection(self) -> None:
+        """Make every frame still processing from the current source session stale."""
+        with self._generation_lock, self._frame_ready:
+            self._connection_generation += 1
+            self._latest_frame = None
+            self._frame_ready.notify_all()
+
+    def _connection_is_current(self, generation: int) -> bool:
+        with self._generation_lock:
+            return generation == self._connection_generation
+
+    def _update_snapshot_for_generation(
+        self,
+        generation: int,
+        **changes: Any,
+    ) -> CameraSnapshot | None:
+        """Publish detector state only while its source session is still current."""
+        with self._generation_lock:
+            if generation != self._connection_generation:
+                return None
+            return self._update_snapshot(**changes)
+
+    def _queue_preview_for_generation(
+        self,
+        generation: int,
+        frame: np.ndarray,
+        debug_detections: tuple[dict[str, Any], ...],
+    ) -> bool:
+        with self._generation_lock:
+            if generation != self._connection_generation:
+                return False
+            self._queue_preview(frame, debug_detections)
+            return True
 
     def _capture_frames(self) -> None:
         """Continuously drain RTSP and retry even when the initial open fails."""
@@ -806,6 +1144,7 @@ class CameraWorker:
         try:
             while not self._stop_event.is_set():
                 self._frame_health.reset()
+                connection_generation = self._begin_connection()
                 camera = make_camera_source(
                     self.config.source,
                     width=self.config.width,
@@ -818,30 +1157,69 @@ class CameraWorker:
                 failure: Exception | None = None
                 try:
                     with camera:
+                        output_fps_capped = bool(
+                            getattr(camera, "output_fps_capped", False)
+                        )
+                        frame_interval_s = 1.0 / self.config.fps
+                        early_tolerance_s = min(frame_interval_s * 0.1, 0.01)
+                        next_publish_at: float | None = None
                         for frame, captured_at_s in camera:
                             if self._stop_event.is_set():
                                 break
+                            capture_tick = time.perf_counter()
+                            self._record_capture_performance(frame, capture_tick)
+                            if not output_fps_capped:
+                                if next_publish_at is None:
+                                    next_publish_at = capture_tick + frame_interval_s
+                                else:
+                                    earliest_publish_at = (
+                                        next_publish_at - early_tolerance_s
+                                    )
+                                    if capture_tick < earliest_publish_at and not math.isclose(
+                                        capture_tick,
+                                        earliest_publish_at,
+                                        rel_tol=0.0,
+                                        abs_tol=1e-9,
+                                    ):
+                                        self._record_skipped_frames(1)
+                                        continue
+                                    if capture_tick < next_publish_at:
+                                        next_publish_at += frame_interval_s
+                                    else:
+                                        elapsed_intervals = int(
+                                            (capture_tick - next_publish_at)
+                                            / frame_interval_s
+                                        )
+                                        next_publish_at += (
+                                            elapsed_intervals + 1
+                                        ) * frame_interval_s
                             sequence += 1
                             received_at = time.time()
-                            with self._frame_ready:
-                                self._frame_health.observe(frame, sequence, received_at)
-                                self._latest_frame = (frame, captured_at_s, sequence)
-                                existing = self.snapshot()
-                                self._set_snapshot(
-                                    dataclasses.replace(
-                                        existing,
+                            with self._generation_lock:
+                                if connection_generation != self._connection_generation:
+                                    continue
+                                with self._frame_ready:
+                                    self._frame_health.observe(frame, sequence, received_at)
+                                    self._latest_frame = (
+                                        frame,
+                                        captured_at_s,
+                                        sequence,
+                                        connection_generation,
+                                    )
+                                    self._update_snapshot(
                                         last_frame_at=received_at,
                                         last_content_change_at=(
                                             self._frame_health.last_content_change_at
                                         ),
                                     )
-                                )
-                                self._frame_ready.notify()
+                                    self._frame_ready.notify()
                         if not self._stop_event.is_set():
                             failure = RuntimeError("Camera stream ended unexpectedly")
                 except Exception as exc:
                     failure = exc
                 finally:
+                    if failure is not None and not self._stop_event.is_set():
+                        self._invalidate_connection()
                     # ``__exit__`` is not called when ``open()`` fails inside
                     # ``__enter__``. Release again here so partial resources
                     # are cleaned in both the initial-failure and normal paths.
@@ -853,7 +1231,10 @@ class CameraWorker:
                     break
                 if failure is not None:
                     self._reconnect_count += 1
-                    self._report_camera_error(failure)
+                    self._report_camera_error(
+                        failure,
+                        invalidate_connection=False,
+                    )
                 LOGGER.info(
                     "Camera %s will reconnect in %.1f seconds",
                     self.config.camera_id,
@@ -873,7 +1254,6 @@ class CameraWorker:
         frame_count = 0
         window_started = time.monotonic()
         measured_fps = 0.0
-        next_process_at = 0.0
         last_sequence = 0
         try:
             detector = AprilTagDetector(
@@ -891,12 +1271,11 @@ class CameraWorker:
             frame_data = self._next_frame(last_sequence)
             if frame_data is None:
                 break
-            frame, captured_at_s, sequence = frame_data
+            frame, captured_at_s, sequence, connection_generation = frame_data
+            skipped_frames = max(0, sequence - last_sequence - 1)
             last_sequence = sequence
             now = time.monotonic()
-            if now < next_process_at:
-                continue
-            next_process_at = now + (1.0 / self.config.fps)
+            self._record_skipped_frames(skipped_frames)
 
             frame_count += 1
             elapsed = now - window_started
@@ -907,6 +1286,7 @@ class CameraWorker:
                 window_started = now
             fps = measured_fps if measured_fps > 0.0 else current_fps
 
+            pipeline_started = time.perf_counter()
             try:
                 snapshot = self._process_one_frame(
                     detector,
@@ -915,27 +1295,37 @@ class CameraWorker:
                     sequence,
                     fps,
                     now,
+                    connection_generation=connection_generation,
                 )
             except Exception as exc:
-                self._handle_processing_error(exc)
-                # Do not discard the first replacement frame solely because
-                # the failed frame consumed this cycle's rate-limit slot.
-                next_process_at = 0.0
+                handled = self._handle_processing_error(
+                    exc,
+                    connection_generation=connection_generation,
+                )
+                if not handled:
+                    continue
                 if self._restart_requested.is_set():
                     break
                 self._stop_event.wait(self._processing_retry_delay_s)
                 continue
 
+            pipeline_finished = time.perf_counter()
+            if snapshot is None:
+                continue
+            self._record_processed_performance(
+                pipeline_finished,
+                (pipeline_finished - pipeline_started) * 1000.0,
+            )
             self._consecutive_processing_failures = 0
             self._last_processing_error = None
             self._last_processed_frame_at = snapshot.last_processed_frame_at
-            self._set_snapshot(snapshot)
 
         if self._stop_event.is_set():
-            existing = self.snapshot()
-            self._set_snapshot(dataclasses.replace(existing, state="stopped"))
+            self._update_snapshot(state="stopped")
 
-    def _next_frame(self, last_sequence: int) -> tuple[np.ndarray, float, int] | None:
+    def _next_frame(
+        self, last_sequence: int
+    ) -> tuple[np.ndarray, float, int, int] | None:
         """Wait for one newer captured frame, or return when capture has stopped."""
         with self._frame_ready:
             while (
@@ -958,8 +1348,13 @@ class CameraWorker:
         sequence: int,
         fps: float,
         monotonic_now: float,
-    ) -> CameraSnapshot:
+        *,
+        connection_generation: int | None = None,
+    ) -> CameraSnapshot | None:
         """Process one frame; errors are recovered by the enclosing worker loop."""
+        if connection_generation is None:
+            with self._generation_lock:
+                connection_generation = self._connection_generation
         processed_at = time.time()
         x0, y0, x1, y1 = self.config.roi_bounds(frame.shape)
         processed_frame = frame[y0:y1, x0:x1]
@@ -968,43 +1363,21 @@ class CameraWorker:
             captured_at_s=captured_at_s,
             sequence=sequence,
         )
+        detector_started = time.perf_counter()
+        raw_detections = detector.detect(packet)
+        detector_latency_ms = (time.perf_counter() - detector_started) * 1000.0
+        self._record_stage_latencies(detector_latency_ms, None)
         detections = [
             _translate_detection(detection, x0, y0)
-            for detection in detector.detect(packet)
+            for detection in raw_detections
             if self.config.detects(detection.tag_id)
         ]
         accepted_detections = [
             detection for detection in detections if self.config.accepts(detection.tag_id)
         ]
-        self._report_observations(accepted_detections, monotonic_now)
-        if self._cycle_callback is not None:
-            self._cycle_callback(
-                self.config,
-                detections,
-                monotonic_now,
-                sequence,
-                frame.shape[1],
-                frame.shape[0],
-            )
-        jpeg = None
-        if self._has_preview_clients():
-            ok, encoded = cv2.imencode(
-                ".jpg",
-                processed_frame,
-                [cv2.IMWRITE_JPEG_QUALITY, 82],
-            )
-            jpeg = bytes(encoded) if ok else None
-        return CameraSnapshot(
-            jpeg,
-            tuple(_detection_summary(detection) for detection in detections),
-            self.snapshot().last_frame_at or processed_at,
-            fps,
-            "online",
-            None,
-            last_content_change_at=self._frame_health.last_content_change_at,
-            last_processed_frame_at=processed_at,
-            consecutive_processing_failures=0,
-            debug_detections=tuple(
+        preview_requested = self._has_preview_clients()
+        debug_detections = (
+            tuple(
                 _debug_detection_summary(
                     detection,
                     frame_width=processed_frame.shape[1],
@@ -1013,72 +1386,155 @@ class CameraWorker:
                     y_offset=y0,
                 )
                 for detection in detections
-            ),
-            frame_width=processed_frame.shape[1],
-            frame_height=processed_frame.shape[0],
-            source_width=frame.shape[1],
-            source_height=frame.shape[0],
+            )
+            if preview_requested
+            else ()
         )
+        # Detector work stays outside this lock. The externally visible commit
+        # is linearized against disconnect invalidation as one operation.
+        with self._generation_lock:
+            if connection_generation != self._connection_generation:
+                return None
+            if not self._report_observations(
+                accepted_detections,
+                monotonic_now,
+                connection_generation=connection_generation,
+            ):
+                return None
+            if self._cycle_callback is not None:
+                if connection_generation != self._connection_generation:
+                    return None
+                self._cycle_callback(
+                    self.config,
+                    detections,
+                    monotonic_now,
+                    sequence,
+                    frame.shape[1],
+                    frame.shape[0],
+                )
+            if connection_generation != self._connection_generation:
+                return None
+            snapshot = self._update_snapshot_for_generation(
+                connection_generation,
+                detected=tuple(_detection_summary(detection) for detection in detections),
+                fps=fps,
+                state="online",
+                error=None,
+                last_content_change_at=self._frame_health.last_content_change_at,
+                last_processed_frame_at=processed_at,
+                consecutive_processing_failures=0,
+                source_width=frame.shape[1],
+                source_height=frame.shape[0],
+            )
+            if snapshot is None:
+                return None
+            if preview_requested:
+                self._queue_preview_for_generation(
+                    connection_generation,
+                    processed_frame,
+                    debug_detections,
+                )
+            return snapshot
 
-    def _handle_processing_error(self, exc: Exception) -> None:
+    def _handle_processing_error(
+        self,
+        exc: Exception,
+        *,
+        connection_generation: int | None = None,
+    ) -> bool:
         """Keep the thread alive while making unsafe occupancy state visible."""
-        if self._stop_event.is_set():
-            return
-        self._consecutive_processing_failures += 1
-        self._last_processing_error = type(exc).__name__
-        LOGGER.warning(
-            "Camera %s frame processing failed (%d/%d): %s",
-            self.config.camera_id,
-            self._consecutive_processing_failures,
-            self._processing_failure_limit,
-            self._last_processing_error,
-        )
-        existing = self.snapshot()
-        self._set_snapshot(
-            CameraSnapshot(
-                None,
-                (),
-                existing.last_frame_at,
-                0.0,
-                "error",
-                "Không thể xử lý frame camera. Hệ thống đang thử lại.",
-                last_content_change_at=existing.last_content_change_at,
+        with self._generation_lock:
+            if self._stop_event.is_set() or (
+                connection_generation is not None
+                and connection_generation != self._connection_generation
+            ):
+                return False
+            self._invalidate_preview()
+            self._consecutive_processing_failures += 1
+            self._last_processing_error = type(exc).__name__
+            LOGGER.warning(
+                "Camera %s frame processing failed (%d/%d): %s",
+                self.config.camera_id,
+                self._consecutive_processing_failures,
+                self._processing_failure_limit,
+                self._last_processing_error,
+            )
+            self._update_snapshot(
+                jpeg=None,
+                detected=(),
+                fps=0.0,
+                state="error",
+                error="Không thể xử lý frame camera. Hệ thống đang thử lại.",
                 last_processed_frame_at=self._last_processed_frame_at,
                 consecutive_processing_failures=self._consecutive_processing_failures,
+                debug_detections=(),
+                frame_width=0,
+                frame_height=0,
+                jpeg_sequence=None,
+                jpeg_published_at=None,
             )
-        )
-        if self._consecutive_processing_failures == self._processing_failure_limit:
-            LOGGER.error(
-                "Camera %s reached the processing failure limit; requesting restart",
-                self.config.camera_id,
-            )
-            self._restart_requested.set()
-
-    def _report_camera_error(self, exc: Exception) -> None:
-        if not self._stop_event.is_set():
-            LOGGER.warning("Camera %s unavailable: %s", self.config.camera_id, exc)
-            self._set_snapshot(
-                CameraSnapshot(
-                    None,
-                    (),
-                    None,
-                    0.0,
-                    "error",
-                    "Mất kết nối camera. Hệ thống đang tự kết nối lại.",
+            if self._consecutive_processing_failures == self._processing_failure_limit:
+                LOGGER.error(
+                    "Camera %s reached the processing failure limit; requesting restart",
+                    self.config.camera_id,
                 )
+                self._restart_requested.set()
+            return True
+
+    def _report_camera_error(
+        self,
+        exc: Exception,
+        *,
+        invalidate_connection: bool = True,
+    ) -> None:
+        if not self._stop_event.is_set():
+            if invalidate_connection:
+                self._invalidate_connection()
+            self._invalidate_preview()
+            LOGGER.warning("Camera %s unavailable: %s", self.config.camera_id, exc)
+            self._update_snapshot(
+                jpeg=None,
+                detected=(),
+                last_frame_at=None,
+                fps=0.0,
+                state="error",
+                error="Mất kết nối camera. Hệ thống đang tự kết nối lại.",
+                last_content_change_at=None,
+                debug_detections=(),
+                frame_width=0,
+                frame_height=0,
+                jpeg_sequence=None,
+                jpeg_published_at=None,
             )
 
-    def _report_observations(self, detections: list[TagDetection], now: float) -> None:
+    def _report_observations(
+        self,
+        detections: list[TagDetection],
+        now: float,
+        *,
+        connection_generation: int | None = None,
+    ) -> bool:
         for detection in detections:
+            if (
+                connection_generation is not None
+                and not self._connection_is_current(connection_generation)
+            ):
+                return False
             if self._presence_callback is not None:
                 self._presence_callback(self.config, detection)
             if self._audit_callback is None:
                 continue
+            if (
+                connection_generation is not None
+                and not self._connection_is_current(connection_generation)
+            ):
+                return False
             last_seen = self._last_reported.get(detection.tag_id)
             if last_seen is not None and now - last_seen < self._event_cooldown_s:
                 continue
             self._last_reported[detection.tag_id] = now
             self._audit_callback(self.config, detection)
+        return True
 
 
 def _detection_summary(detection: TagDetection) -> dict[str, Any]:
@@ -1191,6 +1647,7 @@ class CameraMonitorManager:
                         frozen_difference_threshold=(
                             self._config.camera_frozen_difference_threshold
                         ),
+                        frozen_detection_enabled=self._config.camera_frozen_after_s > 0.0,
                         read_timeout_s=self._config.camera_read_timeout_s,
                     )
                     self._workers[camera.camera_id] = worker
@@ -1220,6 +1677,8 @@ class CameraMonitorManager:
                 != self._config.camera_processing_retry_delay_s
                 or config.camera_frozen_difference_threshold
                 != self._config.camera_frozen_difference_threshold
+                or (config.camera_frozen_after_s > 0.0)
+                != (self._config.camera_frozen_after_s > 0.0)
                 or config.camera_read_timeout_s != self._config.camera_read_timeout_s
             )
             retained_workers = {
@@ -1255,8 +1714,11 @@ class CameraMonitorManager:
             self._config = config
 
     def close(self) -> None:
-        self._supervisor_stop.set()
-        supervisor = self._supervisor_thread
+        with self._lock:
+            # Serialize shutdown with the final attach/start section of a
+            # concurrent worker restart.
+            self._supervisor_stop.set()
+            supervisor = self._supervisor_thread
         if supervisor is not None and supervisor.ident is not None:
             supervisor.join(timeout=2.0)
         with self._lock:
@@ -1289,6 +1751,7 @@ class CameraMonitorManager:
                 )
             )
             health = self._worker_health(worker)
+            performance = self._worker_performance(worker, camera_config)
             result.append(
                 {
                     "id": camera_config.camera_id,
@@ -1311,6 +1774,7 @@ class CameraMonitorManager:
                     "processing_thread_alive": (
                         health.processing_thread_alive if health is not None else False
                     ),
+                    **performance,
                     "detections": list(snapshot.detected),
                     "overlay": {
                         "frame_width": snapshot.frame_width,
@@ -1397,40 +1861,65 @@ class CameraMonitorManager:
         with self._lock:
             if self._workers.get(camera_id) is not old_worker:
                 return
+            self._workers.pop(camera_id)
+        old_worker.stop()
+        old_worker.join()
+        with self._lock:
+            if self._supervisor_stop.is_set() or self._workers.get(camera_id) is not None:
+                return
+            config = self._config
             camera = next(
-                (item for item in self._config.cameras if item.camera_id == camera_id),
+                (item for item in config.cameras if item.camera_id == camera_id),
                 None,
             )
             if camera is None or not camera.enabled:
                 return
-            self._workers.pop(camera_id)
+            replacement = CameraWorker(
+                camera,
+                config.event_cooldown_s,
+                self._presence_callback,
+                self._audit_callback,
+                self._cycle_callback,
+                processing_failure_limit=config.camera_processing_failure_limit,
+                processing_retry_delay_s=config.camera_processing_retry_delay_s,
+                frozen_difference_threshold=config.camera_frozen_difference_threshold,
+                frozen_detection_enabled=config.camera_frozen_after_s > 0.0,
+                read_timeout_s=config.camera_read_timeout_s,
+            )
+            # A stream handler can disconnect while the old worker is stopping.
+            # Read the manager-owned count only when attaching the replacement.
             preview_clients = self._preview_clients.get(camera_id, 0)
-            config = self._config
-        old_worker.stop()
-        old_worker.join()
-        replacement = CameraWorker(
-            camera,
-            config.event_cooldown_s,
-            self._presence_callback,
-            self._audit_callback,
-            self._cycle_callback,
-            processing_failure_limit=config.camera_processing_failure_limit,
-            processing_retry_delay_s=config.camera_processing_retry_delay_s,
-            frozen_difference_threshold=config.camera_frozen_difference_threshold,
-            read_timeout_s=config.camera_read_timeout_s,
-        )
-        if preview_clients:
-            replacement.add_preview_client(preview_clients)
-        with self._lock:
-            if self._supervisor_stop.is_set() or self._workers.get(camera_id) is not None:
-                return
+            if preview_clients:
+                replacement.add_preview_client(preview_clients)
             self._workers[camera_id] = replacement
-        replacement.start()
+            # Keep attach and start atomic with respect to replace_config/close.
+            replacement.start()
 
     @staticmethod
     def _worker_health(worker: object | None) -> CameraWorkerHealth | None:
         health = getattr(worker, "health", None)
         return health() if callable(health) else None
+
+    @staticmethod
+    def _worker_performance(
+        worker: object | None, config: CameraConfig
+    ) -> dict[str, int | float | None]:
+        get_performance = getattr(worker, "performance", None)
+        if callable(get_performance):
+            return get_performance()
+        return {
+            "capture_fps": 0.0,
+            "processing_fps": 0.0,
+            "detector_latency_ms": None,
+            "pipeline_latency_ms": None,
+            "jpeg_latency_ms": None,
+            "captured_frames": 0,
+            "processed_frames": 0,
+            "skipped_frames": 0,
+            "frame_bytes": 0,
+            "preview_clients": 0,
+            "configured_fps": config.fps,
+        }
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a full-frame JPEG only for the ROI configuration screen."""
@@ -1447,12 +1936,17 @@ class CameraMonitorManager:
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
         with self._lock:
             worker = self._workers.get(camera_id)
-            if worker is None:
+            current = self._preview_clients.get(camera_id, 0)
+            # During a worker restart, existing MJPEG handlers still need to
+            # release their manager-owned subscription even though the worker
+            # has temporarily been removed from ``_workers``.
+            if worker is None and (delta >= 0 or current <= 0):
                 return False
-            count = max(0, self._preview_clients.get(camera_id, 0) + delta)
+            count = max(0, current + delta)
             if count:
                 self._preview_clients[camera_id] = count
             else:
                 self._preview_clients.pop(camera_id, None)
-        worker.add_preview_client(delta)
+        if worker is not None:
+            worker.add_preview_client(delta)
         return True

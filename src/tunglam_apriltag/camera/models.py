@@ -71,6 +71,8 @@ class CameraSnapshot:
     frame_height: int = 0
     source_width: int = 0
     source_height: int = 0
+    jpeg_sequence: int | None = None
+    jpeg_published_at: float | None = None
 
 
 @dataclasses.dataclass(frozen=True)

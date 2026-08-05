@@ -325,8 +325,17 @@ class WebUiApplication:
                 {
                     "id": camera["id"],
                     "state": camera["state"],
-                    "capture_fps": None,
-                    "processing_fps": camera["fps"],
+                    "capture_fps": camera.get("capture_fps"),
+                    "processing_fps": camera.get("processing_fps", camera.get("fps")),
+                    "detector_latency_ms": camera.get("detector_latency_ms"),
+                    "pipeline_latency_ms": camera.get("pipeline_latency_ms"),
+                    "jpeg_latency_ms": camera.get("jpeg_latency_ms"),
+                    "captured_frames": camera.get("captured_frames", 0),
+                    "processed_frames": camera.get("processed_frames", 0),
+                    "skipped_frames": camera.get("skipped_frames", 0),
+                    "frame_bytes": camera.get("frame_bytes", 0),
+                    "preview_clients": camera.get("preview_clients", 0),
+                    "configured_fps": camera.get("configured_fps"),
                     "last_frame_at": camera["last_frame_at"],
                     "last_processed_frame_at": camera["last_processed_frame_at"],
                     "frame_age_ms": _age_ms(camera["last_frame_at"], now),
@@ -414,6 +423,10 @@ class WebUiApplication:
         frame_height: int | None = None,
     ) -> None:
         """Associate one successful camera cycle with each explicit slot ROI."""
+        detections_by_tag_id: dict[int, list[TagDetection]] = {}
+        for detection in detections:
+            detections_by_tag_id.setdefault(detection.tag_id, []).append(detection)
+
         with self._camera_runtime_lock:
             self._camera_runtime_states[camera.camera_id] = "online"
             healthy = tuple(
@@ -427,9 +440,8 @@ class WebUiApplication:
             matching = next(
                 (
                     detection
-                    for detection in detections
-                    if detection.tag_id == slot.tag_id
-                    and view.contains(
+                    for detection in detections_by_tag_id.get(slot.tag_id, ())
+                    if view.contains(
                         float(detection.center_px[0]),
                         float(detection.center_px[1]),
                         frame_width or camera.width,

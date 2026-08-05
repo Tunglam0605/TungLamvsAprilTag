@@ -69,7 +69,15 @@ class FfmpegRtspSource(CameraSource):
             self._source,
             "-an",
             "-vf",
-            f"scale={self._width}:{self._height}",
+            # Keep the first source frame in each configured-FPS time bucket.
+            # Unlike FFmpeg's ``fps`` filter, this caps fast streams without
+            # duplicating frames when a camera is slower than the configured cap.
+            (
+                "select=isnan(prev_selected_t)+"
+                f"gt(floor(t*{self._fps}+0.000001)\\,"
+                f"floor(prev_selected_t*{self._fps}+0.000001)),"
+                f"scale={self._width}:{self._height}"
+            ),
             "-vsync",
             "0",
             "-pix_fmt",
@@ -166,14 +174,13 @@ class FfmpegRtspSource(CameraSource):
             return None, None
         if len(raw_frame) != self._frame_size:
             return None, None
-        frame = (
-            np.frombuffer(raw_frame, dtype=np.uint8)
-            .reshape(
-                self._height,
-                self._width,
-                3,
-            )
-            .copy()
+        # ``raw_frame`` is immutable bytes. NumPy keeps it alive as the
+        # backing store, so this view is safe to return without duplicating
+        # the full BGR frame.
+        frame = np.frombuffer(raw_frame, dtype=np.uint8).reshape(
+            self._height,
+            self._width,
+            3,
         )
         return frame, time.monotonic()
 
@@ -203,3 +210,8 @@ class FfmpegRtspSource(CameraSource):
     @property
     def actual_fps(self) -> None:
         return None
+
+    @property
+    def output_fps_capped(self) -> bool:
+        # The select filter in open() drops frames above the configured rate.
+        return True

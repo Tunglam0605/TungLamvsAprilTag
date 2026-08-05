@@ -14,6 +14,7 @@ class FrameHealth:
     """Lightweight per-camera evidence used by the runtime health gate."""
 
     difference_threshold: float
+    frozen_detection_enabled: bool = True
     last_frame_at: float | None = None
     last_content_change_at: float | None = None
     _fingerprint: np.ndarray | None = None
@@ -28,6 +29,11 @@ class FrameHealth:
 
     def observe(self, frame_bgr: np.ndarray, sequence: int, observed_at: float) -> None:
         """Record one source frame without comparing the full-resolution image."""
+        if not self.frozen_detection_enabled:
+            self.last_frame_at = observed_at
+            self._last_sequence = sequence
+            return
+
         fingerprint = _fingerprint(frame_bgr)
         sequence_advanced = self._last_sequence is None or sequence > self._last_sequence
         changed = (

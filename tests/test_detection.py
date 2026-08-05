@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from tunglam_apriltag.camera import source
+from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.ffmpeg_rtsp import FfmpegRtspSource
 from tunglam_apriltag.camera.redaction import redact_camera_source
 from tunglam_apriltag.camera.source import OpenCvCameraSource
@@ -97,6 +98,28 @@ class TestFpsCounter:
 
 class TestCameraSimulated:
     """Camera adapter tests without real hardware."""
+
+    def test_camera_source_defaults_to_uncapped_output_for_compatibility(self) -> None:
+        class FakeCameraSource(CameraSource):
+            def open(self) -> None:
+                pass
+
+            def read(self) -> tuple[None, None]:
+                return None, None
+
+            def release(self) -> None:
+                pass
+
+        assert FakeCameraSource().output_fps_capped is False
+
+    def test_camera_sources_report_output_fps_capability(self) -> None:
+        opencv = OpenCvCameraSource(fps=5)
+        ffmpeg = FfmpegRtspSource(
+            "rtsp://example.invalid/stream", width=64, height=48, fps=5
+        )
+
+        assert opencv.output_fps_capped is False
+        assert ffmpeg.output_fps_capped is True
 
     def test_opencv_source_rejects_unopened_read(self) -> None:
         cam = OpenCvCameraSource()
@@ -225,6 +248,64 @@ class TestCameraSimulated:
         assert "-rw_timeout" not in command
         assert command[command.index("-hwaccel") + 1] == "auto"
         assert command.index("-hwaccel") < command.index("-i")
+
+    def test_ffmpeg_rtsp_caps_configured_fps_before_scaling(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        command: list[str] = []
+
+        class FakeProcess:
+            stdout = object()
+
+        def fake_popen(args: list[str], **_kwargs: object) -> FakeProcess:
+            command.extend(args)
+            return FakeProcess()
+
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which", lambda _name: None
+        )
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream", width=1280, height=720, fps=15
+        )
+
+        camera.open()
+
+        video_filter = command[command.index("-vf") + 1]
+        assert video_filter == (
+            "select=isnan(prev_selected_t)+"
+            "gt(floor(t*15+0.000001)\\,"
+            "floor(prev_selected_t*15+0.000001)),scale=1280:720"
+        )
+        assert not video_filter.startswith("fps=")
+
+    def test_ffmpeg_read_returns_immutable_bytes_backed_frame_without_copy(self) -> None:
+        class FakeOutput:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self, size: int) -> bytes:
+                assert size == len(self._payload)
+                return self._payload
+
+        class FakeProcess:
+            def __init__(self, payload: bytes) -> None:
+                self.stdout = FakeOutput(payload)
+
+        payload = bytes(range(18))
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream", width=3, height=2, fps=15
+        )
+        camera._process = FakeProcess(payload)  # noqa: SLF001 - controlled pipe test
+
+        frame, captured_at_s = camera.read()
+
+        assert frame is not None
+        assert frame.shape == (2, 3, 3)
+        assert frame.tobytes() == payload
+        assert not frame.flags.owndata
+        assert not frame.flags.writeable
+        assert captured_at_s is not None
 
     def test_ffmpeg_rtsp_uses_stream_resolution_when_requested_size_is_higher(
         self, monkeypatch: pytest.MonkeyPatch

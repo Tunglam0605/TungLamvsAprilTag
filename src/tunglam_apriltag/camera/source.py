@@ -97,3 +97,8 @@ class OpenCvCameraSource(CameraSource):
     @property
     def actual_fps(self) -> float | None:
         return self._actual_fps
+
+    @property
+    def output_fps_capped(self) -> bool:
+        # CAP_PROP_FPS is advisory and some OpenCV backends silently ignore it.
+        return False

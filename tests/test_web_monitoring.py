@@ -22,6 +22,7 @@ from tunglam_apriltag.camera.manager import (
     monitoring_config_from_mapping,
     save_monitoring_config,
 )
+from tunglam_apriltag.camera.models import CameraSnapshot
 from tunglam_apriltag.models import TagDetection
 from tunglam_apriltag.warehouse import slot_observer
 from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
@@ -132,16 +133,26 @@ def test_cropped_detector_debug_uses_roi_local_preview_coordinates() -> None:
     )
     worker.add_preview_client(1)
 
-    snapshot = worker._process_one_frame(
-        FakeDetector(),
-        np.zeros((100, 200, 3), dtype=np.uint8),
-        0.0,
-        1,
-        1.0,
-        0.0,
-    )
+    worker._preview_thread.start()
+    try:
+        worker._process_one_frame(
+            FakeDetector(),
+            np.zeros((100, 200, 3), dtype=np.uint8),
+            0.0,
+            1,
+            1.0,
+            0.0,
+        )
+        deadline = time.monotonic() + 1.0
+        while worker.snapshot().jpeg_sequence is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        snapshot = worker.snapshot()
+    finally:
+        worker.stop()
+        worker.join(timeout=1.0)
 
     assert packets[0].frame_bgr.shape == (50, 100, 3)
+    assert snapshot.jpeg_sequence is not None
     assert (snapshot.frame_width, snapshot.frame_height) == (100, 50)
     assert snapshot.debug_detections[0]["center_x_px"] == 20.0
     assert snapshot.debug_detections[0]["center_y_px"] == 20.0
@@ -154,6 +165,147 @@ def test_cropped_detector_debug_uses_roi_local_preview_coordinates() -> None:
     translated, source_width, source_height = cycle_detections[0]
     assert translated[0].center_px.tolist() == [70.0, 40.0]
     assert (source_width, source_height) == (200, 100)
+
+
+def test_preview_encoder_is_async_latest_only_and_keeps_overlay_aligned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    release_second = threading.Event()
+    encoded_values: list[int] = []
+
+    def blocking_encode(
+        _extension: str,
+        frame: np.ndarray,
+        _options: list[int],
+    ) -> tuple[bool, np.ndarray]:
+        value = int(frame[0, 0, 0])
+        encoded_values.append(value)
+        if len(encoded_values) == 1:
+            first_started.set()
+            assert release_first.wait(timeout=1.0)
+        else:
+            second_started.set()
+            assert release_second.wait(timeout=1.0)
+        return True, np.frombuffer(f"jpeg-{value}".encode(), dtype=np.uint8)
+
+    class FrameValueDetector:
+        def detect(self, packet: object) -> list[TagDetection]:
+            value = int(packet.frame_bgr[0, 0, 0])
+            return [
+                TagDetection(
+                    family="tagStandard41h12",
+                    tag_id=value,
+                    corners_px=np.array(
+                        [[1, 1], [11, 1], [11, 11], [1, 11]], dtype=float
+                    ),
+                    center_px=np.array([6, 6], dtype=float),
+                    hamming=0,
+                    decision_margin=80.0,
+                    captured_at_s=float(value),
+                )
+            ]
+
+    monkeypatch.setattr(monitoring.cv2, "imencode", blocking_encode)
+    worker = monitoring.CameraWorker(
+        CameraConfig("cam-a", "Camera A", "Kho", "0"),
+        event_cooldown_s=10.0,
+        presence_callback=None,
+        audit_callback=None,
+    )
+    worker.add_preview_client(1)
+    worker._preview_thread.start()
+    try:
+        worker._process_one_frame(
+            FrameValueDetector(), np.full((20, 30, 3), 1, np.uint8), 1.0, 1, 1.0, 1.0
+        )
+        assert first_started.wait(timeout=1.0)
+
+        worker._process_one_frame(
+            FrameValueDetector(), np.full((20, 30, 3), 2, np.uint8), 2.0, 2, 1.0, 2.0
+        )
+        latest = worker._process_one_frame(
+            FrameValueDetector(), np.full((20, 30, 3), 3, np.uint8), 3.0, 3, 1.0, 3.0
+        )
+        worker._update_snapshot(last_frame_at=99.0)
+        assert latest.detected == ({"id": 3, "margin": 80.0},)
+        latest_processed_at = latest.last_processed_frame_at
+
+        release_first.set()
+        assert second_started.wait(timeout=1.0)
+        first_preview = worker.snapshot()
+        assert encoded_values == [1, 3]
+        assert first_preview.jpeg == b"jpeg-1"
+        assert first_preview.detected == ({"id": 3, "margin": 80.0},)
+        assert first_preview.debug_detections[0]["id"] == 1
+        assert first_preview.last_processed_frame_at == latest_processed_at
+        assert first_preview.last_frame_at == 99.0
+        first_jpeg_sequence = first_preview.jpeg_sequence
+        assert first_jpeg_sequence is not None
+
+        release_second.set()
+        deadline = time.monotonic() + 1.0
+        while worker.snapshot().jpeg == b"jpeg-1" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        latest_preview = worker.snapshot()
+        assert latest_preview.jpeg == b"jpeg-3"
+        assert latest_preview.debug_detections[0]["id"] == 3
+        assert latest_preview.jpeg_sequence is not None
+        assert latest_preview.jpeg_sequence > first_jpeg_sequence
+
+        worker.add_preview_client(-1)
+        cleared = worker.snapshot()
+        assert cleared.jpeg is None
+        assert cleared.jpeg_sequence is None
+        assert cleared.jpeg_published_at is None
+        assert cleared.debug_detections == ()
+        assert (cleared.frame_width, cleared.frame_height) == (0, 0)
+    finally:
+        release_first.set()
+        release_second.set()
+        worker.stop()
+        worker.join(timeout=1.0)
+
+    assert not worker._preview_thread.is_alive()
+
+
+def test_worker_does_not_encode_preview_without_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encode_calls = 0
+
+    def unexpected_encode(*_args: object, **_kwargs: object) -> tuple[bool, np.ndarray]:
+        nonlocal encode_calls
+        encode_calls += 1
+        return True, np.zeros(1, dtype=np.uint8)
+
+    class EmptyDetector:
+        def detect(self, _packet: object) -> list[TagDetection]:
+            return []
+
+    monkeypatch.setattr(monitoring.cv2, "imencode", unexpected_encode)
+    worker = monitoring.CameraWorker(
+        CameraConfig("cam-a", "Camera A", "Kho", "0"),
+        event_cooldown_s=10.0,
+        presence_callback=None,
+        audit_callback=None,
+    )
+    worker._preview_thread.start()
+    try:
+        snapshot = worker._process_one_frame(
+            EmptyDetector(), np.zeros((20, 30, 3), np.uint8), 1.0, 1, 1.0, 1.0
+        )
+        time.sleep(0.05)
+        assert snapshot.state == "online"
+        assert encode_calls == 0
+        assert worker.performance()["jpeg_latency_ms"] is None
+    finally:
+        worker.stop()
+        worker.join(timeout=1.0)
+
+    assert not worker._preview_thread.is_alive()
 
 
 @pytest.mark.parametrize(
@@ -593,16 +745,28 @@ class TestMonitoringConfig:
             audit_callback=None,
             processing_retry_delay_s=0.001,
         )
+        connection_generation = worker._begin_connection()
         process_thread = threading.Thread(target=worker._process_frames)
         process_thread.start()
         try:
             with worker._frame_ready:
-                worker._latest_frame = (np.zeros((48, 64, 3), dtype=np.uint8), 0.0, 1)
+                worker._latest_frame = (
+                    np.zeros((48, 64, 3), dtype=np.uint8),
+                    0.0,
+                    1,
+                    connection_generation,
+                )
                 worker._frame_ready.notify()
             assert failed.wait(timeout=1)
+            assert worker._connection_generation == connection_generation
 
             with worker._frame_ready:
-                worker._latest_frame = (np.zeros((48, 64, 3), dtype=np.uint8), 0.1, 2)
+                worker._latest_frame = (
+                    np.zeros((48, 64, 3), dtype=np.uint8),
+                    0.1,
+                    2,
+                    connection_generation,
+                )
                 worker._frame_ready.notify()
             assert recovered.wait(timeout=1)
             assert process_thread.is_alive()
@@ -907,6 +1071,170 @@ class TestTagPresenceIndex:
 
 
 class TestWebUi:
+    def test_mjpeg_stream_sends_each_jpeg_sequence_once(self) -> None:
+        snapshots = [
+            CameraSnapshot(
+                b"jpeg-one",
+                (),
+                10.0,
+                1.0,
+                "online",
+                None,
+                jpeg_sequence=41,
+            ),
+            CameraSnapshot(
+                b"jpeg-one",
+                (),
+                11.0,
+                1.0,
+                "online",
+                None,
+                jpeg_sequence=41,
+            ),
+            CameraSnapshot(
+                b"jpeg-two",
+                (),
+                11.0,
+                1.0,
+                "online",
+                None,
+                jpeg_sequence=42,
+            ),
+        ]
+        preview_client_deltas: list[int] = []
+
+        class StreamApplication:
+            @staticmethod
+            def authorized(_cookie: str | None) -> bool:
+                return True
+
+            @staticmethod
+            def add_preview_client(_camera_id: str, delta: int) -> bool:
+                preview_client_deltas.append(delta)
+                return True
+
+            @staticmethod
+            def snapshot_for(_camera_id: str) -> CameraSnapshot | None:
+                return snapshots.pop(0) if snapshots else None
+
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(StreamApplication()),  # type: ignore[arg-type]
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urlopen(
+                f"http://127.0.0.1:{server.server_port}/api/cameras/cam-a/stream.mjpg",
+                timeout=3,
+            ) as response:
+                body = response.read()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        assert body.count(b"Content-Type: image/jpeg") == 2
+        assert body.count(b"jpeg-one") == 1
+        assert body.count(b"jpeg-two") == 1
+        assert preview_client_deltas == [1, -1]
+
+    def test_record_cycle_checks_every_duplicate_detection_within_tag_roi(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        payload = _slot_config()
+        payload["slots"][0]["views"][0].update(
+            {"roi_x": 0.5, "roi_y": 0.0, "roi_width": 0.5, "roi_height": 1.0}
+        )
+        save_monitoring_config(config_path, monitoring_config_from_mapping(payload))
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        outside_roi = TagDetection(
+            family="tag36h11",
+            tag_id=4,
+            corners_px=np.array([[5, 5], [15, 5], [15, 15], [5, 15]], dtype=float),
+            center_px=np.array([10, 10], dtype=float),
+            hamming=0,
+            decision_margin=40.0,
+            captured_at_s=1.0,
+        )
+        inside_roi = TagDetection(
+            family="tag36h11",
+            tag_id=4,
+            corners_px=np.array([[70, 30], [90, 30], [90, 50], [70, 50]], dtype=float),
+            center_px=np.array([80, 40], dtype=float),
+            hamming=0,
+            decision_margin=91.0,
+            captured_at_s=2.0,
+        )
+        try:
+            application._record_cycle(
+                application.manager.config.cameras[0],
+                [outside_roi, inside_roi],
+                processed_at=3.0,
+                sequence=1,
+                frame_width=100,
+                frame_height=100,
+            )
+
+            observation = application.slot_engine._evidence["A01"]["gate-a"]  # noqa: SLF001
+            assert observation.visible
+            assert observation.decision_margin == 91.0
+            assert observation.pixel_size == 20.0
+            assert observation.captured_at == 2.0
+        finally:
+            application.close()
+
+    def test_record_cycle_indexes_each_detection_tag_id_once(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        class CountingDetection:
+            def __init__(self, tag_id: int) -> None:
+                self._tag_id = tag_id
+                self.tag_id_reads = 0
+
+            @property
+            def tag_id(self) -> int:
+                self.tag_id_reads += 1
+                return self._tag_id
+
+        slot_count = 12
+        config_path = tmp_path / "monitoring.toml"
+        payload = {
+            "schema_version": 2,
+            "warehouse": {"rows": 1, "columns": slot_count, "start_tag_id": 0},
+            "cameras": [_camera_payload()],
+            "slots": [
+                {
+                    "id": f"A{column:02d}",
+                    "row": 1,
+                    "column": column,
+                    "tag_id": column - 1,
+                    "views": [{"camera_id": "gate-a"}],
+                }
+                for column in range(1, slot_count + 1)
+            ],
+        }
+        save_monitoring_config(config_path, monitoring_config_from_mapping(payload))
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        detections = [CountingDetection(100 + index) for index in range(slot_count)]
+        try:
+            application._record_cycle(  # type: ignore[arg-type]
+                application.manager.config.cameras[0], detections, 1.0, 1
+            )
+
+            assert sum(detection.tag_id_reads for detection in detections) == len(detections)
+        finally:
+            application.close()
+
     def test_warehouse_status_reports_age_only_for_confirmed_empty_slots(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:
@@ -1139,7 +1467,7 @@ class TestWebUi:
             application.close()
 
     def test_metrics_excludes_camera_source_and_reports_writer_health(
-        self, tmp_path: pathlib.Path
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:
         config_path = tmp_path / "monitoring.toml"
         save_monitoring_config(
@@ -1152,6 +1480,24 @@ class TestWebUi:
             database_path=tmp_path / "warehouse.db",
         )
         try:
+            legacy_status = application.manager.status()[0]
+            legacy_status["source"] = "rtsp://admin:secret@example.invalid/stream"
+            for key in (
+                "capture_fps",
+                "processing_fps",
+                "detector_latency_ms",
+                "pipeline_latency_ms",
+                "jpeg_latency_ms",
+                "captured_frames",
+                "processed_frames",
+                "skipped_frames",
+                "frame_bytes",
+                "preview_clients",
+                "configured_fps",
+            ):
+                legacy_status.pop(key, None)
+            monkeypatch.setattr(application.manager, "status", lambda: [legacy_status])
+
             metrics = application.metrics()
 
             assert {
@@ -1162,14 +1508,60 @@ class TestWebUi:
                 "last_write_error",
             } <= set(metrics)
             assert "source" not in json.dumps(metrics)
-            assert metrics["cameras"] == [
-                {
-                    **metrics["cameras"][0],
-                    "state": "disabled",
-                    "capture_fps": None,
-                    "processing_fps": 0.0,
-                }
-            ]
+            camera_metrics = metrics["cameras"][0]
+            assert camera_metrics["state"] == "disabled"
+            assert camera_metrics["capture_fps"] is None
+            assert camera_metrics["processing_fps"] == 0.0
+            assert camera_metrics["detector_latency_ms"] is None
+            assert camera_metrics["pipeline_latency_ms"] is None
+            assert camera_metrics["jpeg_latency_ms"] is None
+            assert camera_metrics["captured_frames"] == 0
+            assert camera_metrics["processed_frames"] == 0
+            assert camera_metrics["skipped_frames"] == 0
+            assert camera_metrics["frame_bytes"] == 0
+            assert camera_metrics["preview_clients"] == 0
+            assert camera_metrics["configured_fps"] is None
+        finally:
+            application.close()
+
+    def test_metrics_forwards_camera_pipeline_performance(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(
+            config_path,
+            monitoring_config_from_mapping(_slot_config()),
+        )
+        application = WebUiApplication(
+            config_path,
+            "test-token-is-long-enough",
+            database_path=tmp_path / "warehouse.db",
+        )
+        try:
+            camera_status = application.manager.status()[0]
+            performance = {
+                "capture_fps": 24.8,
+                "processing_fps": 14.9,
+                "detector_latency_ms": 18.25,
+                "pipeline_latency_ms": 21.5,
+                "jpeg_latency_ms": 3.75,
+                "captured_frames": 1200,
+                "processed_frames": 750,
+                "skipped_frames": 450,
+                "frame_bytes": 8_294_400,
+                "preview_clients": 2,
+                "configured_fps": 25,
+            }
+            camera_status.update(performance)
+            camera_status["source"] = "rtsp://admin:secret@example.invalid/stream"
+            monkeypatch.setattr(application.manager, "status", lambda: [camera_status])
+
+            metrics = application.metrics()
+
+            assert "secret" not in json.dumps(metrics)
+            assert {
+                key: metrics["cameras"][0][key] for key in performance
+            } == performance
         finally:
             application.close()
 

@@ -140,16 +140,25 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("X-Frame-Options", "DENY")
                 self.end_headers()
-                last_frame_at: float | None = None
+                last_jpeg_sequence: int | None = None
+                last_legacy_jpeg: bytes | None = None
                 while True:
                     snapshot = application.snapshot_for(camera_id)
                     if snapshot is None:
                         return
-                    if snapshot.jpeg is None or snapshot.last_frame_at == last_frame_at:
+                    jpeg = snapshot.jpeg
+                    if jpeg is None:
                         time.sleep(0.02)
                         continue
-                    jpeg = snapshot.jpeg
-                    last_frame_at = snapshot.last_frame_at
+                    if snapshot.jpeg_sequence is not None:
+                        if snapshot.jpeg_sequence == last_jpeg_sequence:
+                            time.sleep(0.02)
+                            continue
+                    elif jpeg is last_legacy_jpeg:
+                        time.sleep(0.02)
+                        continue
+                    last_jpeg_sequence = snapshot.jpeg_sequence
+                    last_legacy_jpeg = jpeg
                     self.wfile.write(b"--" + boundary + b"\r\n")
                     self.wfile.write(b"Content-Type: image/jpeg\r\n")
                     self.wfile.write(
