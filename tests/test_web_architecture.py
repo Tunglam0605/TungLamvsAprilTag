@@ -287,12 +287,12 @@ def test_camera_image_profile_uses_progressive_disclosure() -> None:
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
     source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
 
-    assert 'id="cameraCustomProfile"' in page
-    assert 'aria-controls="cameraProfileSettings"' in page
-    assert 'id="cameraProfileSettings" class="profile-settings" hidden' in page
+    assert 'id="cameraAutomaticSetup"' in page
+    assert 'aria-controls="cameraManualSettings"' in page
+    assert 'id="cameraManualSettings" class="camera-manual-settings" hidden' in page
     assert 'resolution_mode: "auto"' in source
-    assert 'this.profileSettings.hidden = !custom;' in source
-    assert 'this.customProfileToggle.setAttribute("aria-expanded", String(custom));' in source
+    assert 'this.manualSettings.hidden = automatic;' in source
+    assert 'this.setupModeToggle.setAttribute("aria-expanded", String(!automatic));' in source
 
 
 def test_camera_performance_mode_uses_progressive_disclosure() -> None:
@@ -300,19 +300,16 @@ def test_camera_performance_mode_uses_progressive_disclosure() -> None:
     source = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
     translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
 
-    assert 'id="cameraAutomaticPerformance"' in page
-    assert 'aria-controls="cameraAutomaticPerformanceSettings cameraPerformanceSettings"' in page
-    assert 'id="cameraAutomaticPerformanceSettings" class="performance-advanced"' in page
-    assert 'data-i18n="automaticLimits"' in page
-    assert 'id="cameraPerformanceSettings" class="profile-settings" hidden' in page
+    assert 'id="cameraAutomaticSetup"' in page
+    assert 'aria-controls="cameraManualSettings"' in page
+    assert 'data-i18n="automaticSetup"' in page
     assert 'id="cameraDetectorMaxWidth"' in page
     assert 'id="cameraDetectorMaxWidth" type="number" min="320" max="3840"' in page
     assert 'id="cameraMinimumTagEdge"' in page
     assert 'performance_mode: "auto"' in source
     assert 'detector_max_width: 1280' in source
-    assert 'this.automaticPerformanceSettings.hidden = !automatic;' in source
-    assert 'this.performanceSettings.hidden = automatic;' in source
-    assert 'performance_mode: automaticPerformance ? "auto" : "manual"' in source
+    assert 'this.manualSettings.hidden = automatic;' in source
+    assert 'performance_mode: automaticSetup ? "auto" : "manual"' in source
     assert 'detector_max_width: Number(' in source
     assert 'minimum_working_tag_edge_px: Number(' in source
     assert "detectorWorkWidth:" in translations

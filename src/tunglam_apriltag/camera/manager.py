@@ -28,7 +28,12 @@ from tunglam_apriltag.camera.adaptive_performance import (
 from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.factory import make_camera_source
 from tunglam_apriltag.camera.health import FrameHealth, runtime_state
-from tunglam_apriltag.camera.models import CameraConfig, CameraSnapshot, CameraWorkerHealth
+from tunglam_apriltag.camera.models import (
+    CameraConfig,
+    CameraSnapshot,
+    CameraWorkerHealth,
+    ROIRegion,
+)
 from tunglam_apriltag.compat.toml import load as load_toml
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.detection.families import (
@@ -280,6 +285,15 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                     "width": camera.roi_width,
                     "height": camera.roi_height,
                 },
+                "rois": [
+                    {
+                        "x": roi.x,
+                        "y": roi.y,
+                        "width": roi.width,
+                        "height": roi.height,
+                    }
+                    for roi in camera.rois
+                ],
             }
             for camera in config.cameras
         ],
@@ -404,6 +418,13 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
     )
     if roi_x + roi_width > 1.0 + 1e-9 or roi_y + roi_height > 1.0 + 1e-9:
         raise ValueError("camera.roi must stay inside the source frame")
+    rois_raw = value.get("rois", [])
+    if rois_raw:
+        if not isinstance(rois_raw, list):
+            raise ValueError("camera.rois must be an array of ROI objects")
+        rois = tuple(_roi_from_mapping(item) for item in rois_raw)
+    else:
+        rois = ()
     return CameraConfig(
         camera_id=camera_id,
         label=label,
@@ -435,10 +456,26 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         roi_y=roi_y,
         roi_width=roi_width,
         roi_height=roi_height,
+        rois=rois,
         performance_mode=performance_mode,
         detector_initial_width=detector_initial_width,
         minimum_working_tag_edge_px=minimum_working_tag_edge_px,
     )
+
+
+def _roi_from_mapping(value: Any) -> ROIRegion:
+    """Parse one normalised ROI region from API/TOML input."""
+    if not isinstance(value, Mapping):
+        raise ValueError("camera.rois entries must be objects")
+    roi = ROIRegion(
+        x=_number(value.get("x", 0.0), "camera.roi.x", minimum=0.0, maximum=1.0),
+        y=_number(value.get("y", 0.0), "camera.roi.y", minimum=0.0, maximum=1.0),
+        width=_number(value.get("width", 1.0), "camera.roi.width", minimum=0.001, maximum=1.0),
+        height=_number(value.get("height", 1.0), "camera.roi.height", minimum=0.001, maximum=1.0),
+    )
+    if roi.x + roi.width > 1.0 + 1e-9 or roi.y + roi.height > 1.0 + 1e-9:
+        raise ValueError("camera.rois entry must stay inside the source frame")
+    return roi
 
 
 def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
@@ -694,6 +731,17 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"roi_height = {camera.roi_height}",
             ]
         )
+        for roi in camera.rois:
+            lines.extend(
+                [
+                    "",
+                    "[[cameras.rois]]",
+                    f"x = {roi.x}",
+                    f"y = {roi.y}",
+                    f"width = {roi.width}",
+                    f"height = {roi.height}",
+                ]
+            )
     for slot in config.slots:
         lines.extend(
             [
@@ -1065,12 +1113,31 @@ class CameraWorker:
         decision: CameraPerformanceDecision,
         plan: PerformancePlan,
     ) -> None:
+        if decision.reason == "manual_override":
+            state = "manual"
+        elif decision.reason in {"tag_edge_guard", "tag_edge_limited"}:
+            state = "quality_limited"
+        elif decision.reason in {
+            "awaiting_runtime_evidence",
+            "dimension_bootstrap",
+            "hysteresis_latency_high",
+            "hysteresis_latency_low",
+            "pending_application",
+        }:
+            state = "warming"
+        else:
+            state = "balanced"
         with self._performance_lock:
             self._requested_detector_threads = decision.threads
             self._requested_quad_decimate = decision.quad_decimate
             self._detector_thread_budget = plan.effective_thread_budget
             self._derived_detector_thread_budget = plan.derived_thread_budget
             self._allocated_detector_threads = plan.allocated_threads
+            self._tag_edge_guard_satisfied = decision.tag_edge_guard_satisfied
+            self._minimum_work_tag_edge_px = decision.minimum_work_tag_edge_px
+            self._dimension_quad_decimate = decision.dimension_quad_decimate
+            self._adaptive_state = state
+            self._adaptive_reason = decision.reason
 
     def _detector_configuration(self) -> tuple[int, float]:
         with self._performance_lock:
@@ -1493,37 +1560,55 @@ class CameraWorker:
             with self._generation_lock:
                 connection_generation = self._connection_generation
         processed_at = time.time()
-        x0, y0, x1, y1 = self.config.roi_bounds(frame.shape)
-        processed_frame = frame[y0:y1, x0:x1]
-        roi_height, roi_width = processed_frame.shape[:2]
-        packet = FramePacket(
-            frame_bgr=processed_frame,
-            captured_at_s=captured_at_s,
-            sequence=sequence,
-        )
+        detector_rois = self.config.detector_rois()
+        multi_roi = len(detector_rois) > 1
+        combined_detections: list[TagDetection] = []
+        preview_patches: list[tuple[np.ndarray, int, int]] = []
         detector_started = time.perf_counter()
-        raw_detections = detector.detect(packet)
+        for roi in detector_rois:
+            x0, y0, x1, y1 = roi.bounds(frame.shape)
+            patch = frame[y0:y1, x0:x1]
+            preview_patches.append((patch, x0, y0))
+            packet = FramePacket(
+                frame_bgr=patch,
+                captured_at_s=captured_at_s,
+                sequence=sequence,
+            )
+            raw = detector.detect(packet)
+            combined_detections.extend(
+                _translate_detection(detection, x0, y0)
+                for detection in raw
+                if self.config.detects(detection.tag_id)
+            )
         detector_latency_ms = (time.perf_counter() - detector_started) * 1000.0
         self._record_stage_latencies(detector_latency_ms, None)
+        # Geometry evidence uses the largest ROI (or full frame when the
+        # detector covers the whole source).
+        largest_patch, _, _ = max(
+            preview_patches,
+            key=lambda item: item[0].shape[0] * item[0].shape[1],
+        )
+        roi_height, roi_width = largest_patch.shape[:2]
         self._record_detector_geometry(roi_width, roi_height)
-        self._record_tag_edge_evidence(raw_detections)
-        detections = [
-            _translate_detection(detection, x0, y0)
-            for detection in raw_detections
-            if self.config.detects(detection.tag_id)
-        ]
+        self._record_tag_edge_evidence(combined_detections)
+        detections = list(combined_detections)
         accepted_detections = [
             detection for detection in detections if self.config.accepts(detection.tag_id)
         ]
         preview_requested = self._has_preview_clients()
+        if multi_roi or not preview_patches:
+            preview_patch = frame
+            preview_offset_x, preview_offset_y = 0, 0
+        else:
+            preview_patch, preview_offset_x, preview_offset_y = preview_patches[0]
         debug_detections = (
             tuple(
                 _debug_detection_summary(
                     detection,
-                    frame_width=processed_frame.shape[1],
-                    frame_height=processed_frame.shape[0],
-                    x_offset=x0,
-                    y_offset=y0,
+                    frame_width=preview_patch.shape[1],
+                    frame_height=preview_patch.shape[0],
+                    x_offset=preview_offset_x,
+                    y_offset=preview_offset_y,
                 )
                 for detection in detections
             )
@@ -1571,7 +1656,7 @@ class CameraWorker:
             if preview_requested:
                 self._queue_preview_for_generation(
                     connection_generation,
-                    processed_frame,
+                    preview_patch,
                     debug_detections,
                 )
             return snapshot
@@ -1748,7 +1833,10 @@ def _minimum_tag_edge_px(detections: list[TagDetection]) -> float | None:
 
 def _initial_auto_quad_decimate(config: CameraConfig, source_width: int) -> float:
     """Choose the configured detector work-width ceiling without changing capture."""
-    required = max(1, round(source_width * config.roi_width)) / config.detector_initial_width
+    required = (
+        max(1, round(source_width * config.detector_max_roi_width_ratio()))
+        / config.detector_initial_width
+    )
     return next(
         (value for value in SUPPORTED_QUAD_DECIMATES if value >= required),
         SUPPORTED_QUAD_DECIMATES[-1],
@@ -1763,8 +1851,9 @@ def _detector_thread_allocations(config: MonitoringConfig) -> dict[str, int]:
             source_width=camera.width,
             source_height=camera.height,
             target_fps=camera.fps,
-            roi_width_ratio=camera.roi_width,
-            roi_height_ratio=camera.roi_height,
+            roi_width_ratio=camera.detector_max_roi_width_ratio(),
+            roi_height_ratio=camera.detector_max_roi_height_ratio(),
+            roi_area_ratio=camera.detector_roi_area(),
             current_threads=camera.threads,
             current_quad_decimate=(
                 camera.quad_decimate
@@ -1812,6 +1901,10 @@ class CameraMonitorManager:
         # them to the newly created worker instead of leaving its JPEG output
         # disabled until the user refreshes the page.
         self._preview_clients: dict[str, int] = {}
+        self._performance_controller = AdaptivePerformanceController(
+            maximum_threads_per_camera=4,
+        )
+        self._last_performance_plan_at = 0.0
         self._supervisor_stop = threading.Event()
         self._supervisor_thread: threading.Thread | None = None
 
@@ -1855,6 +1948,7 @@ class CameraMonitorManager:
                     name="apriltag-camera-supervisor",
                 )
                 self._supervisor_thread.start()
+        self._apply_performance_plan()
 
     def replace_config(self, config: MonitoringConfig) -> None:
         """Apply camera changes without interrupting unchanged workers."""
@@ -1990,7 +2084,67 @@ class CameraMonitorManager:
     def _supervise(self) -> None:
         """Restart failed/stale workers without relying on a browser status poll."""
         while not self._supervisor_stop.wait(timeout=0.25):
+            if time.monotonic() - self._last_performance_plan_at >= 1.0:
+                self._apply_performance_plan()
             self._restart_unhealthy_workers()
+
+    def _apply_performance_plan(self) -> None:
+        """Apply one host-wide adaptive detector plan to live workers."""
+        with self._lock:
+            config_by_id = {camera.camera_id: camera for camera in self._config.cameras}
+            workers = dict(self._workers)
+        profiles: list[CameraPerformanceProfile] = []
+        for camera_id, worker in workers.items():
+            camera = config_by_id.get(camera_id)
+            if camera is None or not camera.enabled:
+                continue
+            snapshot_for_worker = getattr(worker, "snapshot", None)
+            performance_for_worker = getattr(worker, "performance", None)
+            apply_plan = getattr(worker, "apply_performance_plan", None)
+            if not (
+                callable(snapshot_for_worker)
+                and callable(performance_for_worker)
+                and callable(apply_plan)
+            ):
+                continue
+            snapshot = snapshot_for_worker()
+            performance = performance_for_worker()
+            profiles.append(
+                CameraPerformanceProfile(
+                    camera_id=camera_id,
+                    source_width=snapshot.source_width or camera.width,
+                    source_height=snapshot.source_height or camera.height,
+                    target_fps=camera.fps,
+                    roi_width_ratio=camera.detector_max_roi_width_ratio(),
+                    roi_height_ratio=camera.detector_max_roi_height_ratio(),
+                    roi_area_ratio=camera.detector_roi_area(),
+                    current_threads=max(1, int(performance["effective_detector_threads"] or 1)),
+                    current_quad_decimate=float(
+                        performance["effective_quad_decimate"] or 1.0
+                    ),
+                    observed_detector_latency_ms=performance["detector_latency_ms"],
+                    observed_minimum_tag_edge_px=performance["minimum_observed_tag_edge_px"],
+                    detector_max_width=camera.detector_max_width,
+                    minimum_working_tag_edge_px=camera.minimum_working_tag_edge_px,
+                    manual_threads=camera.threads if camera.performance_mode == "manual" else None,
+                    manual_quad_decimate=(
+                        camera.quad_decimate if camera.performance_mode == "manual" else None
+                    ),
+                )
+            )
+        if not profiles:
+            return
+        try:
+            plan = self._performance_controller.plan(profiles)
+        except (TypeError, ValueError) as exc:
+            LOGGER.warning("Could not plan adaptive detector performance: %s", exc)
+            return
+        for decision in plan.decisions:
+            worker = workers.get(decision.camera_id)
+            apply_plan = getattr(worker, "apply_performance_plan", None)
+            if callable(apply_plan):
+                apply_plan(decision, plan)
+        self._last_performance_plan_at = time.monotonic()
 
     def _restart_unhealthy_workers(self) -> None:
         with self._lock:
@@ -2143,6 +2297,62 @@ class CameraMonitorManager:
         with self._lock:
             worker = self._workers.get(camera_id)
         return worker.snapshot() if worker is not None else None
+
+    def scan_camera(self, camera_id: str) -> list[dict[str, Any]]:
+        """One-shot full-frame scan: return tag centres/corners for ROI setup.
+
+        Opens a temporary FFmpeg source at the camera's configured resolution,
+        reads a fresh frame, and runs the detector at full quality (decimate
+        1.0) so the WebUI can propose tight detector ROIs around each tag.
+        """
+        with self._lock:
+            camera = next(
+                (item for item in self._config.cameras if item.camera_id == camera_id),
+                None,
+            )
+        if camera is None or not camera.enabled:
+            return []
+        detector = AprilTagDetector(
+            family=camera.family,
+            threads=camera.threads,
+            quad_decimate=1.0,
+            refine_edges=camera.refine_edges,
+            minimum_decision_margin=10.0,
+        )
+        try:
+            source = make_camera_source(
+                camera.source,
+                width=camera.width,
+                height=camera.height,
+                fps=camera.fps,
+                read_timeout_s=self._config.camera_read_timeout_s,
+                prefer_native_resolution=True,
+            )
+        except (OSError, RuntimeError) as exc:
+            LOGGER.warning("Camera %s scan open failed: %s", camera_id, exc)
+            return []
+        with source:
+            for _attempt in range(3):
+                frame, _at = source.read()
+                if frame is None:
+                    continue
+                packed = FramePacket(frame, time.monotonic(), 0)
+                detections = detector.detect(packed)
+                height, width = frame.shape[:2]
+                return [
+                    {
+                        "tag_id": det.tag_id,
+                        "center": [
+                            float(det.center_px[0]) / max(1, width),
+                            float(det.center_px[1]) / max(1, height),
+                        ],
+                        "width": width,
+                        "height": height,
+                        "margin": round(float(det.decision_margin), 1),
+                    }
+                    for det in detections
+                ]
+        return []
 
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
         with self._lock:

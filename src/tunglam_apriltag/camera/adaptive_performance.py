@@ -29,6 +29,7 @@ class CameraPerformanceProfile:
     enabled: bool = True
     roi_width_ratio: float = 1.0
     roi_height_ratio: float = 1.0
+    roi_area_ratio: float | None = None
     current_threads: int = 1
     current_quad_decimate: float = 1.0
     observed_detector_latency_ms: float | None = None
@@ -47,6 +48,10 @@ class CameraPerformanceProfile:
             raise ValueError("target_fps must be positive")
         if not 0 < self.roi_width_ratio <= 1 or not 0 < self.roi_height_ratio <= 1:
             raise ValueError("ROI ratios must be in (0, 1]")
+        if self.roi_area_ratio is not None and (
+            self.roi_area_ratio <= 0 or not math.isfinite(self.roi_area_ratio)
+        ):
+            raise ValueError("roi_area_ratio must be positive and finite")
         _threads(self.current_threads)
         _decimate(self.current_quad_decimate)
         if self.manual_threads is not None:
@@ -78,7 +83,11 @@ class CameraPerformanceProfile:
 
     @property
     def load(self) -> float:
-        return self.roi_width_px * self.roi_height_px * self.target_fps
+        """Detector workload; multi-ROI cameras use their total covered area."""
+        factor = self.roi_area_ratio if self.roi_area_ratio is not None else (
+            self.roi_width_ratio * self.roi_height_ratio
+        )
+        return self.source_width * self.source_height * factor * self.target_fps
 
 
 @dataclasses.dataclass(frozen=True)

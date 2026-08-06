@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -111,6 +112,37 @@ def test_manager_wires_frozen_detection_state_into_workers(
         assert worker_options[0]["frozen_detection_enabled"] is False
     finally:
         manager.close()
+
+
+def test_manager_applies_one_adaptive_plan_to_live_workers() -> None:
+    class FakeWorker:
+        def __init__(self) -> None:
+            self.applied: list[tuple[object, object]] = []
+
+        def snapshot(self) -> object:
+            return SimpleNamespace(source_width=1920, source_height=1080)
+
+        def performance(self) -> dict[str, object]:
+            return {
+                "effective_detector_threads": 1,
+                "effective_quad_decimate": 1.0,
+                "detector_latency_ms": None,
+                "minimum_observed_tag_edge_px": None,
+            }
+
+        def apply_performance_plan(self, decision: object, plan: object) -> None:
+            self.applied.append((decision, plan))
+
+    manager = monitoring.CameraMonitorManager(_config())
+    worker = FakeWorker()
+    manager._workers = {"gate-a": worker}  # type: ignore[assignment]
+
+    manager._apply_performance_plan()
+
+    assert len(worker.applied) == 1
+    decision, plan = worker.applied[0]
+    assert decision.camera_id == "gate-a"
+    assert plan.allocated_threads >= 1
 
 
 def test_worker_performance_reports_rates_counters_and_ewma_latencies() -> None:

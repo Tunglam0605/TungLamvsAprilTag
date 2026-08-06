@@ -1838,3 +1838,100 @@ class TestWebUi:
             server.server_close()
             thread.join(timeout=2)
             application.close()
+
+
+def test_multi_roi_parse_and_detector_rois() -> None:
+    """A camera with explicit ``rois`` uses them instead of the legacy ROI."""
+    config = monitoring_config_from_mapping(
+        {
+            "schema_version": 1,
+            "cameras": [
+                {
+                    "id": "multi",
+                    "label": "Multi",
+                    "zone": "Kho",
+                    "source": "rtsp://example.invalid/stream1",
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 5,
+                    "enabled": False,
+                    "rois": [
+                        {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.25},
+                        {"x": 0.6, "y": 0.5, "width": 0.2, "height": 0.2},
+                    ],
+                }
+            ],
+        }
+    )
+    camera = config.cameras[0]
+    assert len(camera.rois) == 2
+    assert camera.detector_rois()[0].x == 0.1
+    assert camera.detector_rois()[1].width == 0.2
+    assert camera.detector_roi_area() == pytest.approx(0.3 * 0.25 + 0.2 * 0.2)
+
+
+def test_multi_roi_bounds_and_translation() -> None:
+    """Detector ROIs produce correct pixel bounds and are stable."""
+    camera = CameraConfig(
+        camera_id="multi",
+        label="Multi",
+        zone="Kho",
+        source="0",
+        rois=(
+            monitoring.ROIRegion(0.1, 0.2, 0.3, 0.25),
+            monitoring.ROIRegion(0.6, 0.5, 0.2, 0.2),
+        ),
+    )
+    x0, y0, x1, y1 = camera.detector_rois()[0].bounds((100, 200))
+    assert x0 == 20
+    assert y0 == 20
+    assert x1 == 80
+    assert y1 == 45
+    # Empty rois falls back to full frame.
+    full = CameraConfig(camera_id="f", label="F", zone="Z", source="0")
+    assert len(full.detector_rois()) == 1
+    assert full.detector_rois()[0].width == 1.0
+    assert full.detector_roi_area() == 1.0
+
+
+def test_scan_endpoint_requires_camera_admin_and_extracts_id() -> None:
+    """POST /api/cameras/<id>/scan is guarded and parses the camera id."""
+    from tunglam_apriltag.web.http import make_handler
+
+    class ScanApp:
+        def authorized(self, _cookie: str | None) -> bool:
+            return True
+
+        def camera_authorized(self, _cookie: str | None) -> bool:
+            return True
+
+        def camera_login(self, token: object, ip: str) -> str:
+            del token, ip
+            return "sess"
+
+        def camera_cookie_header(self, _sid: str, *, clear: bool = False) -> str:
+            return "Set-Cookie: cam=1"
+
+        def scan_camera(self, camera_id: str) -> list[dict[str, object]]:
+            assert camera_id == "gate-a"
+            return [{"tag_id": 5, "center": [0.5, 0.5]}]
+
+    app = ScanApp()  # type: ignore[arg-type]
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        request = Request(
+            f"{base_url}/api/cameras/gate-a/scan",
+            method="POST",
+            headers={"Cookie": "cam=1"},
+        )
+        with urlopen(request, timeout=5) as response:
+            assert response.status == 200
+            body = json.loads(response.read())
+            assert body["detections"][0]["tag_id"] == 5
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

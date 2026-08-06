@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tunglam_apriltag.camera.adaptive_performance import (
     AdaptivePerformanceController,
     CameraPerformanceProfile,
@@ -98,3 +100,19 @@ def test_high_latency_requires_consecutive_samples_before_adjusting() -> None:
     assert first.reason == "hysteresis_latency_high"
     assert second.quad_decimate == 1.5
     assert second.reason == "latency_high"
+
+
+def test_load_uses_multi_roi_total_area() -> None:
+    """A multi-ROI camera reports its total covered area for thread budget."""
+    profile = _profile(
+        "multi",
+        source_width=2000,
+        source_height=1000,
+        target_fps=15,
+        roi_width_ratio=1.0,
+        roi_height_ratio=1.0,
+        roi_area_ratio=0.4,  # two 0.2-area ROIs
+    )
+    full = _profile("full", source_width=2000, source_height=1000, target_fps=15)
+    assert profile.load < full.load
+    assert profile.load == pytest.approx(2000 * 1000 * 0.4 * 15)

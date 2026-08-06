@@ -9,6 +9,39 @@ from tunglam_apriltag.detection.families import DEFAULT_TAG_FAMILY
 
 
 @dataclasses.dataclass(frozen=True)
+class ROIRegion:
+    """One normalised detector ROI (0..1 in each axis) inside the source frame."""
+
+    x: float = 0.0
+    y: float = 0.0
+    width: float = 1.0
+    height: float = 1.0
+
+    def __post_init__(self) -> None:
+        for name in ("x", "y", "width", "height"):
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or value < 0.0 or value > 1.0:
+                raise ValueError(f"ROI {name} must be in [0, 1]")
+        if self.width <= 0.0 or self.height <= 0.0:
+            raise ValueError("ROI width and height must be positive")
+
+    def bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
+        """Return safe pixel bounds for this ROI against a frame shape."""
+        height, width = frame_shape[:2]
+        x0 = min(width - 1, max(0, round(self.x * width)))
+        y0 = min(height - 1, max(0, round(self.y * height)))
+        x1 = min(width, max(x0 + 1, round((self.x + self.width) * width)))
+        y1 = min(height, max(y0 + 1, round((self.y + self.height) * height)))
+        return x0, y0, x1, y1
+
+    def area(self) -> float:
+        return self.width * self.height
+
+
+FULL_FRAME_ROI = ROIRegion(0.0, 0.0, 1.0, 1.0)
+
+
+@dataclasses.dataclass(frozen=True)
 class CameraConfig:
     """One independently monitored camera; slot membership is defined by the registry."""
 
@@ -32,6 +65,7 @@ class CameraConfig:
     roi_y: float = 0.0
     roi_width: float = 1.0
     roi_height: float = 1.0
+    rois: tuple[ROIRegion, ...] = ()
     performance_mode: str = "auto"
     detector_initial_width: int = 1280
     minimum_working_tag_edge_px: float = 14.0
@@ -51,14 +85,43 @@ class CameraConfig:
         """Public configuration name; supports older persisted field names."""
         return self.detector_initial_width
 
+    def detector_rois(self) -> tuple[ROIRegion, ...]:
+        """Return the effective detector ROIs; empty means full frame.
+
+        The legacy single-ROI fields (``roi_x/y/width/height``) remain
+        supported: when ``rois`` is empty and the legacy ROI is not the full
+        frame, it is used as the single detector region.
+        """
+        if self.rois:
+            return self.rois
+        if not (
+            self.roi_x == 0.0
+            and self.roi_y == 0.0
+            and self.roi_width == 1.0
+            and self.roi_height == 1.0
+        ):
+            return (ROIRegion(self.roi_x, self.roi_y, self.roi_width, self.roi_height),)
+        return (FULL_FRAME_ROI,)
+
+    def detector_roi_area(self) -> float:
+        """Aggregate normalised work area covered by detector ROIs.
+
+        Overlapping regions deliberately count more than once because the
+        detector processes each region independently.
+        """
+        return sum(roi.area() for roi in self.detector_rois())
+
+    def detector_max_roi_width_ratio(self) -> float:
+        """Widest effective ROI, used to cap detector downsampling."""
+        return max(roi.width for roi in self.detector_rois())
+
+    def detector_max_roi_height_ratio(self) -> float:
+        """Tallest effective ROI, used for runtime geometry reporting."""
+        return max(roi.height for roi in self.detector_rois())
+
     def roi_bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
         """Return safe pixel bounds for this camera's normalised ROI."""
-        height, width = frame_shape[:2]
-        x0 = min(width - 1, max(0, round(self.roi_x * width)))
-        y0 = min(height - 1, max(0, round(self.roi_y * height)))
-        x1 = min(width, max(x0 + 1, round((self.roi_x + self.roi_width) * width)))
-        y1 = min(height, max(y0 + 1, round((self.roi_y + self.roi_height) * height)))
-        return x0, y0, x1, y1
+        return self.detector_rois()[0].bounds(frame_shape)
 
 
 @dataclasses.dataclass(frozen=True)

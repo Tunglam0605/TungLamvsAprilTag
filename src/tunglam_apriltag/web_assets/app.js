@@ -13,6 +13,7 @@ const state = {
   route: "overview",
   overviewMode: "cameras",
   eventFilter: "all",
+  eventTargetsOpen: new Set(),
   connection: {
     attempted: false,
     online: false,
@@ -201,6 +202,10 @@ function renderEvents() {
   const host = document.getElementById("eventList");
   const events = state.status.recent_events || [];
   const groups = groupEvents(events);
+  const currentGroupKeys = new Set(groups.map(eventGroupKey));
+  state.eventTargetsOpen.forEach(key => {
+    if (!currentGroupKeys.has(key)) state.eventTargetsOpen.delete(key);
+  });
   renderEventFilters(groups);
   const visibleGroups = groups.filter(group => eventGroupMatchesFilter(group, state.eventFilter));
   if (!groups.length) {
@@ -254,6 +259,17 @@ function eventGroupSeverity(group) {
 function eventGroupMatchesFilter(group, filter) {
   if (filter === "all") return true;
   if (filter === "camera") return group.events[0].type === "camera";
+  if (filter === "recovery") {
+    return group.events.some(event => event.type === "slot" && event.new_state === "EMPTY");
+  }
+  if (filter === "occupied") {
+    return group.events.some(event => event.type === "slot" && event.new_state === "OCCUPIED");
+  }
+  if (filter === "attention") {
+    return group.events.some(event => (
+      event.type === "slot" && !["EMPTY", "OCCUPIED"].includes(event.new_state)
+    ));
+  }
   return eventGroupSeverity(group) === filter;
 }
 
@@ -279,11 +295,7 @@ function renderEventGroup(group) {
   heading.className = "event-group-heading";
   const severityLabel = document.createElement("span");
   severityLabel.className = "event-severity";
-  severityLabel.textContent = text({
-    attention: "eventSeverityAttention",
-    recovery: "eventSeverityRecovery",
-    info: "eventSeverityInfo",
-  }[severity]);
+  severityLabel.textContent = text(eventCategoryLabel(event, severity));
   const title = document.createElement("h3");
   title.textContent = eventGroupTitle(group);
   heading.append(severityLabel, title);
@@ -325,6 +337,22 @@ function eventGroupTitle(group) {
     });
   }
   return text("eventCameraGroupTitle", {count: group.events.length, state: stateLabel});
+}
+
+function eventCategoryLabel(event, severity) {
+  if (event.type === "slot") {
+    if (event.new_state === "EMPTY") return "eventSeverityEmpty";
+    if (event.new_state === "OCCUPIED") return "eventSeverityOccupied";
+  }
+  return {
+    attention: "eventSeverityAttention",
+    recovery: "eventSeverityRecovery",
+    info: "eventSeverityInfo",
+  }[severity];
+}
+
+function eventGroupKey(group) {
+  return `${group.signature}|${Math.floor(group.occurredAt)}`;
 }
 
 function eventGroupTime(timestamp) {
@@ -372,6 +400,13 @@ function eventTargets(group) {
   if (labels.length === 1) return targetList;
   const details = document.createElement("details");
   details.className = "event-target-details";
+  const key = eventGroupKey(group);
+  details.dataset.eventKey = key;
+  details.open = state.eventTargetsOpen.has(key);
+  details.addEventListener("toggle", () => {
+    if (details.open) state.eventTargetsOpen.add(key);
+    else state.eventTargetsOpen.delete(key);
+  });
   const summary = document.createElement("summary");
   summary.textContent = text(
     group.events[0].type === "slot" ? "eventAffectedSlots" : "eventAffectedCameras",

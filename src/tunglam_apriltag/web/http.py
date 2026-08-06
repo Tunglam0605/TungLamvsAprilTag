@@ -381,6 +381,17 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         ),
                     )
                     return
+                camera_prefix = "/api/cameras/"
+                scan_suffix = "/scan"
+                if path.startswith(camera_prefix) and path.endswith(scan_suffix):
+                    if not self._require_camera_authorized():
+                        return
+                    camera_id = unquote(path[len(camera_prefix) : -len(scan_suffix)])
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"detections": application.scan_camera(camera_id)},
+                    )
+                    return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

@@ -246,6 +246,10 @@ class WebUiApplication:
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         return self.manager.source_jpeg_for(camera_id)
 
+    def scan_camera(self, camera_id: str) -> list[dict[str, object]]:
+        """One-shot full-frame scan for detector ROI setup."""
+        return self.manager.scan_camera(camera_id)
+
     def snapshot_for(self, camera_id: str):
         return self.manager.snapshot_for(camera_id)
 

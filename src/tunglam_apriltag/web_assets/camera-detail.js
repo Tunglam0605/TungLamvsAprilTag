@@ -27,9 +27,9 @@ export class CameraDetail {
     this.navigate = navigate;
     this.cameraId = null;
     this.mode = "idle";
-    this.savedRoi = {...FULL_FRAME};
-    this.draftRoi = {...FULL_FRAME};
-    this.roiBeforeSelection = {...FULL_FRAME};
+    this.savedRois = [this.cloneRoi()];
+    this.draftRois = [this.cloneRoi()];
+    this.roiBeforeSelection = [this.cloneRoi()];
     this.firstPoint = null;
     this.previewRoi = null;
     this.canvas = null;
@@ -37,6 +37,9 @@ export class CameraDetail {
     this.snapshotUrl = null;
     this.wasStreamActive = false;
     this.showingDraft = false;
+    this.scanning = false;
+    this.selectedRoiIndex = null;
+    this.hoverRoiIndex = null;
     this.debugData = null;
     this.debugLoading = false;
     this.debugRequestId = 0;
@@ -50,6 +53,8 @@ export class CameraDetail {
     this.setupButton = document.getElementById("roiSetup");
     this.finishButton = document.getElementById("roiFinish");
     this.resetButton = document.getElementById("roiReset");
+    this.scanButton = document.getElementById("roiScan");
+    this.deleteRoiButton = document.getElementById("roiDelete");
     this.dirtyChip = document.getElementById("roiDirty");
     this.saveButton = document.getElementById("cameraSave");
     this.deleteButton = document.getElementById("deleteCamera");
@@ -61,13 +66,8 @@ export class CameraDetail {
     this.debugToggle = document.getElementById("cameraDebugEnabled");
     this.overlaySetting = document.getElementById("detectionOverlaySetting");
     this.overlayToggle = document.getElementById("cameraDrawDetections");
-    this.customProfileToggle = document.getElementById("cameraCustomProfile");
-    this.profileSettings = document.getElementById("cameraProfileSettings");
-    this.automaticPerformanceToggle = document.getElementById("cameraAutomaticPerformance");
-    this.automaticPerformanceSettings = document.getElementById(
-      "cameraAutomaticPerformanceSettings",
-    );
-    this.performanceSettings = document.getElementById("cameraPerformanceSettings");
+    this.setupModeToggle = document.getElementById("cameraAutomaticSetup");
+    this.manualSettings = document.getElementById("cameraManualSettings");
     this.previewResizeObserver = new ResizeObserver(() => this.renderDetectionOverlay());
     this.previewResizeObserver.observe(this.preview);
 
@@ -76,13 +76,11 @@ export class CameraDetail {
     this.setupButton.addEventListener("click", () => this.beginSelection());
     this.finishButton.addEventListener("click", () => this.finishSelection());
     this.resetButton.addEventListener("click", () => this.resetFullFrame());
+    this.scanButton.addEventListener("click", () => this.scanForTags());
+    this.deleteRoiButton.addEventListener("click", () => this.deleteSelectedRoi());
     this.overlayToggle.addEventListener("change", () => this.toggleDetectionOverlay());
     this.debugToggle.addEventListener("change", () => this.toggleDebug());
-    this.customProfileToggle.addEventListener("change", () => this.toggleProfileSettings());
-    this.automaticPerformanceToggle.addEventListener(
-      "change",
-      () => this.togglePerformanceSettings(),
-    );
+    this.setupModeToggle.addEventListener("change", () => this.toggleSetupSettings());
   }
 
   open(cameraId) {
@@ -119,9 +117,13 @@ export class CameraDetail {
       tag_ids: [],
       discovery_mode: false,
       roi: FULL_FRAME,
+      rois: [],
     };
-    this.savedRoi = this.cloneRoi(value.roi);
-    this.draftRoi = this.cloneRoi(value.roi);
+    const rois = Array.isArray(value.rois) && value.rois.length
+      ? value.rois
+      : [value.roi || FULL_FRAME];
+    this.savedRois = rois.map(roi => this.cloneRoi(roi));
+    this.draftRois = rois.map(roi => this.cloneRoi(roi));
     this.fillForm(value);
     document.getElementById("detailTitle").textContent = isCreating
       ? this.text("newCameraTitle")
@@ -495,11 +497,10 @@ export class CameraDetail {
     document.getElementById("cameraLabel").value = camera.label;
     document.getElementById("cameraZone").value = camera.zone;
     document.getElementById("cameraSource").value = camera.source;
-    this.customProfileToggle.checked = camera.resolution_mode === "manual";
+    this.setupModeToggle.checked = camera.resolution_mode !== "manual"
+      && camera.performance_mode !== "manual";
     document.getElementById("cameraProfile").value = `${camera.width}x${camera.height}`;
-    this.toggleProfileSettings();
     document.getElementById("cameraFps").value = String(camera.fps);
-    this.automaticPerformanceToggle.checked = camera.performance_mode !== "manual";
     document.getElementById("cameraDetectorMaxWidth").value = String(
       camera.detector_initial_width ?? camera.detector_max_width ?? 1280,
     );
@@ -508,7 +509,7 @@ export class CameraDetail {
     );
     document.getElementById("cameraDetectorThreads").value = String(camera.threads || 1);
     document.getElementById("cameraQuadDecimate").value = String(camera.quad_decimate || 1);
-    this.togglePerformanceSettings();
+    this.toggleSetupSettings();
     document.getElementById("cameraEnabled").checked = camera.enabled;
   }
 
@@ -532,8 +533,11 @@ export class CameraDetail {
       this.setConfig(savedConfig);
       this.cameraId = item.id;
       const saved = savedConfig.cameras.find(camera => camera.id === item.id);
-      this.savedRoi = this.cloneRoi(saved.roi);
-      this.draftRoi = this.cloneRoi(saved.roi);
+      const savedRois = Array.isArray(saved.rois) && saved.rois.length
+        ? saved.rois
+        : [saved.roi || FULL_FRAME];
+      this.savedRois = savedRois.map(roi => this.cloneRoi(roi));
+      this.draftRois = savedRois.map(roi => this.cloneRoi(roi));
       this.showingDraft = false;
       this.wasStreamActive = false;
       this.streams.reload(this.preview, item.id);
@@ -572,29 +576,22 @@ export class CameraDetail {
     }
   }
 
-  toggleProfileSettings() {
-    const custom = this.customProfileToggle.checked;
-    this.profileSettings.hidden = !custom;
-    this.customProfileToggle.setAttribute("aria-expanded", String(custom));
-  }
-
-  togglePerformanceSettings() {
-    const automatic = this.automaticPerformanceToggle.checked;
-    this.automaticPerformanceSettings.hidden = !automatic;
-    this.performanceSettings.hidden = automatic;
-    this.automaticPerformanceToggle.setAttribute("aria-expanded", String(!automatic));
+  toggleSetupSettings() {
+    const automatic = this.setupModeToggle.checked;
+    this.manualSettings.hidden = automatic;
+    this.setupModeToggle.setAttribute("aria-expanded", String(!automatic));
   }
 
   cameraFromForm() {
     const config = this.getConfig();
     const previous = config.cameras.find(camera => camera.id === this.cameraId);
     const label = document.getElementById("cameraLabel").value.trim();
-    const resolutionMode = this.customProfileToggle.checked ? "manual" : "auto";
+    const automaticSetup = this.setupModeToggle.checked;
+    const resolutionMode = automaticSetup ? "auto" : "manual";
     const [width, height] = resolutionMode === "manual"
       ? document.getElementById("cameraProfile").value.split("x").map(Number)
       : [3840, 2160];
     const id = previous?.id || this.uniqueCameraId(label);
-    const automaticPerformance = this.automaticPerformanceToggle.checked;
     return {
       id,
       label,
@@ -612,7 +609,7 @@ export class CameraDetail {
       // A warehouse has one printed tag family. Prefer its selected family so
       // newly added cameras and edits stay aligned with the warehouse default.
       family: config.warehouse?.family || previous?.family || "tagStandard41h12",
-      performance_mode: automaticPerformance ? "auto" : "manual",
+      performance_mode: automaticSetup ? "auto" : "manual",
       detector_max_width: Number(
         document.getElementById("cameraDetectorMaxWidth").value,
       ),
@@ -623,7 +620,8 @@ export class CameraDetail {
       quad_decimate: Number(document.getElementById("cameraQuadDecimate").value),
       refine_edges: previous?.refine_edges || false,
       minimum_decision_margin: previous?.minimum_decision_margin ?? 35,
-      roi: this.cloneRoi(this.draftRoi),
+      roi: this.cloneRoi(this.draftRois[0] || FULL_FRAME),
+      rois: this.draftRois.map(roi => this.cloneRoi(roi)),
     };
   }
 
@@ -663,7 +661,16 @@ export class CameraDetail {
       this.wasStreamActive = this.wasStreamActive
         || this.streams.isActive(this.preview, this.cameraId);
       this.streams.setActive(this.preview, this.cameraId, false);
-      this.roiBeforeSelection = this.cloneRoi(this.draftRoi);
+      this.roiBeforeSelection = this.draftRois.map(roi => this.cloneRoi(roi));
+      // The legacy default is one full-frame ROI.  Replace it with the first
+      // drawn box so selecting a working area really reduces detector work;
+      // keep explicit multi-ROI configurations intact.
+      if (
+        this.draftRois.length === 1
+        && this.roiSignature(this.draftRois) === this.roiSignature([FULL_FRAME])
+      ) {
+        this.draftRois = [];
+      }
       this.firstPoint = null;
       this.previewRoi = null;
       this.sourceImage = image;
@@ -688,6 +695,12 @@ export class CameraDetail {
     canvas.className = "roi-canvas";
     canvas.width = this.sourceImage.naturalWidth;
     canvas.height = this.sourceImage.naturalHeight;
+    // Keep the canvas at the snapshot's aspect ratio so pointer mapping
+    // (canvasPoint) stays pixel-accurate even when the panel resizes.
+    canvas.style.setProperty(
+      "--roi-aspect",
+      `${this.sourceImage.naturalWidth} / ${this.sourceImage.naturalHeight}`,
+    );
     canvas.setAttribute("aria-label", this.text("roiSelecting"));
     const label = document.createElement("span");
     label.className = "selection-label";
@@ -697,17 +710,30 @@ export class CameraDetail {
     this.paintCanvas();
 
     canvas.addEventListener("pointermove", event => {
-      if (!this.firstPoint) return;
-      const roi = this.roiFromPoints(this.firstPoint, this.canvasPoint(event));
-      this.previewRoi = {
-        x: roi.x,
-        y: roi.y,
-        width: Math.max(roi.width, .001),
-        height: Math.max(roi.height, .001),
-      };
-      this.paintCanvas();
+      if (this.firstPoint) {
+        const roi = this.roiFromPoints(this.firstPoint, this.canvasPoint(event));
+        this.previewRoi = {
+          x: roi.x,
+          y: roi.y,
+          width: Math.max(roi.width, .001),
+          height: Math.max(roi.height, .001),
+        };
+        this.paintCanvas();
+        return;
+      }
+      const point = this.canvasPoint(event);
+      const hover = this.roiAtPoint(point);
+      if (hover !== this.hoverRoiIndex) {
+        this.hoverRoiIndex = hover;
+        this.paintCanvas();
+      }
     });
     canvas.addEventListener("pointerdown", event => this.selectPoint(event));
+    canvas.addEventListener("pointerup", () => {
+      // After a drag completes, try to select the ROI under the cursor so the
+      // delete button acts on that box instead of always removing the last one.
+      if (this.draftRois.length > 1) this.paintCanvas();
+    });
   }
 
   selectPoint(event) {
@@ -715,30 +741,63 @@ export class CameraDetail {
     event.preventDefault();
     const point = this.canvasPoint(event);
     const label = this.preview.querySelector(".selection-label");
+    // A single click inside an existing ROI selects it for deletion instead of
+    // starting a new box.
+    if (!this.firstPoint && this.draftRois.length > 1) {
+      const hit = this.roiAtPoint(point);
+      if (hit >= 0) {
+        this.selectedRoiIndex = hit;
+        this.previewRoi = null;
+        if (label) label.textContent = this.text("roiSelected");
+        this.paintCanvas();
+        this.updateControls();
+        return;
+      }
+    }
     if (!this.firstPoint) {
       this.firstPoint = point;
       this.previewRoi = {x: point.x, y: point.y, width: .001, height: .001};
       if (label) label.textContent = this.text("roiSecondPoint");
+      this.selectedRoiIndex = null;
       this.paintCanvas();
       return;
     }
-    const roi = this.roiFromPoints(this.firstPoint, point);
+    const roi = this.clampedRoi(this.roiFromPoints(this.firstPoint, point));
     if (roi.width < .015 || roi.height < .015) {
       this.notice.textContent = this.text("roiTooSmall");
       return;
     }
-    this.draftRoi = roi;
+    this.draftRois = [...this.draftRois, this.cloneRoi(roi)];
     this.firstPoint = null;
     this.previewRoi = null;
+    this.selectedRoiIndex = null;
     this.notice.textContent = "";
     if (label) label.textContent = this.text("roiFirstPoint");
     this.paintCanvas();
     this.updateControls();
   }
 
+  roiAtPoint(point) {
+    // Return the index of the last ROI containing this normalised point.
+    for (let index = this.draftRois.length - 1; index >= 0; index -= 1) {
+      const roi = this.draftRois[index];
+      if (
+        point.x >= roi.x &&
+        point.x <= roi.x + roi.width &&
+        point.y >= roi.y &&
+        point.y <= roi.y + roi.height
+      ) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
   finishSelection() {
     if (this.mode !== "selecting") return;
-    if (this.firstPoint) this.draftRoi = this.cloneRoi(this.roiBeforeSelection);
+    if (this.firstPoint || !this.draftRois.length) {
+      this.draftRois = this.roiBeforeSelection.map(roi => this.cloneRoi(roi));
+    }
     this.firstPoint = null;
     this.previewRoi = null;
     this.mode = "idle";
@@ -760,7 +819,7 @@ export class CameraDetail {
     if (this.mode !== "selecting") return;
     this.firstPoint = null;
     this.previewRoi = null;
-    this.draftRoi = {...FULL_FRAME};
+    this.draftRois = [this.cloneRoi(FULL_FRAME)];
     const label = this.preview.querySelector(".selection-label");
     if (label) label.textContent = this.text("roiFirstPoint");
     this.paintCanvas();
@@ -769,35 +828,15 @@ export class CameraDetail {
 
   renderDraftPreview() {
     if (!this.sourceImage) return;
-    const source = this.sourceImage;
-    const roi = this.draftRoi;
-    const left = Math.round(roi.x * source.naturalWidth);
-    const top = Math.round(roi.y * source.naturalHeight);
-    const width = Math.max(1, Math.round(roi.width * source.naturalWidth));
-    const height = Math.max(1, Math.round(roi.height * source.naturalHeight));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    canvas.getContext("2d").drawImage(
-      source,
-      left,
-      top,
-      width,
-      height,
-      0,
-      0,
-      width,
-      height,
-    );
     const frame = this.preview.querySelector(".camera-frame");
     if (!frame) return;
     const image = document.createElement("img");
     image.className = "preview";
     image.alt = this.text("roiDraft");
-    image.src = canvas.toDataURL("image/jpeg", .9);
+    image.src = this.snapshotUrl;
     const label = document.createElement("span");
     label.className = "selection-label draft-label";
-    label.textContent = this.text("roiDraft");
+    label.textContent = `${this.text("roiDraft")} (${this.draftRois.length})`;
     frame.dataset.mode = "draft";
     frame.replaceChildren(image, label);
   }
@@ -807,21 +846,62 @@ export class CameraDetail {
     const context = this.canvas.getContext("2d");
     const width = this.canvas.width;
     const height = this.canvas.height;
-    const roi = this.previewRoi || this.draftRoi;
-    const left = Math.round(roi.x * width);
-    const top = Math.round(roi.y * height);
-    const roiWidth = Math.max(1, Math.round(roi.width * width));
-    const roiHeight = Math.max(1, Math.round(roi.height * height));
+    const rois = this.previewRoi
+      ? [...this.draftRois, this.previewRoi]
+      : this.draftRois;
     context.clearRect(0, 0, width, height);
     context.drawImage(this.sourceImage, 0, 0, width, height);
     context.fillStyle = "rgba(2,6,23,.5)";
-    context.fillRect(0, 0, width, top);
-    context.fillRect(0, top, left, height - top);
-    context.fillRect(left + roiWidth, top, width - left - roiWidth, height - top);
-    context.fillRect(left, top + roiHeight, roiWidth, height - top - roiHeight);
-    context.strokeStyle = "#34d399";
-    context.lineWidth = Math.max(3, Math.round(width / 700));
-    context.strokeRect(left, top, roiWidth, roiHeight);
+    // Dim everything outside the union of all ROIs.
+    context.save();
+    context.beginPath();
+    context.rect(0, 0, width, height);
+    rois.forEach(roi => {
+      const left = Math.round(roi.x * width);
+      const top = Math.round(roi.y * height);
+      const roiWidth = Math.max(1, Math.round(roi.width * width));
+      const roiHeight = Math.max(1, Math.round(roi.height * height));
+      context.rect(left, top, roiWidth, roiHeight);
+    });
+    context.fill("evenodd");
+    context.restore();
+    rois.forEach((roi, index) => {
+      const left = Math.round(roi.x * width);
+      const top = Math.round(roi.y * height);
+      const roiWidth = Math.max(1, Math.round(roi.width * width));
+      const roiHeight = Math.max(1, Math.round(roi.height * height));
+      const isHover = index === this.hoverRoiIndex;
+      const isSelected = index === this.selectedRoiIndex;
+      const isDrafting = index === rois.length - 1 && this.previewRoi;
+      context.strokeStyle = isDrafting
+        ? "#f59e0b"
+        : isSelected
+          ? "#ef4444"
+          : isHover
+            ? "#60a5fa"
+            : "#34d399";
+      context.lineWidth = Math.max(3, Math.round(width / 700)) * (isSelected || isHover ? 1.6 : 1);
+      context.strokeRect(left, top, roiWidth, roiHeight);
+      if (isSelected || isHover) {
+        context.fillStyle = isSelected ? "rgba(239, 68, 68, .25)" : "rgba(96, 165, 250, .15)";
+        context.fillRect(left, top, roiWidth, roiHeight);
+      }
+      // Number each ROI so operators can tell boxes apart after a scan.
+      if (this.draftRois.length > 1 && !isDrafting) {
+        const labelFont = Math.max(10, Math.round(Math.min(width, height) / 90));
+        context.font = `700 ${labelFont}px system-ui, sans-serif`;
+        context.textAlign = "left";
+        context.textBaseline = "top";
+        context.fillStyle = "rgba(2,6,23,.8)";
+        const text = String(index + 1);
+        const pad = Math.round(labelFont * .3);
+        const tw = context.measureText(text).width + pad * 2;
+        const th = labelFont + pad * 2;
+        context.fillRect(left, top, tw, th);
+        context.fillStyle = isSelected ? "#fee2e2" : "#d1fae5";
+        context.fillText(text, left + pad, top + pad);
+      }
+    });
   }
 
   updateControls() {
@@ -830,10 +910,16 @@ export class CameraDetail {
     this.setupButton.hidden = selecting;
     this.finishButton.hidden = !selecting;
     this.resetButton.hidden = !selecting;
+    this.scanButton.hidden = !selecting;
+    this.deleteRoiButton.hidden = !selecting
+      || this.draftRois.length <= 1
+      || (this.selectedRoiIndex === null && this.draftRois.length === 1);
     this.dirtyChip.hidden = !this.isDirty();
     this.setupButton.disabled = busy;
     this.finishButton.disabled = busy;
     this.resetButton.disabled = busy;
+    this.scanButton.disabled = busy || this.scanning;
+    this.deleteRoiButton.disabled = busy;
     this.saveButton.disabled = busy || selecting;
     this.saveButton.textContent = this.mode === "saving"
       ? this.text("saving")
@@ -841,22 +927,91 @@ export class CameraDetail {
   }
 
   isDirty() {
-    return this.roiSignature(this.savedRoi) !== this.roiSignature(this.draftRoi);
+    return this.roiSignature(this.savedRois) !== this.roiSignature(this.draftRois);
   }
 
   cloneRoi(roi = FULL_FRAME) {
+    const numeric = value => {
+      const n = Number(value);
+      return Number.isFinite(n) ? n : 0;
+    };
     return {
-      x: Number(roi.x ?? 0),
-      y: Number(roi.y ?? 0),
-      width: Number(roi.width ?? 1),
-      height: Number(roi.height ?? 1),
+      x: numeric(roi?.x ?? 0),
+      y: numeric(roi?.y ?? 0),
+      width: numeric(roi?.width ?? 1) || 1,
+      height: numeric(roi?.height ?? 1) || 1,
     };
   }
 
-  roiSignature(roi) {
+  roiSignature(rois) {
+    return rois
+      .map(roi => this.roiSignatureOne(roi))
+      .sort()
+      .join(";");
+  }
+
+  roiSignatureOne(roi) {
     return [roi.x, roi.y, roi.width, roi.height]
       .map(value => Number(value).toFixed(5))
       .join("|");
+  }
+
+  async scanForTags() {
+    if (!this.cameraId || this.scanning) return;
+    this.scanning = true;
+    this.notice.textContent = this.text("scanning");
+    this.updateControls();
+    try {
+      const result = await this.request(
+        `/api/cameras/${encodeURIComponent(this.cameraId)}/scan`,
+        {method: "POST"},
+      );
+      const detections = result?.detections || [];
+      if (!detections.length) {
+        this.notice.textContent = this.text("scanNoTags");
+        return;
+      }
+      this.draftRois = detections
+        .filter(detection => {
+          const [cx, cy] = detection.center || [];
+          return Number.isFinite(cx) && Number.isFinite(cy);
+        })
+        .map(detection => {
+        const [cx, cy] = detection.center;
+        // Expand the box around the tag centre by 8% of the frame, then
+        // clamp the whole box inside the unit square so the backend accepts
+        // it (x + width must stay <= 1).
+        const size = 0.08;
+        let x = cx - size / 2;
+        let y = cy - size / 2;
+        x = Math.max(0, Math.min(1 - size, x));
+        y = Math.max(0, Math.min(1 - size, y));
+        return this.cloneRoi({x, y, width: size, height: size});
+      });
+      this.notice.textContent = this.text("scanFound").replace("{n}", detections.length);
+      // Paint immediately even if the user is not inside beginSelection (the
+      // scan button may be clicked from a freshly loaded snapshot).
+      if (this.canvas) {
+        this.paintCanvas();
+      } else if (this.mode === "selecting") {
+        // Canvas exists while selecting; guard anyway.
+        this.paintCanvas();
+      }
+      this.updateControls();
+    } catch (error) {
+      this.notice.textContent = this.text("scanFailed");
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  deleteSelectedRoi() {
+    if (this.mode !== "selecting" || this.draftRois.length <= 1) return;
+    const target = this.selectedRoiIndex ?? this.draftRois.length - 1;
+    this.draftRois = this.draftRois.filter((_, index) => index !== target);
+    this.selectedRoiIndex = null;
+    if (this.canvas) this.paintCanvas();
+    this.updateControls();
   }
 
   roiFromPoints(first, second) {
@@ -866,6 +1021,14 @@ export class CameraDetail {
       width: Math.abs(first.x - second.x),
       height: Math.abs(first.y - second.y),
     };
+  }
+
+  clampedRoi(roi) {
+    const x = Math.max(0, Math.min(1, Number(roi.x) || 0));
+    const y = Math.max(0, Math.min(1, Number(roi.y) || 0));
+    const width = Math.max(0.001, Math.min(1 - x, Number(roi.width) || 1));
+    const height = Math.max(0.001, Math.min(1 - y, Number(roi.height) || 1));
+    return {x, y, width, height};
   }
 
   canvasPoint(event) {
@@ -890,6 +1053,7 @@ export class CameraDetail {
     this.sourceImage = null;
     this.firstPoint = null;
     this.previewRoi = null;
+    this.hoverRoiIndex = null;
     this.releaseSnapshot();
   }
 

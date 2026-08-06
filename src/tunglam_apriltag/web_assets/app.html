@@ -205,8 +205,9 @@
           </div>
           <div id="eventFilters" class="event-filters" role="group" aria-label="Lọc nhật ký">
             <button class="event-filter" type="button" data-event-filter="all" aria-pressed="true"><span data-i18n="eventFilterAll">Tất cả</span><strong data-event-filter-count>0</strong></button>
-            <button class="event-filter" type="button" data-event-filter="attention" aria-pressed="false"><span data-i18n="eventFilterAttention">Cần chú ý</span><strong data-event-filter-count>0</strong></button>
-            <button class="event-filter" type="button" data-event-filter="recovery" aria-pressed="false"><span data-i18n="eventFilterRecovery">Phục hồi</span><strong data-event-filter-count>0</strong></button>
+            <button class="event-filter" type="button" data-event-filter="recovery" aria-pressed="false"><span data-i18n="eventFilterEmpty">Ô trống</span><strong data-event-filter-count>0</strong></button>
+            <button class="event-filter" type="button" data-event-filter="occupied" aria-pressed="false"><span data-i18n="eventFilterOccupied">Có hàng</span><strong data-event-filter-count>0</strong></button>
+            <button class="event-filter" type="button" data-event-filter="attention" aria-pressed="false"><span data-i18n="eventFilterAttention">Cần kiểm tra</span><strong data-event-filter-count>0</strong></button>
             <button class="event-filter" type="button" data-event-filter="camera" aria-pressed="false"><span data-i18n="eventFilterCamera">Camera</span><strong data-event-filter-count>0</strong></button>
           </div>
           <div id="eventList" class="event-list"></div>
@@ -234,63 +235,38 @@
 
               <section class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">
                 <h4 id="cameraPerformanceTitle">Luồng và hiệu năng</h4>
-              <label class="switch-row" for="cameraCustomProfile">
-                <input id="cameraCustomProfile" type="checkbox" aria-controls="cameraProfileSettings" aria-expanded="false">
-                <span><strong data-i18n="customImageProfile">Tùy chỉnh chất lượng hình ảnh</strong><small data-i18n="customImageProfileHint">Tắt để tự động dùng độ phân giải cao nhất; bật khi cần giới hạn tải CPU.</small></span>
-              </label>
-              <div id="cameraProfileSettings" class="profile-settings" hidden>
-                <div class="field"><label for="cameraProfile" data-i18n="cameraProfile">Cấu hình hình ảnh</label>
-                  <select id="cameraProfile" required>
-                    <option value="960x540">960 × 540</option>
-                    <option value="1280x720">1280 × 720</option>
-                    <option value="1920x1080">1920 × 1080</option>
-                    <option value="2304x1296">3M · 2304 × 1296</option>
-                    <option value="2688x1520">4M · 2688 × 1520</option>
-                    <option value="3840x2160">8M · 3840 × 2160</option>
-                  </select>
+                <label class="switch-row setup-mode-row" for="cameraAutomaticSetup">
+                  <input id="cameraAutomaticSetup" type="checkbox" checked aria-controls="cameraManualSettings" aria-expanded="false">
+                  <span><strong data-i18n="automaticSetup">Thiết lập tự động</strong></span>
+                </label>
+                <div id="cameraManualSettings" class="camera-manual-settings" hidden>
+                  <p class="manual-settings-intro" data-i18n="manualSetupHint">Tắt tự động để tự chọn từng thông số. Chỉ nên dùng khi cần cố định cấu hình.</p>
+                  <div class="field-grid two-columns">
+                    <div class="field"><label for="cameraProfile" data-i18n="cameraProfile">Chất lượng hình ảnh</label>
+                      <select id="cameraProfile" required>
+                        <option value="960x540">960 × 540</option>
+                        <option value="1280x720">1280 × 720</option>
+                        <option value="1920x1080">1920 × 1080</option>
+                        <option value="2304x1296">3M · 2304 × 1296</option>
+                        <option value="2688x1520">4M · 2688 × 1520</option>
+                        <option value="3840x2160">8M · 3840 × 2160</option>
+                      </select>
+                    </div>
+                    <div class="field"><label for="cameraFps" data-i18n="processingFps">FPS xử lý</label>
+                      <select id="cameraFps" required><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option></select>
+                    </div>
+                  </div>
+                  <div class="field-grid two-columns">
+                    <div class="field"><label for="cameraDetectorThreads" data-i18n="detectorThreads">Luồng CPU detector</label><input id="cameraDetectorThreads" type="number" min="1" max="32" step="1" required></div>
+                    <div class="field"><label for="cameraQuadDecimate" data-i18n="detectorDecimate">Mức giảm tải detector</label>
+                      <select id="cameraQuadDecimate" required><option value="1">1.0</option><option value="1.5">1.5</option><option value="2">2.0</option><option value="3">3.0</option><option value="4">4.0</option></select>
+                    </div>
+                  </div>
+                  <div class="field-grid two-columns">
+                    <div class="field"><label for="cameraDetectorMaxWidth" data-i18n="detectorWorkWidth">Chiều rộng ảnh quét tối đa</label><input id="cameraDetectorMaxWidth" type="number" min="320" max="3840" step="16" required><p class="field-hint" data-i18n="detectorWorkWidthHint">Giới hạn ảnh nội bộ detector dùng để quét, không giảm video nguồn.</p></div>
+                    <div class="field"><label for="cameraMinimumTagEdge" data-i18n="minimumReadableTagEdge">Cạnh mã nhỏ nhất có thể đọc</label><input id="cameraMinimumTagEdge" type="number" min="8" max="256" step="0.5" required><p class="field-hint" data-i18n="minimumReadableTagEdgeHint">Giữ cạnh mã đủ lớn để nhận diện ổn định.</p></div>
+                  </div>
                 </div>
-                <p class="field-hint resolution-hint" data-i18n="cameraProfileHint">Giới hạn độ phân giải dùng cho nhận diện.</p>
-              </div>
-              <div class="field">
-                <label for="cameraFps" data-i18n="processingFps">FPS xử lý</label>
-                <select id="cameraFps" required><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option></select>
-              </div>
-
-              <label class="switch-row" for="cameraAutomaticPerformance">
-                <input id="cameraAutomaticPerformance" type="checkbox" aria-controls="cameraAutomaticPerformanceSettings cameraPerformanceSettings" aria-expanded="false">
-                <span><strong data-i18n="automaticPerformance">Tự động tối ưu theo máy</strong><small data-i18n="automaticPerformanceHint">Tự chọn giải mã GPU, chia luồng CPU và cân bằng tốc độ nhận diện.</small></span>
-              </label>
-              <details id="cameraAutomaticPerformanceSettings" class="performance-advanced">
-                <summary data-i18n="automaticLimits">Giới hạn tự động (nâng cao)</summary>
-                <p class="performance-advanced-intro" data-i18n="automaticLimitsHint">Không cần chỉnh trong đa số trường hợp. Video vẫn giữ độ phân giải gốc.</p>
-                <div class="field">
-                  <label for="cameraDetectorMaxWidth" data-i18n="detectorWorkWidth">Chiều rộng ảnh dùng để quét mã</label>
-                  <input id="cameraDetectorMaxWidth" type="number" min="320" max="3840" step="16" required>
-                  <p class="field-hint" data-i18n="detectorWorkWidthHint">1280 px nghĩa là detector xử lý tối đa 1280 pixel ngang; không làm giảm chất lượng video hiển thị.</p>
-                </div>
-                <div class="field">
-                  <label for="cameraMinimumTagEdge" data-i18n="minimumReadableTagEdge">Cạnh mã nhỏ nhất có thể đọc</label>
-                  <input id="cameraMinimumTagEdge" type="number" min="8" max="256" step="0.5" required>
-                  <p class="field-hint" data-i18n="minimumReadableTagEdgeHint">14 px là cạnh ngắn nhất của mã trên ảnh; hệ thống sẽ không giảm tải đến mức mã nhỏ hơn ngưỡng này.</p>
-                </div>
-              </details>
-              <div id="cameraPerformanceSettings" class="profile-settings" hidden>
-                <div class="field">
-                  <label for="cameraDetectorThreads" data-i18n="detectorThreads">Luồng CPU detector</label>
-                  <input id="cameraDetectorThreads" type="number" min="1" max="32" step="1" required>
-                </div>
-                <div class="field">
-                  <label for="cameraQuadDecimate" data-i18n="detectorDecimate">Mức giảm tải detector</label>
-                  <select id="cameraQuadDecimate" required>
-                    <option value="1">1.0</option>
-                    <option value="1.5">1.5</option>
-                    <option value="2">2.0</option>
-                    <option value="3">3.0</option>
-                    <option value="4">4.0</option>
-                  </select>
-                </div>
-                <p class="field-hint" data-i18n="manualPerformanceHint">Chỉ dùng khi cần ép cấu hình; chế độ tự động phù hợp cho vận hành thông thường.</p>
-              </div>
               </section>
 
               <section id="roiSettings" class="camera-editor-section roi-settings" aria-labelledby="roiTitle">
@@ -302,25 +278,26 @@
                   <button id="roiSetup" class="button secondary" type="button" data-i18n="roiSelect">Chọn vùng</button>
                   <button id="roiFinish" class="button primary" type="button" hidden data-i18n="roiFinishSelection">Hoàn tất chọn</button>
                   <button id="roiReset" class="button secondary" type="button" hidden data-i18n="roiReset">Toàn ảnh</button>
+                  <button id="roiScan" class="button secondary" type="button" hidden data-i18n="roiScan">Scan</button>
+                  <button id="roiDelete" class="button secondary danger" type="button" hidden data-i18n="roiDelete">Xóa ROI</button>
                 </div>
-                <p id="roiHint" class="field-hint" data-i18n="roiSaveHint">Lưu cấu hình để áp dụng vùng làm việc.</p>
               </section>
 
               <section class="camera-editor-section camera-options-section" aria-labelledby="cameraOptionsTitle">
                 <h4 id="cameraOptionsTitle">Hiển thị và chẩn đoán</h4>
               <label id="detectionOverlaySetting" class="switch-row" for="cameraDrawDetections">
                 <input id="cameraDrawDetections" type="checkbox">
-                <span><strong data-i18n="drawDetections">Vẽ khung mã đang nhận diện</strong><small data-i18n="drawDetectionsHint">Hiển thị viền và ID trên ảnh xem trước của camera này.</small></span>
+                <span><strong data-i18n="drawDetections">Vẽ khung mã đang nhận diện</strong></span>
               </label>
 
               <label id="debugSetting" class="switch-row" for="cameraDebugEnabled">
                 <input id="cameraDebugEnabled" type="checkbox">
-                <span><strong data-i18n="debugEnabled">Bật Debug AprilTag</strong><small data-i18n="debugEnabledHint">Hiển thị bảng thông số pixel chi tiết; tắt để giảm các yêu cầu debug.</small></span>
+                <span><strong data-i18n="debugEnabled">Bật Debug AprilTag</strong></span>
               </label>
 
               <label class="switch-row" for="cameraEnabled">
                 <input id="cameraEnabled" type="checkbox">
-                <span><strong data-i18n="cameraProcessing">Cho phép xử lý camera</strong><small data-i18n="cameraProcessingHint">Tắt mục này sẽ dừng nhận diện từ camera.</small></span>
+                <span><strong data-i18n="cameraProcessing">Cho phép xử lý camera</strong></span>
               </label>
               </section>
 
