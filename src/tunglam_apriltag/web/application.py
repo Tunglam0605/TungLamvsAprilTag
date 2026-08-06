@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import hmac
+import json
 import threading
 import time
 from pathlib import Path
@@ -20,6 +22,11 @@ from tunglam_apriltag.camera.manager import (
     save_monitoring_config,
 )
 from tunglam_apriltag.models import TagDetection
+from tunglam_apriltag.output import (
+    OutputPublisher,
+    output_config_from_mapping,
+    output_config_to_mapping,
+)
 from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.registry import SlotRegistry
@@ -90,11 +97,19 @@ class WebUiApplication:
             cycle_callback=self._record_cycle,
             health_transition_callback=self._record_health_transition,
         )
+        self._output_sequence_lock = threading.Lock()
+        self._output_sequence = 0
+        self._output_publisher = OutputPublisher(
+            config.integration,
+            self._output_payload,
+        )
 
     def start(self) -> None:
         self.manager.start()
+        self._output_publisher.start()
 
     def close(self) -> None:
+        self._output_publisher.close()
         self.manager.close()
         self.event_store.close()
 
@@ -166,6 +181,79 @@ class WebUiApplication:
     def output_authorized(self, token: str | None) -> bool:
         return bool(token) and hmac.compare_digest(token, self.output_token)
 
+    def integration_config(self) -> dict[str, Any]:
+        """Return integration settings without returning API/MQTT secrets."""
+        return {
+            "integration": output_config_to_mapping(self.manager.config.integration),
+            "status": self._output_publisher.status(),
+        }
+
+    def save_integration(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist and hot-apply outbound API/MQTT settings."""
+        raw = payload.get("integration", payload)
+        if not isinstance(raw, dict):
+            raise ValueError("Request must contain an integration object")
+        current = self.manager.config
+        candidate_raw = dict(raw)
+        api_value = candidate_raw.get("api", {})
+        mqtt_value = candidate_raw.get("mqtt", {})
+        if not isinstance(api_value, dict) or not isinstance(mqtt_value, dict):
+            raise ValueError("integration.api and integration.mqtt must be objects")
+        api_raw = dict(api_value)
+        mqtt_raw = dict(mqtt_value)
+        if not api_raw.get("token") and current.integration.api_token:
+            api_raw["token"] = current.integration.api_token
+        if not mqtt_raw.get("password") and current.integration.mqtt_password:
+            mqtt_raw["password"] = current.integration.mqtt_password
+        candidate_raw["api"] = api_raw
+        candidate_raw["mqtt"] = mqtt_raw
+        candidate = output_config_from_mapping(candidate_raw)
+        updated = dataclasses.replace(current, integration=candidate)
+        save_monitoring_config(self.config_path, updated)
+        self.manager.update_config(updated)
+        self._output_publisher.update_config(candidate)
+        return self.integration_config()
+
+    def fms_output_status(self) -> dict[str, Any]:
+        """Return a stable, row-major, bit-oriented contract for FMS."""
+        with self._warehouse_runtime_lock:
+            runtime = self._warehouse_runtime
+        slots = [self._slot_detail(slot.slot_id, runtime) for slot in runtime.registry.slots]
+        states = [str(slot["state"]) for slot in slots]
+        occupied_bits = "".join("1" if state == "OCCUPIED" else "0" for state in states)
+        valid_bits = "".join("1" if state in {"EMPTY", "OCCUPIED"} else "0" for state in states)
+        with self._output_sequence_lock:
+            self._output_sequence += 1
+            sequence = self._output_sequence
+        layout = "|".join(
+            f"{index + 1}:{slot.slot_id}:{slot.row}:{slot.column}:{slot.tag_id}"
+            for index, slot in enumerate(runtime.registry.slots)
+        )
+        layout_version = hashlib.sha256(layout.encode("utf-8")).hexdigest()[:12]
+        return {
+            "contract_version": 1,
+            "slot_count": len(states),
+            "order": "left_to_right_top_to_bottom",
+            "occupied_bits": occupied_bits,
+            "valid_bits": valid_bits,
+            "occupied_count": states.count("OCCUPIED"),
+            "empty_count": states.count("EMPTY"),
+            "unknown_count": states.count("UNKNOWN"),
+            "fault_count": states.count("FAULT"),
+            "sequence": sequence,
+            "layout_version": layout_version,
+            "generated_at": _utc(),
+        }
+
+    def _output_payload(self, data_format: str) -> tuple[bytes, str]:
+        status = self.fms_output_status()
+        if data_format == "bitstring":
+            return status["occupied_bits"].encode("ascii"), "text/plain; charset=utf-8"
+        return (
+            json.dumps(status, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
+
     def save_cameras(
         self,
         payload: dict[str, Any],
@@ -205,8 +293,10 @@ class WebUiApplication:
                 "cameras": cameras,
                 "warehouse": warehouse,
                 "slots": slots,
+                "integration": output_config_to_mapping(current.integration, include_secrets=True),
             }
         )
+        candidate = dataclasses.replace(candidate, integration=current.integration)
         # A physical warehouse uses one printed family, so every detector
         # worker receives the family selected in the warehouse setup.
         candidate = dataclasses.replace(

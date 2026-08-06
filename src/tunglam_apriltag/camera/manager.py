@@ -42,6 +42,12 @@ from tunglam_apriltag.detection.families import (
     tag_family_info,
 )
 from tunglam_apriltag.models import FramePacket, TagDetection
+from tunglam_apriltag.output import (
+    OutputIntegrationConfig,
+    output_config_from_mapping,
+    output_config_to_mapping,
+    output_config_toml_lines,
+)
 from tunglam_apriltag.warehouse.models import (
     DEFAULT_WAREHOUSE_NAME,
     MAX_WAREHOUSE_GRID_CELLS,
@@ -90,6 +96,7 @@ class MonitoringConfig:
     cameras: tuple[CameraConfig, ...] = ()
     warehouse: WarehouseConfig = WarehouseConfig()
     slots: tuple[SlotConfig, ...] = ()
+    integration: OutputIntegrationConfig = OutputIntegrationConfig()
 
 
 def load_monitoring_config(path: pathlib.Path | str) -> MonitoringConfig:
@@ -208,6 +215,7 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
             warehouse,
             cells=tuple(WarehouseCell(slot.row, slot.column, slot.tag_id) for slot in slots),
         )
+    integration = output_config_from_mapping(raw.get("integration", {}))
     return MonitoringConfig(
         bind=bind,
         port=port,
@@ -225,6 +233,7 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         cameras=cameras,
         warehouse=warehouse,
         slots=slots,
+        integration=integration,
     )
 
 
@@ -247,6 +256,7 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "camera_processing_failure_limit": config.camera_processing_failure_limit,
             "camera_processing_retry_delay_s": config.camera_processing_retry_delay_s,
         },
+        "integration": output_config_to_mapping(config.integration),
         "warehouse": {
             "name": config.warehouse.name,
             "family": config.warehouse.family,
@@ -679,6 +689,7 @@ def _toml_text(config: MonitoringConfig) -> str:
         f"camera_processing_failure_limit = {config.camera_processing_failure_limit}",
         f"camera_processing_retry_delay_s = {config.camera_processing_retry_delay_s}",
     ]
+    lines.extend(output_config_toml_lines(config.integration))
     if config.warehouse.configured:
         lines.extend(
             [

@@ -202,6 +202,29 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         {"error": "Output token required"},
                     )
                 return
+            if path == "/api/v1/fms/occupancy-bits":
+                if not application.output_authorized(self.headers.get("X-Output-Token")):
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"error": "Output token required"},
+                    )
+                    return
+                output = application.fms_output_status()
+                requested_format = parse_qs(urlparse(self.path).query).get("format", ["json"])[0]
+                if requested_format == "bitstring":
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        str(output["occupied_bits"]).encode("ascii"),
+                        "text/plain; charset=utf-8",
+                    )
+                elif requested_format == "json":
+                    self._send_json(HTTPStatus.OK, output)
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "format must be 'json' or 'bitstring'"},
+                    )
+                return
             if path == "/":
                 page = PAGE if self._authorized() else LOGIN_PAGE
                 self._send_bytes(
@@ -218,6 +241,11 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                             include_camera_sources=self._camera_authorized(),
                         ),
                     )
+                return
+            if path == "/api/integration":
+                if not self._require_authorized() or not self._require_camera_authorized():
+                    return
+                self._send_json(HTTPStatus.OK, application.integration_config())
                 return
             if path == "/api/auth/camera/status":
                 if self._require_authorized():
@@ -380,6 +408,11 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                             include_camera_sources=self._camera_authorized(),
                         ),
                     )
+                    return
+                if path == "/api/integration":
+                    if not self._require_camera_authorized():
+                        return
+                    self._send_json(HTTPStatus.OK, application.save_integration(payload))
                     return
                 camera_prefix = "/api/cameras/"
                 scan_suffix = "/scan"

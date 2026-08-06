@@ -17,6 +17,10 @@
       </div>
 
       <nav id="mainNavigation" class="navigation" aria-label="Điều hướng chính">
+        <button type="button" data-route="integration">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8m-6-3 3 3-3 3"/><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2"/></svg>
+          <span data-i18n="integration">Output integration</span>
+        </button>
         <button type="button" data-route="overview">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
           <span data-i18n="overview">Tổng quan</span>
@@ -197,6 +201,60 @@
               <div id="warehouseGrid" class="table-scroll"></div>
             </article>
           </div>
+        </section>
+
+        <section id="view-integration" class="view" data-view="integration" hidden>
+          <div class="section-heading">
+            <div><h2 data-i18n="integrationTitle">Output integration</h2><p data-i18n="integrationHint">Configure the one-way warehouse output sent to FMS or a company server.</p></div>
+            <span id="integrationStatus" class="status-chip" aria-live="polite"></span>
+          </div>
+          <form id="integrationForm" class="panel editor integration-form">
+            <div class="integration-form-grid">
+              <div class="integration-form-heading">
+                <h3 data-i18n="integrationChannel">Output channel</h3>
+                <p data-i18n="integrationChannelHint">Read-only output only; external systems cannot control cameras.</p>
+              </div>
+              <label class="switch-row integration-enable-row" for="integrationEnabled">
+                <input id="integrationEnabled" type="checkbox">
+                <span><strong data-i18n="integrationEnabled">Enable output publishing</strong></span>
+              </label>
+              <div class="field-grid integration-core-fields">
+                <div class="field"><label for="integrationMode" data-i18n="integrationMode">Method</label><select id="integrationMode"><option value="api" data-i18n="integrationModeApi">HTTP API</option><option value="mqtt" data-i18n="integrationModeMqtt">MQTT</option></select></div>
+                <div class="field"><label for="integrationInterval" data-i18n="integrationInterval">Publish interval (seconds)</label><input id="integrationInterval" type="number" min="0.2" max="3600" step="0.1" required></div>
+                <div class="field"><label for="integrationFormat" data-i18n="integrationFormat">Payload format</label><select id="integrationFormat"><option value="json">JSON</option><option value="bitstring">Bitstring (0110...)</option></select></div>
+              </div>
+            </div>
+
+            <section id="integrationApiPanel" class="integration-channel-panel" aria-labelledby="integrationApiTitle">
+              <div class="section-heading compact"><div><h3 id="integrationApiTitle" data-i18n="integrationApiTitle">HTTP API</h3><p data-i18n="integrationApiHint">Send POST or PUT requests to the company server endpoint.</p></div></div>
+              <div class="field-grid two-columns">
+                <div class="field"><label for="integrationApiUrl" data-i18n="integrationApiUrl">Endpoint URL</label><input id="integrationApiUrl" type="url" maxlength="2048" placeholder="https://fms.example/api/warehouse"></div>
+                <div class="field"><label for="integrationApiMethod" data-i18n="integrationApiMethod">HTTP method</label><select id="integrationApiMethod"><option value="POST">POST</option><option value="PUT">PUT</option></select></div>
+                <div class="field"><label for="integrationApiTimeout" data-i18n="integrationApiTimeout">Request timeout (seconds)</label><input id="integrationApiTimeout" type="number" min="0.2" max="60" step="0.1"></div>
+                <div class="field field-span-two"><label for="integrationApiToken" data-i18n="integrationApiToken">Bearer token (optional)</label><input id="integrationApiToken" type="password" autocomplete="new-password" placeholder="Write-only token"></div>
+              </div>
+            </section>
+
+            <section id="integrationMqttPanel" class="integration-channel-panel" aria-labelledby="integrationMqttTitle" hidden>
+              <div class="section-heading compact"><div><h3 id="integrationMqttTitle" data-i18n="integrationMqttTitle">MQTT</h3><p data-i18n="integrationMqttHint">Publish the payload to the selected MQTT broker topic.</p></div></div>
+              <div class="field-grid two-columns">
+                <div class="field"><label for="integrationMqttHost" data-i18n="integrationMqttHost">Broker host</label><input id="integrationMqttHost" maxlength="255" placeholder="mqtt.example.com"></div>
+                <div class="field"><label for="integrationMqttPort" data-i18n="integrationMqttPort">Port</label><input id="integrationMqttPort" type="number" min="1" max="65535" step="1"></div>
+                <div class="field field-span-two"><label for="integrationMqttTopic" data-i18n="integrationMqttTopic">Topic</label><input id="integrationMqttTopic" maxlength="512" placeholder="warehouse/occupancy"></div>
+                <div class="field"><label for="integrationMqttUsername" data-i18n="integrationMqttUsername">Username</label><input id="integrationMqttUsername" maxlength="256" autocomplete="username"></div>
+                <div class="field"><label for="integrationMqttPassword" data-i18n="integrationMqttPassword">Password</label><input id="integrationMqttPassword" type="password" maxlength="512" autocomplete="new-password" placeholder="Write-only password"></div>
+                <div class="field"><label for="integrationMqttQos" data-i18n="integrationMqttQos">QoS</label><select id="integrationMqttQos"><option value="0">0 - At most once</option><option value="1">1 - At least once</option></select></div>
+                <div class="field"><label for="integrationMqttClientId" data-i18n="integrationMqttClientId">Client ID (optional)</label><input id="integrationMqttClientId" maxlength="128"></div>
+                <label class="switch-row integration-inline-toggle" for="integrationMqttTls"><input id="integrationMqttTls" type="checkbox"><span><strong data-i18n="integrationMqttTls">Use TLS</strong></span></label>
+                <label class="switch-row integration-inline-toggle" for="integrationMqttRetain"><input id="integrationMqttRetain" type="checkbox"><span><strong data-i18n="integrationMqttRetain">Retain message</strong></span></label>
+              </div>
+            </section>
+
+            <div class="integration-form-actions">
+              <p id="integrationNotice" class="form-notice" role="alert" aria-live="polite"></p>
+              <button id="integrationSave" class="button primary" type="submit" data-i18n="integrationSave">Save output configuration</button>
+            </div>
+          </form>
         </section>
 
         <section id="view-events" class="view" data-view="events" hidden>

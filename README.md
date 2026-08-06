@@ -50,9 +50,35 @@ $env:APRILTAG_CAMERA_ADMIN_TOKEN = "another-long-random-token"
 tunglam-apriltag-webui --config config/monitoring.toml
 ```
 
-`APRILTAG_OUTPUT_TOKEN` có thể đặt riêng cho endpoint output
-`/api/v1/warehouse/status`. API output chỉ trả ma trận trạng thái, không trả
+`APRILTAG_OUTPUT_TOKEN` có thể đặt riêng cho các endpoint output
+`/api/v1/warehouse/status` và `/api/v1/fms/occupancy-bits`. API output chỉ trả ma trận trạng thái, không trả
 ID tag, URL camera hoặc credential.
+
+## Tích hợp đầu ra (FMS/server công ty)
+
+WebUI có trang `Tích hợp đầu ra` được bảo vệ bằng quyền camera-admin. Trang này
+cho phép gửi snapshot trạng thái kho một chiều bằng HTTP API hoặc MQTT. Bộ gửi
+chạy ở daemon thread riêng nên server đích chậm không chặn luồng camera và
+AprilTag; bỏ chọn bật gửi để dừng toàn bộ lưu lượng đi ra.
+
+HTTP API có URL, phương thức POST/PUT, payload JSON hoặc chuỗi bit `0110...`,
+timeout và Bearer token tùy chọn. MQTT có host/port broker, topic,
+username/password, TLS, QoS 0/1, retain và client ID. Token/mật khẩu là
+write-only: API GET chỉ trả `token_set`/`password_set`; để trống ô bí mật khi
+lưu sẽ giữ nguyên giá trị cũ.
+
+Hợp đồng FMS chỉ đọc cho server khác truy cập bằng output token:
+
+```text
+GET /api/v1/fms/occupancy-bits                 (JSON)
+GET /api/v1/fms/occupancy-bits?format=bitstring (raw 0101...)
+X-Output-Token: <APRILTAG_OUTPUT_TOKEN>
+```
+
+JSON gồm `occupied_bits`, `valid_bits`, các bộ đếm, `sequence` và
+`layout_version`. Bit được xếp từ trái sang phải, rồi từ trên xuống dưới; `1`
+là OCCUPIED và `0` là không OCCUPIED. Bên nhận nên kiểm tra `valid_bits` trước
+khi điều phối vị trí đang UNKNOWN/FAULT.
 
 Thiết lập camera trong WebUI yêu cầu xác thực WebUI lẫn quyền camera-admin.
 RTSP credentials được trả về API chỉ cho camera-admin và được redaction trong

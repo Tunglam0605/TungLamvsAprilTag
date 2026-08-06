@@ -4,6 +4,7 @@ import {CameraDetail} from "./camera-detail.js";
 import {CameraDirectory} from "./camera-directory.js";
 import {CameraStreams} from "./camera-stream.js";
 import {I18n} from "./i18n.js";
+import {OutputIntegration} from "./integration.js";
 import {OverviewCameraView} from "./overview-camera-view.js";
 import {WarehouseView} from "./warehouse.js";
 
@@ -51,7 +52,7 @@ function setConfig(config) {
 function routeFromHash() {
   const route = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
   if (!route) return "overview";
-  if (["overview", "cameras", "warehouse", "events", "camera/new"].includes(route)) {
+  if (["overview", "cameras", "warehouse", "integration", "events", "camera/new"].includes(route)) {
     return route;
   }
   if (route.startsWith("camera/")) return route;
@@ -96,6 +97,12 @@ const warehouse = new WarehouseView({
   toast,
 });
 
+const integration = new OutputIntegration({
+  request: api,
+  text,
+  toast,
+});
+
 const detail = new CameraDetail({
   getConfig: () => state.config,
   setConfig,
@@ -122,7 +129,9 @@ function showRoute(route) {
   state.route = route;
   if (route === "events") markEventsRead();
   const requestedView = route.startsWith("camera/") ? "camera" : route;
-  const requiresCameraAccess = requestedView === "cameras" || requestedView === "camera";
+  const requiresCameraAccess = requestedView === "cameras"
+    || requestedView === "camera"
+    || requestedView === "integration";
   const viewName = requiresCameraAccess && !cameraAccess.authorized
     ? "camera-access"
     : requestedView;
@@ -139,6 +148,7 @@ function showRoute(route) {
   if (viewName === "camera-access") cameraAccess.show();
   if (viewName !== "camera") detail.suspendPreview();
   if (route === "warehouse") warehouse.renderEditor();
+  if (viewName === "integration") integration.open();
   if (viewName === "camera") {
     const cameraId = route === "camera/new"
       ? null
@@ -583,6 +593,7 @@ function applyLanguage() {
   directory.invalidate();
   overviewCameras.applyLanguage();
   if (state.route === "warehouse") warehouse.renderEditor();
+  if (state.route === "integration") integration.applyLanguage();
   detail.applyLanguage();
   cameraAccess.applyLanguage();
   renderEventNotificationBadge();

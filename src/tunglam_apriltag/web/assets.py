@@ -26,6 +26,7 @@ WEB_ASSETS = {
     "company-logo.png": "image/png",
     "company-logo-light.jpg": "image/jpeg",
     "i18n.js": "text/javascript; charset=utf-8",
+    "integration.js": "text/javascript; charset=utf-8",
     "login.css": "text/css; charset=utf-8",
     "login.js": "text/javascript; charset=utf-8",
     "overview-camera-view.js": "text/javascript; charset=utf-8",
