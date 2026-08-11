@@ -52,7 +52,7 @@ export function renderDetectionOverlay(frame, debugData) {
     const right = Math.max(...xCoordinates);
     const top = Math.min(...yCoordinates);
     const tagEdge = Number(detection.edge_px) || Math.min(right - left, Math.max(...yCoordinates) - top);
-    const labelSize = Math.max(5, Math.min(10, tagEdge * .42));
+    const labelSize = Math.max(14, Math.min(26, tagEdge * .42));
     const text = document.createElementNS(namespace, "text");
     text.classList.add("detection-label", quality.className);
     text.setAttribute("x", String((left + right) / 2));
