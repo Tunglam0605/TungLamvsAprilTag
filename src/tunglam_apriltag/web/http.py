@@ -186,45 +186,6 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     body, content_type = asset
                     self._send_bytes(HTTPStatus.OK, body, content_type)
                 return
-            if path in {"/api/v1/tags/status", "/api/v1/warehouse/status"}:
-                if application.output_authorized(
-                    self.headers.get("X-Output-Token"),
-                ):
-                    output = (
-                        application.legacy_output_status()
-                        if path == "/api/v1/tags/status"
-                        else application.output_status()
-                    )
-                    self._send_json(HTTPStatus.OK, output)
-                else:
-                    self._send_json(
-                        HTTPStatus.UNAUTHORIZED,
-                        {"error": "Output token required"},
-                    )
-                return
-            if path == "/api/v1/fms/occupancy-bits":
-                if not application.output_authorized(self.headers.get("X-Output-Token")):
-                    self._send_json(
-                        HTTPStatus.UNAUTHORIZED,
-                        {"error": "Output token required"},
-                    )
-                    return
-                output = application.fms_output_status()
-                requested_format = parse_qs(urlparse(self.path).query).get("format", ["json"])[0]
-                if requested_format == "bitstring":
-                    self._send_bytes(
-                        HTTPStatus.OK,
-                        str(output["occupied_bits"]).encode("ascii"),
-                        "text/plain; charset=utf-8",
-                    )
-                elif requested_format == "json":
-                    self._send_json(HTTPStatus.OK, output)
-                else:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": "format must be 'json' or 'bitstring'"},
-                    )
-                return
             if path == "/":
                 page = PAGE if self._authorized() else LOGIN_PAGE
                 self._send_bytes(
@@ -295,7 +256,17 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
                     return
-                self._send_json(HTTPStatus.OK, {"events": application.events(event_type, limit)})
+                since: float | None = None
+                if "since" in query:
+                    try:
+                        since = float(query["since"][0])
+                    except ValueError:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "since must be a number"})
+                        return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"events": application.events(event_type, limit, since)},
+                )
                 return
             prefix = "/api/cameras/"
             stream_suffix = "/stream.mjpg"

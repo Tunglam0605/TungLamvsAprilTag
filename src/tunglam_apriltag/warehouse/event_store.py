@@ -158,6 +158,71 @@ class WarehouseEventStore:
             for event_id, observed_at, camera_id, label, zone, tag_id, margin in rows
         ]
 
+    def events_since(
+        self,
+        event_type: str | None = None,
+        since: float | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Return state events at or after ``since`` (unix seconds), newest first.
+
+        Used by the warehouse overview timeline: the caller asks for slot
+        transitions since midnight so every slot can paint a 24h bar without
+        the default 100-event cap hiding the early part of the day.
+        """
+        if not self.flush(timeout_s=2.0):
+            LOGGER.warning("Warehouse events_since read skipped because writer did not flush")
+            return []
+        safe_limit = max(1, min(int(limit), 2000))
+        selected = {event_type} if event_type else {"slot", "camera"}
+        predicate = "occurred_at >= ?" if since is not None else "1"
+        events: list[dict[str, Any]] = []
+        try:
+            with self._reader_lock:
+                if "slot" in selected:
+                    events.extend(
+                        {
+                            "id": row[0],
+                            "type": "slot",
+                            "occurred_at": row[1],
+                            "slot_id": row[2],
+                            "old_state": row[3],
+                            "new_state": row[4],
+                            "confidence": row[5],
+                            "reason": row[6],
+                        }
+                        for row in self._reader_connection.execute(
+                            f"SELECT id,occurred_at,slot_id,old_state,new_state,confidence,reason "
+                            f"FROM slot_state_events WHERE {predicate} "
+                            "ORDER BY occurred_at DESC LIMIT ?",
+                            (since, safe_limit) if since is not None else (safe_limit,),
+                        )
+                    )
+                if "camera" in selected:
+                    events.extend(
+                        {
+                            "id": row[0],
+                            "type": "camera",
+                            "occurred_at": row[1],
+                            "camera_id": row[2],
+                            "old_state": row[3],
+                            "new_state": row[4],
+                            "reason": row[5],
+                        }
+                        for row in self._reader_connection.execute(
+                            f"SELECT id,occurred_at,camera_id,old_state,new_state,reason "
+                            f"FROM camera_health_events WHERE {predicate} "
+                            "ORDER BY occurred_at DESC LIMIT ?",
+                            (since, safe_limit) if since is not None else (safe_limit,),
+                        )
+                    )
+        except sqlite3.Error:
+            LOGGER.exception("Warehouse events_since read failed")
+            return []
+        return sorted(events, key=lambda event: float(event["occurred_at"]), reverse=True)[
+            :safe_limit
+        ]
+
     def events(self, event_type: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         if not self.flush(timeout_s=2.0):
             LOGGER.warning("Warehouse state-event read skipped because writer did not flush")

@@ -5,18 +5,15 @@ export class OutputIntegration {
     this.toast = toast;
     this.form = document.getElementById("integrationForm");
     this.enabled = document.getElementById("integrationEnabled");
-    this.mode = document.getElementById("integrationMode");
     this.interval = document.getElementById("integrationInterval");
-    this.format = document.getElementById("integrationFormat");
-    this.apiPanel = document.getElementById("integrationApiPanel");
-    this.apiUrl = document.getElementById("integrationApiUrl");
-    this.apiMethod = document.getElementById("integrationApiMethod");
-    this.apiTimeout = document.getElementById("integrationApiTimeout");
-    this.apiToken = document.getElementById("integrationApiToken");
-    this.mqttPanel = document.getElementById("integrationMqttPanel");
+    this.companyId = document.getElementById("integrationCompanyId");
+    this.siteId = document.getElementById("integrationSiteId");
+    this.warehouseId = document.getElementById("integrationWarehouseId");
+    this.warehouseName = document.getElementById("integrationWarehouseName");
     this.mqttHost = document.getElementById("integrationMqttHost");
     this.mqttPort = document.getElementById("integrationMqttPort");
-    this.mqttTopic = document.getElementById("integrationMqttTopic");
+    this.mqttJsonTopic = document.getElementById("integrationMqttJsonTopic");
+    this.mqttBitsTopic = document.getElementById("integrationMqttBitsTopic");
     this.mqttUsername = document.getElementById("integrationMqttUsername");
     this.mqttPassword = document.getElementById("integrationMqttPassword");
     this.mqttQos = document.getElementById("integrationMqttQos");
@@ -27,11 +24,14 @@ export class OutputIntegration {
     this.status = document.getElementById("integrationStatus");
     this.saveButton = document.getElementById("integrationSave");
     this.loading = false;
+    this.lastStatus = {};
 
-    this.mode.addEventListener("change", () => this.updateMode());
-    this.enabled.addEventListener("change", () => this.updateMode());
+    this.enabled.addEventListener("change", () => this.updateRequirements());
+    this.companyId.addEventListener("input", () => this.updateTopicPreview());
+    this.siteId.addEventListener("input", () => this.updateTopicPreview());
+    this.warehouseId.addEventListener("input", () => this.updateTopicPreview());
     this.form.addEventListener("submit", event => this.save(event));
-    this.updateMode();
+    this.updateRequirements();
   }
 
   async open() {
@@ -50,35 +50,39 @@ export class OutputIntegration {
   }
 
   fill(config) {
-    const api = config.api || {};
     const mqtt = config.mqtt || {};
     this.enabled.checked = config.enabled === true;
-    this.mode.value = config.mode === "mqtt" ? "mqtt" : "api";
     this.interval.value = String(config.interval_s ?? 1.0);
-    this.apiUrl.value = api.url || "";
-    this.apiMethod.value = api.method || "POST";
-    this.format.value = api.data_format || "json";
-    this.apiTimeout.value = String(api.timeout_s ?? 5.0);
-    this.apiToken.value = "";
+    this.companyId.value = config.company_id || "";
+    this.siteId.value = config.site_id || "";
+    this.warehouseId.value = config.warehouse_id || "";
+    this.warehouseName.textContent = config.warehouse_name || "-";
     this.mqttHost.value = mqtt.host || "";
     this.mqttPort.value = String(mqtt.port ?? 1883);
-    this.mqttTopic.value = mqtt.topic || "";
     this.mqttUsername.value = mqtt.username || "";
     this.mqttPassword.value = "";
-    this.mqttQos.value = String(mqtt.qos ?? 0);
+    this.mqttQos.value = String(mqtt.qos ?? 1);
     this.mqttClientId.value = mqtt.client_id || "";
     this.mqttTls.checked = mqtt.tls === true;
-    this.mqttRetain.checked = mqtt.retain === true;
-    this.updateMode();
+    this.mqttRetain.checked = mqtt.retain !== false;
+    this.updateTopicPreview();
+    this.updateRequirements();
   }
 
-  updateMode() {
-    const mqtt = this.mode.value === "mqtt";
-    this.apiPanel.hidden = mqtt;
-    this.mqttPanel.hidden = !mqtt;
-    this.apiUrl.required = !mqtt && this.enabled.checked;
-    this.mqttHost.required = mqtt && this.enabled.checked;
-    this.mqttTopic.required = mqtt && this.enabled.checked;
+  updateRequirements() {
+    this.mqttHost.required = this.enabled.checked;
+    this.companyId.required = this.enabled.checked;
+    this.siteId.required = this.enabled.checked;
+    this.warehouseId.required = this.enabled.checked;
+  }
+
+  updateTopicPreview() {
+    const company = this.companyId.value.trim() || "{company_id}";
+    const site = this.siteId.value.trim() || "{site_id}";
+    const warehouse = this.warehouseId.value.trim() || "{warehouse_id}";
+    const base = `warehouse/vision/${company}/${site}/${warehouse}/status`;
+    this.mqttJsonTopic.textContent = `${base}/json`;
+    this.mqttBitsTopic.textContent = `${base}/bits`;
   }
 
   async save(event) {
@@ -89,19 +93,13 @@ export class OutputIntegration {
       const body = {
         integration: {
           enabled: this.enabled.checked,
-          mode: this.mode.value,
           interval_s: Number(this.interval.value),
-          api: {
-            url: this.apiUrl.value.trim(),
-            method: this.apiMethod.value,
-            data_format: this.format.value,
-            token: this.apiToken.value,
-            timeout_s: Number(this.apiTimeout.value),
-          },
+          company_id: this.companyId.value.trim(),
+          site_id: this.siteId.value.trim(),
+          warehouse_id: this.warehouseId.value.trim(),
           mqtt: {
             host: this.mqttHost.value.trim(),
             port: Number(this.mqttPort.value),
-            topic: this.mqttTopic.value.trim(),
             username: this.mqttUsername.value.trim(),
             password: this.mqttPassword.value,
             qos: Number(this.mqttQos.value),
@@ -126,6 +124,8 @@ export class OutputIntegration {
   }
 
   renderStatus(status) {
+    this.lastStatus = status || {};
+    this.status.title = "";
     if (!status || !status.enabled) {
       this.status.textContent = this.text("integrationDisabled");
       this.status.className = "status-chip is-muted";
@@ -139,10 +139,9 @@ export class OutputIntegration {
     }
     this.status.textContent = this.text("integrationReady");
     this.status.className = "status-chip is-success";
-    this.status.title = "";
   }
 
   applyLanguage() {
-    if (this.status) this.renderStatus({enabled: this.enabled.checked});
+    this.renderStatus(this.lastStatus);
   }
 }

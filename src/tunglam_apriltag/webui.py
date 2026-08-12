@@ -71,7 +71,6 @@ def main() -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     token = os.environ.get("APRILTAG_WEBUI_TOKEN", "")
-    output_token = os.environ.get("APRILTAG_OUTPUT_TOKEN") or token
     camera_admin_token = os.environ.get("APRILTAG_CAMERA_ADMIN_TOKEN") or token
     try:
         application = WebUiApplication(
@@ -79,7 +78,6 @@ def main() -> int:
             token,
             args.session_seconds,
             args.database,
-            output_token,
             camera_admin_token,
         )
     except ValueError as exc:

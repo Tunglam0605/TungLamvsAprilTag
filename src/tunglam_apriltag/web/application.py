@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import hmac
 import json
 import threading
 import time
@@ -24,6 +23,7 @@ from tunglam_apriltag.camera.manager import (
 from tunglam_apriltag.models import TagDetection
 from tunglam_apriltag.output import (
     OutputPublisher,
+    mqtt_topic_for,
     output_config_from_mapping,
     output_config_to_mapping,
 )
@@ -67,12 +67,10 @@ class WebUiApplication:
         token: str,
         session_seconds: int = 1800,
         database_path: Path | str = "data/warehouse.db",
-        output_token: str | None = None,
         camera_admin_token: str | None = None,
     ) -> None:
         self.config_path = Path(config_path).resolve()
         self._started_at = time.monotonic()
-        self.output_token = output_token or token
         self.sessions = SessionStore(token, session_seconds)
         self.camera_admin_sessions = SessionStore(
             camera_admin_token or token,
@@ -101,7 +99,8 @@ class WebUiApplication:
         self._output_sequence = 0
         self._output_publisher = OutputPublisher(
             config.integration,
-            self._output_payload,
+            self._output_payloads,
+            self._output_topic,
         )
 
     def start(self) -> None:
@@ -165,47 +164,33 @@ class WebUiApplication:
             "recent_events": self.events(None, 100),
         }
 
-    def output_status(self) -> dict[str, object]:
-        """Public matrix contract, deliberately without tag or camera identifiers."""
-        return {"schema_version": 2, **self._warehouse_status(self.manager.status())}
-
-    def legacy_output_status(self) -> dict[str, object]:
-        """Schema-v1 output retained for existing `/api/v1/tags/status` clients."""
-        cameras = self.manager.status()
-        return self.presence.warehouse_snapshot(
-            self.manager.config.warehouse,
-            self.manager.config.cameras,
-            {camera["id"]: camera["state"] for camera in cameras},
-        )
-
-    def output_authorized(self, token: str | None) -> bool:
-        return bool(token) and hmac.compare_digest(token, self.output_token)
-
     def integration_config(self) -> dict[str, Any]:
-        """Return integration settings without returning API/MQTT secrets."""
-        return {
-            "integration": output_config_to_mapping(self.manager.config.integration),
-            "status": self._output_publisher.status(),
-        }
+        """Return MQTT settings without returning the broker password."""
+        integration = output_config_to_mapping(self.manager.config.integration)
+        integration["warehouse_name"] = self.manager.config.warehouse.name
+        try:
+            integration["mqtt"]["topics"] = {
+                kind: self._output_topic(kind) for kind in ("json", "bits")
+            }
+        except ValueError:
+            integration["mqtt"]["topics"] = {}
+        return {"integration": integration, "status": self._output_publisher.status()}
 
     def save_integration(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Persist and hot-apply outbound API/MQTT settings."""
+        """Persist and hot-apply outbound MQTT settings."""
         raw = payload.get("integration", payload)
         if not isinstance(raw, dict):
             raise ValueError("Request must contain an integration object")
         current = self.manager.config
         candidate_raw = dict(raw)
-        api_value = candidate_raw.get("api", {})
+        if not candidate_raw.get("warehouse_id"):
+            candidate_raw["warehouse_id"] = current.integration.warehouse_id
         mqtt_value = candidate_raw.get("mqtt", {})
-        if not isinstance(api_value, dict) or not isinstance(mqtt_value, dict):
-            raise ValueError("integration.api and integration.mqtt must be objects")
-        api_raw = dict(api_value)
+        if not isinstance(mqtt_value, dict):
+            raise ValueError("integration.mqtt must be an object")
         mqtt_raw = dict(mqtt_value)
-        if not api_raw.get("token") and current.integration.api_token:
-            api_raw["token"] = current.integration.api_token
         if not mqtt_raw.get("password") and current.integration.mqtt_password:
             mqtt_raw["password"] = current.integration.mqtt_password
-        candidate_raw["api"] = api_raw
         candidate_raw["mqtt"] = mqtt_raw
         candidate = output_config_from_mapping(candidate_raw)
         updated = dataclasses.replace(current, integration=candidate)
@@ -215,13 +200,28 @@ class WebUiApplication:
         return self.integration_config()
 
     def fms_output_status(self) -> dict[str, Any]:
-        """Return a stable, row-major, bit-oriented contract for FMS."""
+        """Return the MQTT v2, row-major, two-bit state contract for FMS."""
         with self._warehouse_runtime_lock:
             runtime = self._warehouse_runtime
-        slots = [self._slot_detail(slot.slot_id, runtime) for slot in runtime.registry.slots]
-        states = [str(slot["state"]) for slot in slots]
-        occupied_bits = "".join("1" if state == "OCCUPIED" else "0" for state in states)
-        valid_bits = "".join("1" if state in {"EMPTY", "OCCUPIED"} else "0" for state in states)
+        state_code_by_name = {
+            "EMPTY": "00",
+            "OCCUPIED": "01",
+            "UNKNOWN": "10",
+            "FAULT": "11",
+        }
+        states: list[str] = []
+        for slot in runtime.registry.slots:
+            slot_state = runtime.engine.state(slot.slot_id)
+            raw_state = (
+                "UNKNOWN"
+                if slot_state is None
+                else getattr(slot_state.state, "value", str(slot_state.state))
+            )
+            # Candidate states are deliberately non-authoritative. Publishing
+            # either candidate as its previous stable value could make FMS act
+            # on evidence that has not completed the confirmation policy.
+            states.append(raw_state if raw_state in state_code_by_name else "UNKNOWN")
+        state_bits = "".join(state_code_by_name[state] for state in states)
         with self._output_sequence_lock:
             self._output_sequence += 1
             sequence = self._output_sequence
@@ -231,11 +231,16 @@ class WebUiApplication:
         )
         layout_version = hashlib.sha256(layout.encode("utf-8")).hexdigest()[:12]
         return {
-            "contract_version": 1,
+            "schema": "WAREHOUSE_STATUS_V1",
+            "source_type": "vision",
+            "company_id": self.manager.config.integration.company_id,
+            "site_id": self.manager.config.integration.site_id,
+            "warehouse_id": self.manager.config.integration.warehouse_id,
+            "warehouse_name": self.manager.config.warehouse.name,
             "slot_count": len(states),
             "order": "left_to_right_top_to_bottom",
-            "occupied_bits": occupied_bits,
-            "valid_bits": valid_bits,
+            "state_bits": state_bits,
+            "states": states,
             "occupied_count": states.count("OCCUPIED"),
             "empty_count": states.count("EMPTY"),
             "unknown_count": states.count("UNKNOWN"),
@@ -245,13 +250,30 @@ class WebUiApplication:
             "generated_at": _utc(),
         }
 
-    def _output_payload(self, data_format: str) -> tuple[bytes, str]:
+    def _output_payloads(self) -> tuple[bytes, bytes]:
+        """Encode one snapshot for both MQTT topics without advancing it twice."""
+
         status = self.fms_output_status()
-        if data_format == "bitstring":
-            return status["occupied_bits"].encode("ascii"), "text/plain; charset=utf-8"
         return (
             json.dumps(status, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-            "application/json; charset=utf-8",
+            status["state_bits"].encode("ascii"),
+        )
+
+    def _output_payload(self, data_format: str) -> tuple[bytes, str]:
+        """Compatibility adapter for internal diagnostics and older callers."""
+
+        json_payload, bits_payload = self._output_payloads()
+        if data_format in {"bitstring", "bits"}:
+            return bits_payload, "text/plain; charset=utf-8"
+        return json_payload, "application/json; charset=utf-8"
+
+    def _output_topic(self, payload_kind: str) -> str:
+        integration = self.manager.config.integration
+        return mqtt_topic_for(
+            integration.company_id,
+            integration.site_id,
+            integration.warehouse_id,
+            payload_kind,
         )
 
     def save_cameras(
@@ -475,9 +497,14 @@ class WebUiApplication:
             ],
         }
 
-    def events(self, event_type: str | None, limit: int) -> list[dict[str, Any]]:
+    def events(
+        self,
+        event_type: str | None,
+        limit: int,
+        since: float | None = None,
+    ) -> list[dict[str, Any]]:
         labels = {camera.camera_id: camera.label for camera in self.manager.config.cameras}
-        events = self.event_store.events(event_type, limit)
+        events = self.event_store.events_since(event_type, since, limit)
         for event in events:
             if event["type"] == "camera":
                 event["camera_label"] = labels.get(event["camera_id"], event["camera_id"])

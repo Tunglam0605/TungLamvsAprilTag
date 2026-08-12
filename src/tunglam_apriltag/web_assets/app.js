@@ -6,6 +6,7 @@ import {CameraStreams} from "./camera-stream.js";
 import {I18n} from "./i18n.js";
 import {OutputIntegration} from "./integration.js";
 import {OverviewCameraView} from "./overview-camera-view.js";
+import {OverviewLog} from "./overview-log.js";
 import {WarehouseView} from "./warehouse.js";
 
 const state = {
@@ -125,6 +126,12 @@ const cameraAccess = new CameraAccess({
   },
 });
 
+const overviewLog = new OverviewLog({
+  request: api,
+  getStatus: () => state.status,
+  text,
+});
+
 function showRoute(route) {
   state.route = route;
   if (route === "events") markEventsRead();
@@ -208,32 +215,10 @@ function renderOverview() {
   }
 }
 
-function renderEvents() {
+async function renderEvents() {
   const host = document.getElementById("eventList");
-  const events = state.status.recent_events || [];
-  const groups = groupEvents(events);
-  const currentGroupKeys = new Set(groups.map(eventGroupKey));
-  state.eventTargetsOpen.forEach(key => {
-    if (!currentGroupKeys.has(key)) state.eventTargetsOpen.delete(key);
-  });
-  renderEventFilters(groups);
-  const visibleGroups = groups.filter(group => eventGroupMatchesFilter(group, state.eventFilter));
-  if (!groups.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = text("noEvents");
-    host.replaceChildren(empty);
-    return;
-  }
-  if (!visibleGroups.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = text("noFilteredEvents");
-    host.replaceChildren(empty);
-    return;
-  }
-  host.replaceChildren(...visibleGroups.map(renderEventGroup));
-  host.setAttribute("role", "list");
+  await overviewLog.refreshEvents();
+  overviewLog.render(host, state.status);
 }
 
 function groupEvents(events) {
@@ -584,7 +569,6 @@ async function refreshStatus() {
 
 function applyLanguage() {
   i18n.apply();
-  document.getElementById("eventFilters").setAttribute("aria-label", text("eventFilterLabel"));
   document.getElementById("mainNavigation").setAttribute(
     "aria-label",
     text("mainNavigation"),
@@ -605,12 +589,15 @@ document.getElementById("mainNavigation").addEventListener("click", event => {
   const button = event.target.closest("[data-route]");
   if (button) navigate(button.dataset.route);
 });
-document.getElementById("eventFilters").addEventListener("click", event => {
-  const button = event.target.closest("[data-event-filter]");
-  if (!button || button.dataset.eventFilter === state.eventFilter) return;
-  state.eventFilter = button.dataset.eventFilter;
-  renderEvents();
-});
+const eventFilters = document.getElementById("eventFilters");
+if (eventFilters) {
+  eventFilters.addEventListener("click", event => {
+    const button = event.target.closest("[data-event-filter]");
+    if (!button || button.dataset.eventFilter === state.eventFilter) return;
+    state.eventFilter = button.dataset.eventFilter;
+    renderEvents();
+  });
+}
 document.getElementById("overviewMode").addEventListener("click", event => {
   const button = event.target.closest("[data-overview-mode]");
   if (!button) return;

@@ -1,12 +1,13 @@
-"""Tests for the read-only FMS output contract and destination settings."""
+"""Tests for the MQTT-only FMS output contract and destination settings."""
 
 from __future__ import annotations
 
 import json
 import pathlib
+import socket
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -18,25 +19,25 @@ from tunglam_apriltag.camera.manager import (
     monitoring_config_to_mapping,
     save_monitoring_config,
 )
-from tunglam_apriltag.output import OutputIntegrationConfig, OutputPublisher
+from tunglam_apriltag.output import (
+    OutputIntegrationConfig,
+    OutputPublisher,
+    mqtt_topic_for,
+)
 from tunglam_apriltag.webui import WebUiApplication, make_handler
 
 
-def test_output_integration_round_trips_and_redacts_secrets(tmp_path: pathlib.Path) -> None:
+def test_mqtt_config_round_trips_and_redacts_password(tmp_path: pathlib.Path) -> None:
     config = monitoring_config_from_mapping(
         {
             "integration": {
                 "enabled": True,
-                "mode": "mqtt",
                 "interval_s": 2.5,
-                "api": {
-                    "url": "https://fms.example.invalid/state",
-                    "data_format": "bitstring",
-                    "token": "api-secret",
-                },
+                "company_id": "aubot",
+                "site_id": "ha-noi",
+                "warehouse_id": "kho-vp",
                 "mqtt": {
                     "host": "broker.example.invalid",
-                    "topic": "warehouse/occupancy",
                     "username": "fms",
                     "password": "mqtt-secret",
                     "tls": True,
@@ -51,21 +52,151 @@ def test_output_integration_round_trips_and_redacts_secrets(tmp_path: pathlib.Pa
     save_monitoring_config(path, config)
     restored = load_monitoring_config(path)
     assert restored.integration == config.integration
+
     safe = monitoring_config_to_mapping(restored)["integration"]
-    assert safe["api"]["token"] == ""
-    assert safe["api"]["token_set"] is True
+    assert "mode" not in safe
+    assert "api" not in safe
+    assert safe["company_id"] == "aubot"
+    assert safe["site_id"] == "ha-noi"
+    assert safe["warehouse_id"] == "kho-vp"
+    assert "project_id" not in safe
+    assert "payload_format" not in safe
     assert safe["mqtt"]["password"] == ""
     assert safe["mqtt"]["password_set"] is True
+    saved_text = path.read_text(encoding="utf-8")
+    assert "[integration.api]" not in saved_text
+    assert "mode =" not in saved_text
 
 
-def test_fms_output_uses_row_major_bits_and_marks_unknown_slots_invalid(
+def test_legacy_api_or_mqtt_config_is_disabled_until_topic_identity_is_set() -> None:
+    for mode in ("api", "mqtt"):
+        config = monitoring_config_from_mapping(
+            {
+                "integration": {
+                    "enabled": True,
+                    "mode": mode,
+                    "api": {"url": "https://old.invalid/state"},
+                    "mqtt": {
+                        "host": "old-broker.invalid",
+                        "topic": "warehouse/occupancy",
+                    },
+                }
+            }
+        )
+        assert config.integration.enabled is False
+        assert config.integration.mqtt_host == "old-broker.invalid"
+
+
+def test_legacy_project_id_migrates_and_warehouse_id_can_be_generated() -> None:
+    config = monitoring_config_from_mapping(
+        {
+            "warehouse": {"name": "Kho Văn Phòng"},
+            "integration": {
+                "enabled": False,
+                "project_id": "aubot",
+                "site_id": "ha-noi",
+                "mqtt": {},
+            }
+        }
+    )
+    assert config.integration.company_id == "aubot"
+    assert config.integration.site_id == "ha-noi"
+    assert config.integration.warehouse_id == "kho-van-phong"
+
+
+def test_topic_uses_stable_company_site_warehouse_ids_and_payload_kind() -> None:
+    assert (
+        mqtt_topic_for("aubot", "ha-noi", "kho-vp", "json")
+        == "warehouse/vision/aubot/ha-noi/kho-vp/status/json"
+    )
+    assert (
+        mqtt_topic_for("aubot", "ha-noi", "kho-vp", "bits")
+        == "warehouse/vision/aubot/ha-noi/kho-vp/status/bits"
+    )
+    with pytest.raises(ValueError, match="company_id"):
+        mqtt_topic_for("AUBOT", "ha-noi", "kho-vp", "json")
+    with pytest.raises(ValueError, match="site_id"):
+        mqtt_topic_for("aubot", "ha/noi", "kho-vp", "json")
+    with pytest.raises(ValueError, match="payload_kind"):
+        mqtt_topic_for("aubot", "ha-noi", "kho-vp", "xml")
+
+
+def test_warehouse_display_name_change_preserves_id_and_mqtt_topics(
     tmp_path: pathlib.Path,
 ) -> None:
     config_path = tmp_path / "monitoring.toml"
     save_monitoring_config(
         config_path,
         monitoring_config_from_mapping(
-            {"warehouse": {"rows": 2, "columns": 2, "start_tag_id": 1}}
+            {
+                "warehouse": {
+                    "name": "Kho VP",
+                    "rows": 1,
+                    "columns": 1,
+                    "start_tag_id": 0,
+                },
+                "integration": {
+                    "enabled": False,
+                    "company_id": "aubot",
+                    "site_id": "ha-noi",
+                    "warehouse_id": "kho-vp",
+                },
+            }
+        ),
+    )
+    app = WebUiApplication(
+        config_path,
+        "webui-token",
+        database_path=tmp_path / "warehouse.db",
+    )
+    expected_topics = {
+        "json": "warehouse/vision/aubot/ha-noi/kho-vp/status/json",
+        "bits": "warehouse/vision/aubot/ha-noi/kho-vp/status/bits",
+    }
+    try:
+        assert app.integration_config()["integration"]["mqtt"]["topics"] == expected_topics
+        app.save_cameras(
+            {
+                "warehouse": {
+                    "name": "Kho Văn Phòng đã đổi tên",
+                    "family": app.manager.config.warehouse.family,
+                    "rows": 1,
+                    "columns": 1,
+                    "start_tag_id": 0,
+                }
+            }
+        )
+        assert app.manager.config.integration.warehouse_id == "kho-vp"
+        assert app.integration_config()["integration"]["mqtt"]["topics"] == expected_topics
+    finally:
+        app.close()
+
+    restored = load_monitoring_config(config_path)
+    assert restored.warehouse.name == "Kho Văn Phòng đã đổi tên"
+    assert restored.integration.warehouse_id == "kho-vp"
+
+
+def test_fms_payload_uses_row_major_bits_and_mqtt_identity(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(
+            {
+                "warehouse": {
+                    "name": "Kho Văn Phòng",
+                    "rows": 2,
+                    "columns": 2,
+                    "start_tag_id": 1,
+                },
+                "integration": {
+                    "enabled": False,
+                    "company_id": "aubot",
+                    "site_id": "ha-noi",
+                    "warehouse_id": "kho-vp",
+                },
+            }
         ),
     )
     app = WebUiApplication(
@@ -74,32 +205,109 @@ def test_fms_output_uses_row_major_bits_and_marks_unknown_slots_invalid(
         database_path=tmp_path / "warehouse.db",
     )
     try:
-        app.save_integration({"enabled": False, "mode": "api"})
         output = app.fms_output_status()
+        assert output["schema"] == "WAREHOUSE_STATUS_V1"
+        assert output["source_type"] == "vision"
+        assert output["company_id"] == "aubot"
+        assert output["site_id"] == "ha-noi"
+        assert output["warehouse_id"] == "kho-vp"
+        assert output["warehouse_name"] == "Kho Văn Phòng"
         assert output["slot_count"] == 4
-        assert output["occupied_bits"] == "0000"
-        assert output["valid_bits"] == "0000"
+        assert output["states"] == ["UNKNOWN"] * 4
+        assert output["state_bits"] == "10101010"
         json_payload = json.loads(app._output_payload("json")[0])  # noqa: SLF001
-        assert json_payload["occupied_bits"] == output["occupied_bits"]
-        assert json_payload["valid_bits"] == output["valid_bits"]
-        assert json_payload["slot_count"] == output["slot_count"]
-        assert app._output_payload("bitstring") == (b"0000", "text/plain; charset=utf-8")  # noqa: SLF001
+        assert json_payload["schema"] == "WAREHOUSE_STATUS_V1"
+        assert json_payload["source_type"] == "vision"
+        assert json_payload["states"] == ["UNKNOWN"] * 4
+        assert json_payload["state_bits"] == output["state_bits"]
+        assert "contract_version" not in json_payload
+        assert "topic" not in json_payload
+        assert "state_encoding" not in json_payload
+        assert app._output_payload("bitstring") == (  # noqa: SLF001
+            b"10101010",
+            "text/plain; charset=utf-8",
+        )
     finally:
         app.close()
 
 
-def test_integration_and_fms_routes_require_the_expected_credentials(
+def test_fms_payload_encodes_all_slot_states_in_row_major_order(
     tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_path = tmp_path / "monitoring.toml"
-    save_monitoring_config(config_path, monitoring_config_from_mapping({}))
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(
+            {
+                "warehouse": {
+                    "name": "Kho A",
+                    "rows": 1,
+                    "columns": 4,
+                    "start_tag_id": 1,
+                },
+                "integration": {
+                    "enabled": False,
+                    "company_id": "aubot",
+                    "site_id": "ha-noi",
+                    "warehouse_id": "kho-a",
+                },
+            }
+        ),
+    )
     app = WebUiApplication(
         config_path,
         "webui-token",
         database_path=tmp_path / "warehouse.db",
-        output_token="fms-output-token",
+    )
+    expected_states = ["EMPTY", "OCCUPIED", "UNKNOWN", "FAULT"]
+    states_by_slot = {
+        f"R01C{column:02d}": state
+        for column, state in enumerate(expected_states, start=1)
+    }
+    with app._warehouse_runtime_lock:  # noqa: SLF001 - contract fixture
+        runtime = app._warehouse_runtime  # noqa: SLF001 - contract fixture
+    monkeypatch.setattr(
+        runtime.engine,
+        "state",
+        lambda slot_id: SimpleNamespace(
+            state=SimpleNamespace(value=states_by_slot[slot_id])
+        ),
+    )
+    try:
+        output = app.fms_output_status()
+        assert output["states"] == expected_states
+        assert output["state_bits"] == "00011011"
+        assert output["empty_count"] == 1
+        assert output["occupied_count"] == 1
+        assert output["unknown_count"] == 1
+        assert output["fault_count"] == 1
+        assert app._output_payload("bitstring") == (  # noqa: SLF001
+            b"00011011",
+            "text/plain; charset=utf-8",
+        )
+    finally:
+        app.close()
+
+
+def test_internal_integration_route_saves_only_mqtt_settings(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(
+            {"warehouse": {"name": "Kho VP", "rows": 1, "columns": 1}}
+        ),
+    )
+    app = WebUiApplication(
+        config_path,
+        "webui-token",
+        database_path=tmp_path / "warehouse.db",
         camera_admin_token="camera-admin-token",
     )
+    from http.server import ThreadingHTTPServer
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -131,12 +339,16 @@ def test_integration_and_fms_routes_require_the_expected_credentials(
                 {
                     "integration": {
                         "enabled": False,
-                        "mode": "api",
-                        "api": {
-                            "url": "https://fms.example.invalid/state",
-                            "token": "secret-token",
+                        "interval_s": 1,
+                        "company_id": "aubot",
+                        "site_id": "ha-noi",
+                        "warehouse_id": "kho-vp",
+                        "mqtt": {
+                            "host": "broker.example.invalid",
+                            "password": "mqtt-secret",
+                            "qos": 1,
+                            "retain": True,
                         },
-                        "mqtt": {},
                     }
                 }
             ).encode(),
@@ -144,22 +356,20 @@ def test_integration_and_fms_routes_require_the_expected_credentials(
         )
         with urlopen(save, timeout=3) as response:
             saved = json.loads(response.read())
-        assert saved["integration"]["api"]["token"] == ""
-        assert saved["integration"]["api"]["token_set"] is True
+        integration = saved["integration"]
+        assert "api" not in integration
+        assert "mode" not in integration
+        assert integration["mqtt"]["password"] == ""
+        assert integration["mqtt"]["password_set"] is True
+        assert integration["mqtt"]["topics"] == {
+            "json": "warehouse/vision/aubot/ha-noi/kho-vp/status/json",
+            "bits": "warehouse/vision/aubot/ha-noi/kho-vp/status/bits",
+        }
 
-        integration = Request(f"{base_url}/api/integration", headers={"Cookie": cookies})
-        with urlopen(integration, timeout=3) as response:
-            body = json.loads(response.read())
-        assert body["integration"]["api"]["url"] == "https://fms.example.invalid/state"
-        assert body["status"]["enabled"] is False
-
-        output = Request(
-            f"{base_url}/api/v1/fms/occupancy-bits?format=bitstring",
-            headers={"X-Output-Token": "fms-output-token"},
-        )
-        with urlopen(output, timeout=3) as response:
-            assert response.read() == b""
-            assert response.headers["Content-Type"] == "text/plain; charset=utf-8"
+        stale_output = Request(f"{base_url}/api/v1/fms/occupancy-bits")
+        with pytest.raises(HTTPError) as removed:
+            urlopen(stale_output, timeout=3)
+        assert removed.value.code == 404
     finally:
         server.shutdown()
         server.server_close()
@@ -167,57 +377,115 @@ def test_integration_and_fms_routes_require_the_expected_credentials(
         app.close()
 
 
-def test_output_publisher_posts_without_blocking_the_caller() -> None:
-    received: list[tuple[str, bytes, str]] = []
+def test_output_publisher_sends_matching_json_and_bits_in_one_mqtt_cycle() -> None:
+    received: list[tuple[int, str, bytes]] = []
+    errors: list[BaseException] = []
     received_event = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(3.0)
 
-    class CaptureHandler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length", "0"))
-            received.append(
-                (
-                    self.path,
-                    self.rfile.read(length),
-                    self.headers.get("Content-Type", ""),
-                )
-            )
+    def broker() -> None:
+        try:
+            client, _address = listener.accept()
+            with client:
+                client.settimeout(3.0)
+                connect_header, _connect_body = _read_packet(client)
+                assert connect_header == 0x10
+                client.sendall(b"\x20\x02\x00\x00")
+                for _ in range(2):
+                    publish_header, publish_body = _read_packet(client)
+                    topic_size = int.from_bytes(publish_body[:2], "big")
+                    topic_end = 2 + topic_size
+                    topic = publish_body[2:topic_end].decode("utf-8")
+                    packet_id = publish_body[topic_end : topic_end + 2]
+                    payload = publish_body[topic_end + 2 :]
+                    received.append((publish_header, topic, payload))
+                    client.sendall(b"\x40\x02" + packet_id)
+                received_event.set()
+        except BaseException as exc:  # noqa: BLE001 - surfaced in the test thread
+            errors.append(exc)
             received_event.set()
-            self.send_response(204)
-            self.end_headers()
 
-        def log_message(self, format: str, *args: object) -> None:
-            del format, args
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), CaptureHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=broker, daemon=True)
     thread.start()
+    mqtt_payload = {
+        "schema": "WAREHOUSE_STATUS_V1",
+        "source_type": "vision",
+        "company_id": "aubot",
+        "site_id": "ha-noi",
+        "warehouse_id": "kho-vp",
+        "states": ["EMPTY", "OCCUPIED", "UNKNOWN", "FAULT"],
+        "state_bits": "00011011",
+    }
+    encoded_payload = json.dumps(mqtt_payload, separators=(",", ":")).encode("utf-8")
     publisher = OutputPublisher(
         OutputIntegrationConfig(
             enabled=True,
-            mode="api",
             interval_s=0.2,
-            api_url=f"http://127.0.0.1:{server.server_port}/fms/state",
-            api_data_format="bitstring",
+            company_id="aubot",
+            site_id="ha-noi",
+            warehouse_id="kho-vp",
+            mqtt_host="127.0.0.1",
+            mqtt_port=listener.getsockname()[1],
+            mqtt_qos=1,
+            mqtt_retain=True,
         ),
-        lambda data_format: (
-            b"0101",
-            "text/plain; charset=utf-8" if data_format == "bitstring" else "application/json",
-        ),
+        lambda: (encoded_payload, b"00011011"),
+        lambda kind: mqtt_topic_for("aubot", "ha-noi", "kho-vp", kind),
     )
     try:
+        started_at = time.monotonic()
         publisher.start()
+        assert time.monotonic() - started_at < 0.1
         assert received_event.wait(3.0)
-        assert received[0] == (
-            "/fms/state",
-            b"0101",
-            "text/plain; charset=utf-8",
-        )
+        assert errors == []
+        assert len(received) == 2
+        by_topic = {topic: (header, payload) for header, topic, payload in received}
+        json_header, json_payload = by_topic[
+            "warehouse/vision/aubot/ha-noi/kho-vp/status/json"
+        ]
+        bits_header, bits_payload = by_topic[
+            "warehouse/vision/aubot/ha-noi/kho-vp/status/bits"
+        ]
+        assert json_header & 0x01 == bits_header & 0x01 == 1  # retain
+        assert (json_header >> 1) & 0x03 == 1  # QoS 1
+        assert (bits_header >> 1) & 0x03 == 1  # QoS 1
+        decoded_json = json.loads(json_payload)
+        assert decoded_json == mqtt_payload
+        assert bits_payload.decode("ascii") == decoded_json["state_bits"]
         deadline = time.monotonic() + 1.0
-        while publisher.status()["published_count"] < 1 and time.monotonic() < deadline:
+        while publisher.status()["published_cycles"] < 1 and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert publisher.status()["published_count"] >= 1
+        status = publisher.status()
+        assert status["published_cycles"] >= 1
+        assert status["published_messages"] >= 2
     finally:
         publisher.close()
-        server.shutdown()
-        server.server_close()
+        listener.close()
         thread.join(timeout=2)
+
+
+def _read_packet(sock: socket.socket) -> tuple[int, bytes]:
+    header = _read_exact(sock, 1)[0]
+    multiplier = 1
+    remaining = 0
+    while True:
+        encoded = _read_exact(sock, 1)[0]
+        remaining += (encoded & 127) * multiplier
+        if encoded & 128 == 0:
+            break
+        multiplier *= 128
+    return header, _read_exact(sock, remaining)
+
+
+def _read_exact(sock: socket.socket, size: int) -> bytes:
+    result = bytearray()
+    while len(result) < size:
+        chunk = sock.recv(size - len(result))
+        if not chunk:
+            raise ConnectionError("socket closed")
+        result.extend(chunk)
+    return bytes(result)

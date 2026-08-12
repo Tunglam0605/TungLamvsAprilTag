@@ -34,29 +34,28 @@ camera_frozen_difference_threshold = 2.0
 camera_processing_failure_limit = 3
 camera_processing_retry_delay_s = 0.05
 
-# Optional one-way output to a company FMS/server. Secrets stay in the local
-# ignored monitoring.toml file and are never committed.
+# Optional one-way MQTT output to a company FMS/server. Every snapshot is sent
+# to warehouse/vision/<company_id>/<site_id>/<warehouse_id>/status/json and
+# warehouse/vision/<company_id>/<site_id>/<warehouse_id>/status/bits.
+# warehouse_id is stable and independent of the display name in [warehouse].
+# JSON uses schema="WAREHOUSE_STATUS_V1" and source_type="vision";
+# /status/bits carries the raw 2-bit state string.
+# Secrets stay in the ignored local monitoring.toml file.
 [integration]
 enabled = false
-mode = "api"
 interval_s = 1.0
-
-[integration.api]
-url = "https://fms.example.invalid/api/v1/warehouse"
-method = "POST"
-data_format = "json"
-token = ""
-timeout_s = 5.0
+company_id = "aubot"
+site_id = "ha-noi"
+warehouse_id = "kho-vp"
 
 [integration.mqtt]
-host = ""
+host = "mqtt.example.invalid"
 port = 1883
-topic = "warehouse/occupancy"
 username = ""
 password = ""
 tls = false
-qos = 0
-retain = false
+qos = 1
+retain = true
 client_id = ""
 
 # Optional warehouse map. The WebUI can generate this grid and store only the

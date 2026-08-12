@@ -147,6 +147,28 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     )
 
 
+def test_navigation_starts_with_overview_and_output_is_mqtt_only() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    integration = (ASSET_ROOT / "integration.js").read_text(encoding="utf-8")
+
+    navigation = page.split('<nav id="mainNavigation"', 1)[1].split("</nav>", 1)[0]
+    assert navigation.index('data-route="overview"') < navigation.index(
+        'data-route="integration"'
+    )
+    assert 'id="integrationMode"' not in page
+    assert 'id="integrationApiPanel"' not in page
+    assert 'id="integrationProjectId"' not in page
+    assert 'id="integrationCompanyId"' in page
+    assert 'id="integrationSiteId"' in page
+    assert 'id="integrationWarehouseId"' in page
+    assert 'id="integrationFormat"' not in page
+    assert 'id="integrationMqttJsonTopic"' in page
+    assert 'id="integrationMqttBitsTopic"' in page
+    assert "integrationApi" not in integration
+    assert "payload_format" not in integration
+    assert "warehouse/vision/${company}/${site}/${warehouse}/status" in integration
+
+
 def test_detection_overlay_uses_three_hamming_quality_levels() -> None:
     overlay = (ASSET_ROOT / "detection-overlay.js").read_text(encoding="utf-8")
     styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
@@ -235,22 +257,22 @@ def test_observation_log_navigation_exposes_an_accessible_unread_badge() -> None
     assert "EVENT_READ_STORAGE_KEY" in source
 
 
-def test_operations_log_groups_incidents_and_has_mobile_filters() -> None:
+def test_operations_log_uses_daily_warehouse_timeline() -> None:
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
     styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
     source = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+    overview_log = (ASSET_ROOT / "overview-log.js").read_text(encoding="utf-8")
 
-    assert 'id="eventFilters"' in page
-    assert 'data-event-filter="attention"' in page
-    assert "function groupEvents(events)" in source
-    assert 'item.setAttribute("role", "listitem")' in source
-    assert 'item.className = `event-group is-${severity}`' in source
-    assert 'change.className = "event-change"' in source
-    assert 'details.className = "event-target-details"' in source
-    assert "groupEvents(events.filter(" in source
-    assert ".event-filters" in styles
-    assert ".event-group-body" in styles
-    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in styles
+    assert 'id="eventFilters"' not in page
+    assert 'id="eventList" class="overview-log-host"' in page
+    assert 'from "./overview-log.js"' in source
+    assert "export class OverviewLog" in overview_log
+    assert 'table.className = "overview-log-table"' in overview_log
+    assert 'row.className = "overview-log-row"' in overview_log
+    assert ".overview-log-table" in styles
+    assert ".overview-log-row" in styles
+    assert ".overview-log-segment.is-empty" in styles
+    assert ".overview-log-segment.is-occupied" in styles
 
 
 def test_warehouse_dimensions_use_family_capacity_instead_of_fixed_fifty() -> None:

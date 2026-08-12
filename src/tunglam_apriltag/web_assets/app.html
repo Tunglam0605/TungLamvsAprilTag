@@ -17,10 +17,6 @@
       </div>
 
       <nav id="mainNavigation" class="navigation" aria-label="Điều hướng chính">
-        <button type="button" data-route="integration">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8m-6-3 3 3-3 3"/><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2"/></svg>
-          <span data-i18n="integration">Output integration</span>
-        </button>
         <button type="button" data-route="overview">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
           <span data-i18n="overview">Tổng quan</span>
@@ -32,6 +28,10 @@
         <button type="button" data-route="warehouse">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V7l9-4 9 4v14"/><path d="m3 7 9 4 9-4M7 9v12m5-10v10m5-12v12"/></svg>
           <span data-i18n="warehouse">Quản lý kho</span>
+        </button>
+        <button type="button" data-route="integration">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8m-6-3 3 3-3 3"/><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2"/></svg>
+          <span data-i18n="integration">MQTT</span>
         </button>
         <button id="eventsNavigationButton" class="events-navigation-button" type="button" data-route="events">
           <span class="navigation-icon" aria-hidden="true">
@@ -205,70 +205,56 @@
 
         <section id="view-integration" class="view" data-view="integration" hidden>
           <div class="section-heading">
-            <div><h2 data-i18n="integrationTitle">Output integration</h2><p data-i18n="integrationHint">Configure the one-way warehouse output sent to FMS or a company server.</p></div>
+            <div><h2 data-i18n="integrationTitle">MQTT publishing</h2><p data-i18n="integrationHint">Publish warehouse status to FMS through one MQTT broker.</p></div>
             <span id="integrationStatus" class="status-chip" aria-live="polite"></span>
           </div>
           <form id="integrationForm" class="panel editor integration-form">
             <div class="integration-form-grid">
               <div class="integration-form-heading">
-                <h3 data-i18n="integrationChannel">Output channel</h3>
-                <p data-i18n="integrationChannelHint">Read-only output only; external systems cannot control cameras.</p>
+                <h3 data-i18n="integrationChannel">MQTT channel</h3>
+                <p data-i18n="integrationChannelHint">Always publishes both full JSON and a 2-bit state string; external systems cannot control cameras.</p>
               </div>
               <label class="switch-row integration-enable-row" for="integrationEnabled">
                 <input id="integrationEnabled" type="checkbox">
-                <span><strong data-i18n="integrationEnabled">Enable output publishing</strong></span>
+                <span><strong data-i18n="integrationEnabled">Enable MQTT publishing</strong></span>
               </label>
               <div class="field-grid integration-core-fields">
-                <div class="field"><label for="integrationMode" data-i18n="integrationMode">Method</label><select id="integrationMode"><option value="api" data-i18n="integrationModeApi">HTTP API</option><option value="mqtt" data-i18n="integrationModeMqtt">MQTT</option></select></div>
                 <div class="field"><label for="integrationInterval" data-i18n="integrationInterval">Publish interval (seconds)</label><input id="integrationInterval" type="number" min="0.2" max="3600" step="0.1" required></div>
-                <div class="field"><label for="integrationFormat" data-i18n="integrationFormat">Payload format</label><select id="integrationFormat"><option value="json">JSON</option><option value="bitstring">Bitstring (0110...)</option></select></div>
               </div>
             </div>
 
-            <section id="integrationApiPanel" class="integration-channel-panel" aria-labelledby="integrationApiTitle">
-              <div class="section-heading compact"><div><h3 id="integrationApiTitle" data-i18n="integrationApiTitle">HTTP API</h3><p data-i18n="integrationApiHint">Send POST or PUT requests to the company server endpoint.</p></div></div>
-              <div class="field-grid two-columns">
-                <div class="field"><label for="integrationApiUrl" data-i18n="integrationApiUrl">Endpoint URL</label><input id="integrationApiUrl" type="url" maxlength="2048" placeholder="https://fms.example/api/warehouse"></div>
-                <div class="field"><label for="integrationApiMethod" data-i18n="integrationApiMethod">HTTP method</label><select id="integrationApiMethod"><option value="POST">POST</option><option value="PUT">PUT</option></select></div>
-                <div class="field"><label for="integrationApiTimeout" data-i18n="integrationApiTimeout">Request timeout (seconds)</label><input id="integrationApiTimeout" type="number" min="0.2" max="60" step="0.1"></div>
-                <div class="field field-span-two"><label for="integrationApiToken" data-i18n="integrationApiToken">Bearer token (optional)</label><input id="integrationApiToken" type="password" autocomplete="new-password" placeholder="Write-only token"></div>
-              </div>
-            </section>
-
-            <section id="integrationMqttPanel" class="integration-channel-panel" aria-labelledby="integrationMqttTitle" hidden>
-              <div class="section-heading compact"><div><h3 id="integrationMqttTitle" data-i18n="integrationMqttTitle">MQTT</h3><p data-i18n="integrationMqttHint">Publish the payload to the selected MQTT broker topic.</p></div></div>
+            <section id="integrationMqttPanel" class="integration-channel-panel" aria-labelledby="integrationMqttTitle">
+              <div class="section-heading compact"><div><h3 id="integrationMqttTitle" data-i18n="integrationMqttTitle">MQTT</h3><p data-i18n="integrationMqttHint">Both topics are built from the company, site, and stable warehouse identifiers.</p></div></div>
               <div class="field-grid two-columns">
                 <div class="field"><label for="integrationMqttHost" data-i18n="integrationMqttHost">Broker host</label><input id="integrationMqttHost" maxlength="255" placeholder="mqtt.example.com"></div>
                 <div class="field"><label for="integrationMqttPort" data-i18n="integrationMqttPort">Port</label><input id="integrationMqttPort" type="number" min="1" max="65535" step="1"></div>
-                <div class="field field-span-two"><label for="integrationMqttTopic" data-i18n="integrationMqttTopic">Topic</label><input id="integrationMqttTopic" maxlength="512" placeholder="warehouse/occupancy"></div>
+                <div class="field"><label for="integrationCompanyId" data-i18n="integrationCompanyId">Company ID</label><input id="integrationCompanyId" maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" placeholder="aubot"></div>
+                <div class="field"><label for="integrationSiteId" data-i18n="integrationSiteId">Site ID</label><input id="integrationSiteId" maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" placeholder="ha-noi"></div>
+                <div class="field"><label for="integrationWarehouseId" data-i18n="integrationWarehouseId">Warehouse ID</label><input id="integrationWarehouseId" aria-describedby="integrationWarehouseIdHint" maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" placeholder="kho-vp"><p id="integrationWarehouseIdHint" class="field-hint" data-i18n="integrationWarehouseIdHint">Stable system ID; changing the warehouse display name does not change this value.</p></div>
+                <div class="field"><label for="integrationWarehouseName" data-i18n="integrationWarehouseName">Warehouse name</label><output id="integrationWarehouseName" class="mqtt-topic-preview">Kho chính</output></div>
+                <div class="field field-span-two"><label for="integrationMqttJsonTopic" data-i18n="integrationMqttJsonTopic">JSON status topic</label><output id="integrationMqttJsonTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/status/json</output></div>
+                <div class="field field-span-two"><label for="integrationMqttBitsTopic" data-i18n="integrationMqttBitsTopic">2-bit status topic</label><output id="integrationMqttBitsTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/status/bits</output></div>
                 <div class="field"><label for="integrationMqttUsername" data-i18n="integrationMqttUsername">Username</label><input id="integrationMqttUsername" maxlength="256" autocomplete="username"></div>
                 <div class="field"><label for="integrationMqttPassword" data-i18n="integrationMqttPassword">Password</label><input id="integrationMqttPassword" type="password" maxlength="512" autocomplete="new-password" placeholder="Write-only password"></div>
-                <div class="field"><label for="integrationMqttQos" data-i18n="integrationMqttQos">QoS</label><select id="integrationMqttQos"><option value="0">0 - At most once</option><option value="1">1 - At least once</option></select></div>
+                <div class="field"><label for="integrationMqttQos" data-i18n="integrationMqttQos">QoS</label><select id="integrationMqttQos"><option value="0" data-i18n="integrationMqttQos0">0 - Fast, no acknowledgement</option><option value="1" data-i18n="integrationMqttQos1">1 - Acknowledged delivery</option></select></div>
                 <div class="field"><label for="integrationMqttClientId" data-i18n="integrationMqttClientId">Client ID (optional)</label><input id="integrationMqttClientId" maxlength="128"></div>
                 <label class="switch-row integration-inline-toggle" for="integrationMqttTls"><input id="integrationMqttTls" type="checkbox"><span><strong data-i18n="integrationMqttTls">Use TLS</strong></span></label>
-                <label class="switch-row integration-inline-toggle" for="integrationMqttRetain"><input id="integrationMqttRetain" type="checkbox"><span><strong data-i18n="integrationMqttRetain">Retain message</strong></span></label>
+                <label class="switch-row integration-inline-toggle" for="integrationMqttRetain"><input id="integrationMqttRetain" type="checkbox"><span><strong data-i18n="integrationMqttRetain">Keep latest status</strong></span></label>
               </div>
             </section>
 
             <div class="integration-form-actions">
               <p id="integrationNotice" class="form-notice" role="alert" aria-live="polite"></p>
-              <button id="integrationSave" class="button primary" type="submit" data-i18n="integrationSave">Save output configuration</button>
+              <button id="integrationSave" class="button primary" type="submit" data-i18n="integrationSave">Save MQTT configuration</button>
             </div>
           </form>
         </section>
 
         <section id="view-events" class="view" data-view="events" hidden>
           <div class="section-heading">
-            <div><h2 data-i18n="events">Nhật ký vận hành</h2><p data-i18n="eventHint">Chỉ lưu các thay đổi trạng thái ô kho và camera cần theo dõi.</p></div>
+            <div><h2 data-i18n="events">Tổng quan kho</h2><p data-i18n="eventHint">Trạng thái từng ô kho theo thời gian trong ngày hiện tại.</p></div>
           </div>
-          <div id="eventFilters" class="event-filters" role="group" aria-label="Lọc nhật ký">
-            <button class="event-filter" type="button" data-event-filter="all" aria-pressed="true"><span data-i18n="eventFilterAll">Tất cả</span><strong data-event-filter-count>0</strong></button>
-            <button class="event-filter" type="button" data-event-filter="recovery" aria-pressed="false"><span data-i18n="eventFilterEmpty">Ô trống</span><strong data-event-filter-count>0</strong></button>
-            <button class="event-filter" type="button" data-event-filter="occupied" aria-pressed="false"><span data-i18n="eventFilterOccupied">Có hàng</span><strong data-event-filter-count>0</strong></button>
-            <button class="event-filter" type="button" data-event-filter="attention" aria-pressed="false"><span data-i18n="eventFilterAttention">Cần kiểm tra</span><strong data-event-filter-count>0</strong></button>
-            <button class="event-filter" type="button" data-event-filter="camera" aria-pressed="false"><span data-i18n="eventFilterCamera">Camera</span><strong data-event-filter-count>0</strong></button>
-          </div>
-          <div id="eventList" class="event-list"></div>
+          <div id="eventList" class="overview-log-host"></div>
         </section>
 
         <section id="view-camera" class="view" data-view="camera" hidden>

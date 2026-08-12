@@ -1,4 +1,4 @@
-"""Outbound warehouse output integrations (HTTP API and MQTT).
+"""Outbound warehouse state publishing over MQTT.
 
 The monitoring core remains the source of truth.  This module only publishes
 read-only snapshots and never accepts commands from the destination system.
@@ -7,45 +7,78 @@ read-only snapshots and never accepts commands from the destination system.
 from __future__ import annotations
 
 import dataclasses
-import http.client
 import json
 import logging
+import re
 import secrets
 import socket
 import ssl
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.parse import urlsplit
 
 LOGGER = logging.getLogger(__name__)
-OUTPUT_MODES = ("api", "mqtt")
-OUTPUT_DATA_FORMATS = ("json", "bitstring")
-OUTPUT_API_METHODS = ("POST", "PUT")
+MQTT_TOPIC_PREFIX = "warehouse/vision"
+MQTT_PAYLOAD_KINDS = ("json", "bits")
 
 
 @dataclasses.dataclass(frozen=True)
 class OutputIntegrationConfig:
-    """Persistent destination settings for one-way warehouse output."""
+    """Persistent settings for one-way MQTT warehouse output."""
 
     enabled: bool = False
-    mode: str = "api"
     interval_s: float = 1.0
-    api_url: str = ""
-    api_method: str = "POST"
-    api_data_format: str = "json"
-    api_token: str = ""
-    api_timeout_s: float = 5.0
+    company_id: str = ""
+    site_id: str = ""
+    warehouse_id: str = ""
     mqtt_host: str = ""
     mqtt_port: int = 1883
-    mqtt_topic: str = ""
     mqtt_username: str = ""
     mqtt_password: str = ""
     mqtt_tls: bool = False
-    mqtt_qos: int = 0
-    mqtt_retain: bool = False
+    mqtt_qos: int = 1
+    mqtt_retain: bool = True
     mqtt_client_id: str = ""
+
+
+def mqtt_topic_for(
+    company_id: str,
+    site_id: str,
+    warehouse_id: str,
+    payload_kind: str,
+) -> str:
+    """Build one canonical warehouse-vision MQTT output topic."""
+
+    company = _topic_identifier(company_id, "integration.company_id")
+    site = _topic_identifier(site_id, "integration.site_id")
+    warehouse = _topic_identifier(warehouse_id, "integration.warehouse_id")
+    if payload_kind not in MQTT_PAYLOAD_KINDS:
+        raise ValueError("payload_kind must be 'json' or 'bits'")
+    if not company or not site or not warehouse:
+        raise ValueError("company_id, site_id and warehouse_id are required for MQTT topics")
+    return f"{MQTT_TOPIC_PREFIX}/{company}/{site}/{warehouse}/status/{payload_kind}"
+
+
+def warehouse_topic_id(warehouse_name: str) -> str:
+    """Derive a migration-only stable ID from the current display name."""
+
+    normalized = unicodedata.normalize(
+        "NFKD", warehouse_name.replace("Đ", "D").replace("đ", "d")
+    )
+    ascii_name = normalized.encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_name).strip("-")
+    if not slug:
+        raise ValueError("warehouse.name must contain a letter or number for MQTT publishing")
+    return slug[:64].rstrip("-")
+
+
+def _topic_identifier(value: Any, name: str) -> str:
+    identifier = _string(value, name, 64, allow_empty=True)
+    if identifier and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", identifier):
+        raise ValueError(f"{name} must use lowercase letters, numbers, '-' or '_'")
+    return identifier
 
 
 def output_config_from_mapping(raw: Any) -> OutputIntegrationConfig:
@@ -55,45 +88,51 @@ def output_config_from_mapping(raw: Any) -> OutputIntegrationConfig:
         raw = {}
     if not isinstance(raw, Mapping):
         raise ValueError("[integration] must be a table")
-    api = raw.get("api", {})
     mqtt = raw.get("mqtt", {})
-    if not isinstance(api, Mapping) or not isinstance(mqtt, Mapping):
-        raise ValueError("[integration.api] and [integration.mqtt] must be tables")
-    mode = _string(raw.get("mode", "api"), "integration.mode", 16)
-    if mode not in OUTPUT_MODES:
-        raise ValueError("integration.mode must be 'api' or 'mqtt'")
-    api_method = _string(api.get("method", "POST"), "integration.api.method", 8).upper()
-    if api_method not in OUTPUT_API_METHODS:
-        raise ValueError("integration.api.method must be 'POST' or 'PUT'")
-    api_data_format = _string(
-        api.get("data_format", "json"), "integration.api.data_format", 16
-    )
-    if api_data_format not in OUTPUT_DATA_FORMATS:
-        raise ValueError("integration.api.data_format must be 'json' or 'bitstring'")
-    enabled = _boolean(raw.get("enabled", False), "integration.enabled")
+    if not isinstance(mqtt, Mapping):
+        raise ValueError("[integration.mqtt] must be a table")
+
+    # Compatibility with the previous API/MQTT schema. API publishing is never
+    # started after an upgrade; the next WebUI save rewrites MQTT-only TOML.
+    legacy_mode = raw.get("mode")
+    if legacy_mode is not None and legacy_mode not in {"api", "mqtt"}:
+        raise ValueError("legacy integration.mode must be 'api' or 'mqtt'")
+    requested_enabled = _boolean(raw.get("enabled", False), "integration.enabled")
     interval_s = _number(raw.get("interval_s", 1.0), "integration.interval_s", 0.2, 3600.0)
-    api_url = _string(api.get("url", ""), "integration.api.url", 2048, allow_empty=True)
+    company_id = _topic_identifier(
+        raw.get("company_id", raw.get("project_id", "")),
+        "integration.company_id",
+    )
+    site_id = _topic_identifier(raw.get("site_id", ""), "integration.site_id")
+    warehouse_id = _topic_identifier(
+        raw.get("warehouse_id", ""), "integration.warehouse_id"
+    )
+    legacy_schema = "mode" in raw or "api" in raw or "topic" in mqtt
+    enabled = requested_enabled and legacy_mode != "api"
+    if enabled and legacy_schema and (not company_id or not site_id):
+        LOGGER.warning(
+            "Legacy output publishing was disabled until MQTT company_id, site_id and "
+            "warehouse_id are configured"
+        )
+        enabled = False
+
     mqtt_host = _string(mqtt.get("host", ""), "integration.mqtt.host", 255, allow_empty=True)
-    mqtt_topic = _string(mqtt.get("topic", ""), "integration.mqtt.topic", 512, allow_empty=True)
-    if enabled and mode == "api":
-        parts = urlsplit(api_url)
-        if parts.scheme not in {"http", "https"} or not parts.netloc:
-            raise ValueError("integration.api.url must start with http:// or https://")
-    if enabled and mode == "mqtt" and (not mqtt_host or not mqtt_topic):
-        raise ValueError("integration.mqtt.host and integration.mqtt.topic are required")
-    mqtt_qos = _integer(mqtt.get("qos", 0), "integration.mqtt.qos", 0, 1)
+    if enabled and not mqtt_host:
+        raise ValueError("integration.mqtt.host is required when MQTT publishing is enabled")
+    if enabled and (not company_id or not site_id):
+        raise ValueError(
+            "integration.company_id and integration.site_id are required when MQTT publishing "
+            "is enabled"
+        )
+    mqtt_qos = _integer(mqtt.get("qos", 1), "integration.mqtt.qos", 0, 1)
     return OutputIntegrationConfig(
         enabled=enabled,
-        mode=mode,
         interval_s=interval_s,
-        api_url=api_url,
-        api_method=api_method,
-        api_data_format=api_data_format,
-        api_token=_string(api.get("token", ""), "integration.api.token", 512, allow_empty=True),
-        api_timeout_s=_number(api.get("timeout_s", 5.0), "integration.api.timeout_s", 0.2, 60.0),
+        company_id=company_id,
+        site_id=site_id,
+        warehouse_id=warehouse_id,
         mqtt_host=mqtt_host,
         mqtt_port=_integer(mqtt.get("port", 1883), "integration.mqtt.port", 1, 65535),
-        mqtt_topic=mqtt_topic,
         mqtt_username=_string(
             mqtt.get("username", ""), "integration.mqtt.username", 256, allow_empty=True
         ),
@@ -102,7 +141,7 @@ def output_config_from_mapping(raw: Any) -> OutputIntegrationConfig:
         ),
         mqtt_tls=_boolean(mqtt.get("tls", False), "integration.mqtt.tls"),
         mqtt_qos=mqtt_qos,
-        mqtt_retain=_boolean(mqtt.get("retain", False), "integration.mqtt.retain"),
+        mqtt_retain=_boolean(mqtt.get("retain", True), "integration.mqtt.retain"),
         mqtt_client_id=_string(
             mqtt.get("client_id", ""), "integration.mqtt.client_id", 128, allow_empty=True
         ),
@@ -116,20 +155,13 @@ def output_config_to_mapping(
 
     return {
         "enabled": config.enabled,
-        "mode": config.mode,
         "interval_s": config.interval_s,
-        "api": {
-            "url": config.api_url,
-            "method": config.api_method,
-            "data_format": config.api_data_format,
-            "token": config.api_token if include_secrets else "",
-            "token_set": bool(config.api_token),
-            "timeout_s": config.api_timeout_s,
-        },
+        "company_id": config.company_id,
+        "site_id": config.site_id,
+        "warehouse_id": config.warehouse_id,
         "mqtt": {
             "host": config.mqtt_host,
             "port": config.mqtt_port,
-            "topic": config.mqtt_topic,
             "username": config.mqtt_username,
             "password": config.mqtt_password if include_secrets else "",
             "password_set": bool(config.mqtt_password),
@@ -148,20 +180,14 @@ def output_config_toml_lines(config: OutputIntegrationConfig) -> list[str]:
         "",
         "[integration]",
         f"enabled = {'true' if config.enabled else 'false'}",
-        f"mode = {_toml_string(config.mode)}",
         f"interval_s = {config.interval_s}",
-        "",
-        "[integration.api]",
-        f"url = {_toml_string(config.api_url)}",
-        f"method = {_toml_string(config.api_method)}",
-        f"data_format = {_toml_string(config.api_data_format)}",
-        f"token = {_toml_string(config.api_token)}",
-        f"timeout_s = {config.api_timeout_s}",
+        f"company_id = {_toml_string(config.company_id)}",
+        f"site_id = {_toml_string(config.site_id)}",
+        f"warehouse_id = {_toml_string(config.warehouse_id)}",
         "",
         "[integration.mqtt]",
         f"host = {_toml_string(config.mqtt_host)}",
         f"port = {config.mqtt_port}",
-        f"topic = {_toml_string(config.mqtt_topic)}",
         f"username = {_toml_string(config.mqtt_username)}",
         f"password = {_toml_string(config.mqtt_password)}",
         f"tls = {'true' if config.mqtt_tls else 'false'}",
@@ -177,10 +203,12 @@ class OutputPublisher:
     def __init__(
         self,
         config: OutputIntegrationConfig,
-        payload_provider: Callable[[str], tuple[bytes, str]],
+        payload_provider: Callable[[], tuple[bytes, bytes]],
+        topic_provider: Callable[[str], str],
     ) -> None:
         self._config = config
         self._payload_provider = payload_provider
+        self._topic_provider = topic_provider
         self._condition = threading.Condition()
         self._stop = False
         self._thread: threading.Thread | None = None
@@ -188,7 +216,13 @@ class OutputPublisher:
         self._status_lock = threading.Lock()
         self._last_publish_at: float | None = None
         self._last_error: str | None = None
-        self._published_count = 0
+        self._last_error_topic: str | None = None
+        self._published_cycles = 0
+        self._published_messages = 0
+        self._published_by_topic = {kind: 0 for kind in MQTT_PAYLOAD_KINDS}
+        self._last_publish_by_topic: dict[str, float | None] = {
+            kind: None for kind in MQTT_PAYLOAD_KINDS
+        }
 
     def start(self) -> None:
         with self._condition:
@@ -213,7 +247,6 @@ class OutputPublisher:
             mqtt_connection_changed = any(
                 getattr(config, field) != getattr(self._config, field)
                 for field in (
-                    "mode",
                     "mqtt_host",
                     "mqtt_port",
                     "mqtt_username",
@@ -223,7 +256,7 @@ class OutputPublisher:
                 )
             )
             self._config = config
-            if mqtt_connection_changed:
+            if mqtt_connection_changed or not config.enabled:
                 self._close_mqtt()
             self._condition.notify_all()
 
@@ -231,13 +264,24 @@ class OutputPublisher:
         with self._condition:
             config = self._config
             thread = self._thread
+        try:
+            topics = {kind: self._topic_provider(kind) for kind in MQTT_PAYLOAD_KINDS}
+            configuration_error = None
+        except ValueError as exc:
+            topics = {}
+            configuration_error = str(exc)
         with self._status_lock:
             return {
                 "enabled": config.enabled,
-                "mode": config.mode,
-                "published_count": self._published_count,
+                "topics": topics,
+                "published_cycles": self._published_cycles,
+                "published_messages": self._published_messages,
+                "published_by_topic": dict(self._published_by_topic),
+                "last_publish_by_topic": dict(self._last_publish_by_topic),
                 "last_publish_at": self._last_publish_at,
                 "last_error": self._last_error,
+                "last_error_topic": self._last_error_topic,
+                "configuration_error": configuration_error,
                 "running": thread is not None and thread.is_alive(),
             }
 
@@ -252,64 +296,54 @@ class OutputPublisher:
                     return
                 config = self._config
             if not config.enabled:
+                self._close_mqtt()
                 continue
+            publishing_kind: str | None = None
             try:
-                payload, content_type = self._payload_provider(config.api_data_format)
-                if config.mode == "api":
-                    self._publish_api(config, payload, content_type)
-                else:
-                    self._publish_mqtt(config, payload)
+                json_payload, bits_payload = self._payload_provider()
+                for publishing_kind, payload in (
+                    ("json", json_payload),
+                    ("bits", bits_payload),
+                ):
+                    self._publish_mqtt(
+                        config,
+                        self._topic_provider(publishing_kind),
+                        payload,
+                    )
+                    published_at = time.time()
+                    with self._status_lock:
+                        self._published_messages += 1
+                        self._published_by_topic[publishing_kind] += 1
+                        self._last_publish_by_topic[publishing_kind] = published_at
                 with self._status_lock:
-                    self._published_count += 1
+                    self._published_cycles += 1
                     self._last_publish_at = time.time()
                     self._last_error = None
+                    self._last_error_topic = None
+                # A broker may close an idle connection after the 30-second
+                # MQTT keepalive. Long publish cycles reconnect after both
+                # representations of this snapshot have been delivered.
+                if config.interval_s >= 20.0:
+                    self._close_mqtt()
             except Exception as exc:  # noqa: BLE001 - publisher must not kill monitoring
                 with self._status_lock:
                     self._last_error = str(exc)[:500]
-                LOGGER.warning("Output integration publish failed: %s", exc)
-                if config.mode == "mqtt":
-                    self._close_mqtt()
+                    self._last_error_topic = publishing_kind
+                LOGGER.warning(
+                    "MQTT %s publish failed: %s",
+                    publishing_kind or "snapshot",
+                    exc,
+                )
+                self._close_mqtt()
 
-    def _publish_api(
-        self, config: OutputIntegrationConfig, payload: bytes, content_type: str
+    def _publish_mqtt(
+        self, config: OutputIntegrationConfig, topic: str, payload: bytes
     ) -> None:
-        parts = urlsplit(config.api_url)
-        if parts.scheme not in {"http", "https"} or not parts.netloc:
-            raise ValueError("API URL must start with http:// or https://")
-        request_path = parts.path or "/"
-        if parts.query:
-            request_path += "?" + parts.query
-        connection_type = (
-            http.client.HTTPSConnection
-            if parts.scheme == "https"
-            else http.client.HTTPConnection
-        )
-        connection = connection_type(parts.hostname, parts.port, timeout=config.api_timeout_s)
-        try:
-            connection.request(
-                config.api_method,
-                request_path,
-                body=payload,
-                headers={
-                    "Content-Type": content_type,
-                    "Accept": "application/json",
-                    "User-Agent": "TungLamAprilTag-Output/1",
-                    **({"Authorization": f"Bearer {config.api_token}"} if config.api_token else {}),
-                },
-            )
-            response = connection.getresponse()
-            response.read(1024)
-            if not 200 <= response.status < 300:
-                raise RuntimeError(f"API returned HTTP {response.status}")
-        finally:
-            connection.close()
-
-    def _publish_mqtt(self, config: OutputIntegrationConfig, payload: bytes) -> None:
-        if not config.mqtt_host or not config.mqtt_topic:
-            raise ValueError("MQTT host and topic are required")
+        if not config.mqtt_host:
+            raise ValueError("MQTT host is required")
         if self._mqtt is None:
             self._mqtt = _MqttConnection(config)
-        self._mqtt.publish(config.mqtt_topic, payload, config.mqtt_qos, config.mqtt_retain)
+        self._mqtt.publish(topic, payload, config.mqtt_qos, config.mqtt_retain)
 
     def _close_mqtt(self) -> None:
         mqtt, self._mqtt = self._mqtt, None
@@ -336,8 +370,8 @@ class _MqttConnection:
         body = topic_bytes + packet_id + payload
         self._send(bytes([0x30 | flags]) + _mqtt_remaining_length(len(body)) + body)
         if qos == 1:
-            response = self._read_packet()
-            if response[0] != 0x40:
+            header, response_body = self._read_packet()
+            if header != 0x40 or response_body != packet_id:
                 raise RuntimeError("MQTT broker did not acknowledge the message")
 
     def close(self) -> None:

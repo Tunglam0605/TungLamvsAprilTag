@@ -989,7 +989,7 @@ body.camera-wall-expanded { overflow: hidden; }
 .slot-detail { margin-top: 12px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; color: var(--muted); font-size: 13px; }
 
 #view-integration {
-  width: 100%;
+  width: min(100%, 1120px);
   margin-inline: auto;
 }
 .integration-form {
@@ -1009,7 +1009,8 @@ body.camera-wall-expanded { overflow: hidden; }
 .integration-form-heading { grid-column: 1; }
 .integration-core-fields {
   grid-column: 1 / -1;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
+  max-width: calc(50% - 7px);
 }
 .integration-form-heading h3 { margin: 0; font-size: 16px; }
 .integration-form-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
@@ -1020,6 +1021,18 @@ body.camera-wall-expanded { overflow: hidden; }
 .integration-channel-panel .section-heading h3 { margin: 0; font-size: 14px; }
 .field-span-two { grid-column: 1 / -1; }
 .integration-inline-toggle { min-height: 44px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-soft); }
+.mqtt-topic-preview {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-soft);
+  color: var(--accent);
+  font: 700 13px "Fira Code", Consolas, monospace;
+}
 .integration-form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border-soft); }
 .integration-form-actions .form-notice { flex: 1; margin: 0; }
 .integration-form-actions .form-notice:empty { display: none; }
@@ -1029,7 +1042,7 @@ body.camera-wall-expanded { overflow: hidden; }
   .integration-form-heading,
   .integration-enable-row,
   .integration-core-fields { grid-column: 1 / -1; }
-  .integration-core-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .integration-core-fields { max-width: none; }
 }
 
 @media (max-width: 620px) {
@@ -1365,4 +1378,143 @@ body.camera-wall-expanded { overflow: hidden; }
   .warehouse-settings:hover,
   .warehouse-board:hover,
   .warehouse-monitor:hover,
+}
+
+/* ============================================================
+   Bảng lưới tổng quan kho (nhật ký quan sát dạng lưới)
+   ============================================================ */
+.overview-log-host {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.overview-log-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 0;
+}
+
+.overview-log-table {
+  width: 100%;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.overview-log-row {
+  display: grid;
+  grid-template-columns: 86px 1fr 150px;
+  gap: 0;
+  align-items: center;
+  min-height: 34px;
+}
+
+.overview-log-row + .overview-log-row {
+  border-top: 1px solid var(--border-soft);
+}
+
+.overview-log-header {
+  background: var(--surface-strong);
+  border-bottom: 1px solid var(--border);
+}
+
+.overview-log-cell {
+  padding: 6px 10px;
+  overflow: hidden;
+}
+
+.overview-log-slot-name {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.overview-log-corner {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.overview-log-hour {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.overview-log-timeline {
+  position: relative;
+  min-width: 0;
+}
+
+.overview-log-bar {
+  position: relative;
+  height: 22px;
+  background: var(--surface-soft);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.overview-log-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.overview-log-segment.is-empty {
+  background: var(--accent);          /* xanh = trống */
+}
+
+.overview-log-segment.is-occupied {
+  background: var(--warning);         /* cam = có hàng */
+}
+
+.overview-log-segment.is-unknown {
+  background: var(--border-soft);     /* xám = không rõ */
+  opacity: .65;
+}
+
+.overview-log-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.overview-log-stat.empty { color: var(--accent); }
+.overview-log-stat.occupied { color: var(--warning); }
+
+.overview-log-legend {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.overview-log-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.overview-log-swatch {
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.overview-log-swatch.is-empty { background: var(--accent); }
+.overview-log-swatch.is-occupied { background: var(--warning); }
+.overview-log-swatch.is-unknown { background: var(--border-soft); }
+
+@media (max-width: 720px) {
+  .overview-log-row {
+    grid-template-columns: 64px 1fr 110px;
+  }
+  .overview-log-stat { font-size: 11px; }
 }

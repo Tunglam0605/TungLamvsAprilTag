@@ -1803,16 +1803,9 @@ class TestWebUi:
                 f"{base_url}/api/v1/tags/status",
                 headers={"X-Output-Token": "test-token-is-long-enough"},
             )
-            with urlopen(output, timeout=3) as response:
-                output_body = json.loads(response.read())
-            assert output_body == {
-                "generated_at": output_body["generated_at"],
-                "rows": 1,
-                "columns": 2,
-                "matrix": [["UNKNOWN", "UNKNOWN"]],
-            }
-            assert "tags" not in output_body
-            assert "id" not in json.dumps(output_body)
+            with pytest.raises(HTTPError) as removed_output:
+                urlopen(output, timeout=3)
+            assert removed_output.value.code == 404
 
             stream = Request(
                 f"{base_url}/api/cameras/gate-a/stream.mjpg",

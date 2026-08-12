@@ -47,6 +47,7 @@ from tunglam_apriltag.output import (
     output_config_from_mapping,
     output_config_to_mapping,
     output_config_toml_lines,
+    warehouse_topic_id,
 )
 from tunglam_apriltag.warehouse.models import (
     DEFAULT_WAREHOUSE_NAME,
@@ -215,7 +216,11 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
             warehouse,
             cells=tuple(WarehouseCell(slot.row, slot.column, slot.tag_id) for slot in slots),
         )
-    integration = output_config_from_mapping(raw.get("integration", {}))
+    integration_value = raw.get("integration", {})
+    if isinstance(integration_value, Mapping) and not integration_value.get("warehouse_id"):
+        integration_value = dict(integration_value)
+        integration_value["warehouse_id"] = warehouse_topic_id(warehouse.name)
+    integration = output_config_from_mapping(integration_value)
     return MonitoringConfig(
         bind=bind,
         port=port,
