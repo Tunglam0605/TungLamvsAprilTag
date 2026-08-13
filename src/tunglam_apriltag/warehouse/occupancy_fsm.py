@@ -10,6 +10,7 @@ from tunglam_apriltag.warehouse.observations import SlotObservation
 
 
 class OccupancyState(str, Enum):
+    """Internal states used while confirming a stable slot result."""
     UNKNOWN = "UNKNOWN"
     EMPTY_CANDIDATE = "EMPTY_CANDIDATE"
     EMPTY = "EMPTY"
@@ -20,6 +21,7 @@ class OccupancyState(str, Enum):
 
 @dataclasses.dataclass(frozen=True)
 class OccupancyPolicy:
+    """Thresholds controlling EMPTY/OCCUPIED confirmation and recovery."""
     empty_confirm_frames: int = 3
     occupied_confirm_s: float = 2.0
     visible_window_frames: int = 5
@@ -31,6 +33,7 @@ class OccupancyPolicy:
 
 @dataclasses.dataclass(frozen=True)
 class SlotState:
+    """Immutable snapshot exposed by a slot occupancy state machine."""
     slot_id: str
     state: OccupancyState
     stable_state: str
@@ -47,6 +50,7 @@ class SlotOccupancyFsm:
     """Apply complete healthy-camera cycles, never inferring occupied on failure."""
 
     def __init__(self, slot_id: str, policy: OccupancyPolicy) -> None:
+        """Create an UNKNOWN slot with no accumulated camera evidence."""
         self.slot_id = slot_id
         self.policy = policy
         self._state = OccupancyState.UNKNOWN
@@ -67,6 +71,11 @@ class SlotOccupancyFsm:
         healthy_camera_ids: tuple[str, ...],
         now: float,
     ) -> SlotState:
+        """Consume one complete observation cycle and return its snapshot.
+
+        A visible tag is positive evidence of an empty slot. A missing tag can
+        become occupied only while at least one assigned camera remains healthy.
+        """
         if not healthy_camera_ids:
             self._visible_votes.clear()
             self._empty_frames = 0
@@ -150,6 +159,7 @@ class SlotOccupancyFsm:
         return self.snapshot("insufficient_observations", now, healthy_camera_ids)
 
     def snapshot(self, reason: str, now: float, source_camera_ids: tuple[str, ...]) -> SlotState:
+        """Return the public state while hiding unconfirmed candidate states."""
         stable = (
             self._state.value
             if self._state
@@ -190,6 +200,7 @@ class SlotOccupancyFsm:
         )
 
     def _transition(self, state: OccupancyState, now: float) -> None:
+        """Change internal state and retain the transition timestamp."""
         if self._state is not state:
             self._state = state
             self._changed_at = now

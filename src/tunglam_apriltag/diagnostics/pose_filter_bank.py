@@ -19,6 +19,7 @@ class PoseFilterBank:
     """
 
     def __init__(self, alpha: float = 0.5) -> None:
+        """Configure smoothing shared by filters created lazily per key."""
         self._alpha = alpha
         self._filters: dict[PoseFilterKey, PoseFilter] = {}
 

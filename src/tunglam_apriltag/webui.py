@@ -25,6 +25,7 @@ __all__ = [
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line interface for the standalone WebUI server."""
     parser = argparse.ArgumentParser(
         description="AprilTag multi-camera monitoring WebUI.",
     )
@@ -51,11 +52,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Session lifetime (minimum: 60)",
     )
     parser.add_argument(
-        "--database",
-        default="data/warehouse.db",
-        help="SQLite audit database for warehouse observations",
-    )
-    parser.add_argument(
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -64,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    """Load configuration, validate credentials and serve until interrupted."""
     args = build_parser().parse_args()
     logging.basicConfig(
         level=getattr(logging, args.log_level),
@@ -76,7 +73,6 @@ def main() -> int:
             args.config,
             token,
             args.session_seconds,
-            args.database,
             camera_admin_token,
         )
     except ValueError as exc:

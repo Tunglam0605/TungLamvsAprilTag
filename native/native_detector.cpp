@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// CPython extension for the AprilTag hot path. It resolves the Windows DLL at
+// runtime, avoiding a compile-time import library in the portable package.
+// The ABI declarations below intentionally contain only fields this bridge uses.
+
 struct image_u8_t {
     int width;
     int height;
@@ -56,6 +60,7 @@ using family_create_fn = apriltag_family_t*(__cdecl*)();
 using family_destroy_fn = void(__cdecl*)(apriltag_family_t*);
 
 struct NativeDetector {
+    // A Python capsule owns these resources as one lifetime unit.
     HMODULE library = nullptr;
     apriltag_detector_t* detector = nullptr;
     apriltag_family_t* family = nullptr;
@@ -69,10 +74,12 @@ constexpr const char* CAPSULE_NAME = "tunglam_apriltag.NativeDetector";
 
 template <typename T>
 T load_symbol(HMODULE library, const char* name) {
+    // Each call site supplies the exact signature for the untyped Win32 address.
     return reinterpret_cast<T>(GetProcAddress(library, name));
 }
 
 void destroy_native_detector(NativeDetector* native) {
+    // Reverse-order cleanup also handles partially constructed detectors.
     if (native == nullptr) {
         return;
     }
@@ -98,6 +105,8 @@ void capsule_destructor(PyObject* capsule) {
 }
 
 PyObject* create_detector(PyObject*, PyObject* args, PyObject* kwargs) {
+    // Family function names follow <family>_create/<family>_destroy, so the
+    // bridge supports every family exported by the bundled DLL.
     const char* dll_path = nullptr;
     const char* family_name = nullptr;
     int threads = 4;
@@ -196,6 +205,7 @@ PyObject* create_detector(PyObject*, PyObject* args, PyObject* kwargs) {
 }
 
 bool validate_image(const Py_buffer& view, int& height, int& width) {
+    // AprilTag consumes a positive-stride, byte-addressed grayscale plane.
     if (view.itemsize != 1 || view.ndim != 2 || view.shape == nullptr ||
         view.strides == nullptr) {
         PyErr_SetString(PyExc_ValueError, "image must be a 2D uint8 grayscale buffer");
@@ -218,6 +228,8 @@ bool validate_image(const Py_buffer& view, int& height, int& width) {
 }
 
 PyObject* detection_tuple(const apriltag_detection_t& detection) {
+    // Compact tuples minimize allocation cost; Python maps this stable order
+    // into the public TagDetection model.
     PyObject* tuple = PyTuple_New(13);
     if (tuple == nullptr) {
         return nullptr;
@@ -251,6 +263,8 @@ PyObject* detection_tuple(const apriltag_detection_t& detection) {
 }
 
 PyObject* detect(PyObject*, PyObject* args) {
+    // Keep the exporter buffer pinned while native code reads it. The GIL is
+    // released around detection so independent camera workers can progress.
     PyObject* capsule = nullptr;
     PyObject* image_object = nullptr;
     if (!PyArg_ParseTuple(args, "OO:detect", &capsule, &image_object)) {

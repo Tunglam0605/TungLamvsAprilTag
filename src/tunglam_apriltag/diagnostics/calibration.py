@@ -51,6 +51,7 @@ class IntrinsicProfile:
         dist_coeffs: np.ndarray,
         reprojection_error: float | None = None,
     ) -> None:
+        """Store and immediately validate one resolution-specific calibration."""
         self.width = width
         self.height = height
         self.camera_matrix = camera_matrix      # Ma trận 3×3

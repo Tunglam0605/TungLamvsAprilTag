@@ -1,3 +1,8 @@
+/**
+ * Điều phối hai cách xem camera ở Tổng quan: lưới nhiều camera và carousel đơn.
+ * Lựa chọn bố cục được giữ trong localStorage; trạng thái phát video do
+ * CameraStreams quản lý để một camera không bị mở hai kết nối MJPEG đồng thời.
+ */
 export class OverviewCameraView {
   constructor({panel, grid, layoutControl, carouselNavigation, carouselPosition, fullscreenButton, streams, text}) {
     this.panel = panel;
@@ -75,6 +80,7 @@ export class OverviewCameraView {
     const current = this.selectedCamera();
     const resumeViewing = Boolean(current && this.streams.isActive(this.grid, current.id));
     const index = this.cameras.findIndex(camera => camera.id === this.selectedCameraId);
+    // Phép modulo tạo carousel vòng tròn ở cả hai đầu danh sách.
     const nextIndex = (index + Math.sign(direction) + this.cameras.length) % this.cameras.length;
     this.selectedCameraId = this.cameras[nextIndex].id;
     this.streams.suspend(this.grid);
@@ -112,6 +118,7 @@ export class OverviewCameraView {
     const horizontalDistance = event.clientX - this.dragStart.x;
     const verticalDistance = event.clientY - this.dragStart.y;
     this.cancelDrag();
+    // Chỉ nhận swipe ngang rõ ràng để cuộn trang dọc không vô tình đổi camera.
     if (Math.abs(horizontalDistance) < 48 || Math.abs(horizontalDistance) <= Math.abs(verticalDistance)) {
       return;
     }

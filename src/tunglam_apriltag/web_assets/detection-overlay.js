@@ -1,3 +1,9 @@
+/**
+ * Vẽ kết quả AprilTag lên đúng vùng ảnh MJPEG đang hiển thị.
+ * Tọa độ detector giữ theo pixel frame gốc và được SVG viewBox tự co giãn theo ảnh.
+ */
+
+/** Phân loại chất lượng đọc theo số bit Hamming mà detector phải sửa. */
 export function detectionQuality(hammingValue) {
   const hamming = Math.max(0, Number(hammingValue) || 0);
   if (hamming === 0) return {className: "quality-clean", hamming};
@@ -5,6 +11,7 @@ export function detectionQuality(hammingValue) {
   return {className: "quality-warning", hamming};
 }
 
+/** Thay lớp SVG hiện tại bằng lớp phủ mới từ payload debug của camera. */
 export function renderDetectionOverlay(frame, debugData) {
   if (!frame) return;
   frame.querySelectorAll(".detection-overlay").forEach(overlay => overlay.remove());
@@ -13,6 +20,7 @@ export function renderDetectionOverlay(frame, debugData) {
   const image = frame.querySelector("img.preview");
   if (!image) return;
   if (!image.complete || !image.clientWidth || !image.clientHeight) {
+    // Chờ ảnh có kích thước thật để tránh đặt SVG lệch trong lần render đầu.
     if (!image.dataset.overlayLoadListener) {
       image.dataset.overlayLoadListener = "true";
       image.addEventListener("load", () => {
@@ -51,6 +59,7 @@ export function renderDetectionOverlay(frame, debugData) {
     const left = Math.min(...xCoordinates);
     const right = Math.max(...xCoordinates);
     const top = Math.min(...yCoordinates);
+    // Kích thước nhãn bám theo cạnh mã nhưng bị chặn để luôn đọc được.
     const tagEdge = Number(detection.edge_px) || Math.min(right - left, Math.max(...yCoordinates) - top);
     const labelSize = Math.max(14, Math.min(26, tagEdge * .42));
     const text = document.createElementNS(namespace, "text");

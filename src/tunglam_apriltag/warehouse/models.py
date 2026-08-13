@@ -32,6 +32,7 @@ class WarehouseConfig:
 
     @property
     def configured(self) -> bool:
+        """Return whether the grid has usable positive dimensions."""
         return self.rows > 0 and self.columns > 0
 
     def tag_ids(self) -> tuple[int, ...]:

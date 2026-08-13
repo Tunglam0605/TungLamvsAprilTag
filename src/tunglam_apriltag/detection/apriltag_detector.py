@@ -86,6 +86,7 @@ class AprilTagDetector:
         refine_edges: bool = True,
         minimum_decision_margin: float = 35.0,
     ) -> None:
+        """Initialize the native C++ detector when available, else ctypes fallback."""
         # Lưu tham số
         self._family = family
         self._minimum_decision_margin = minimum_decision_margin
@@ -183,6 +184,7 @@ class AprilTagDetector:
     def _native_results(
         self, raw: list[tuple[float, ...]], captured_at_s: float
     ) -> list[TagDetection]:
+        """Validate and convert compact native tuples to the public model."""
         results: list[TagDetection] = []
         for det in raw:
             tag_id = int(det[0])

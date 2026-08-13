@@ -147,7 +147,6 @@ def test_warehouse_display_name_change_preserves_id_and_mqtt_topics(
     app = WebUiApplication(
         config_path,
         "webui-token",
-        database_path=tmp_path / "warehouse.db",
     )
     expected_topics = {
         "json": "warehouse/vision/aubot/ha-noi/kho-vp/status/json",
@@ -202,7 +201,6 @@ def test_fms_payload_uses_row_major_bits_and_mqtt_identity(
     app = WebUiApplication(
         config_path,
         "webui-token",
-        database_path=tmp_path / "warehouse.db",
     )
     try:
         output = app.fms_output_status()
@@ -258,7 +256,6 @@ def test_fms_payload_encodes_all_slot_states_in_row_major_order(
     app = WebUiApplication(
         config_path,
         "webui-token",
-        database_path=tmp_path / "warehouse.db",
     )
     expected_states = ["EMPTY", "OCCUPIED", "UNKNOWN", "FAULT"]
     states_by_slot = {
@@ -303,7 +300,6 @@ def test_internal_integration_route_saves_only_mqtt_settings(
     app = WebUiApplication(
         config_path,
         "webui-token",
-        database_path=tmp_path / "warehouse.db",
         camera_admin_token="camera-admin-token",
     )
     from http.server import ThreadingHTTPServer

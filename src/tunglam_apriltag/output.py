@@ -75,6 +75,7 @@ def warehouse_topic_id(warehouse_name: str) -> str:
 
 
 def _topic_identifier(value: Any, name: str) -> str:
+    """Validate one optional, wildcard-safe MQTT topic path component."""
     identifier = _string(value, name, 64, allow_empty=True)
     if identifier and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", identifier):
         raise ValueError(f"{name} must use lowercase letters, numbers, '-' or '_'")
@@ -206,6 +207,7 @@ class OutputPublisher:
         payload_provider: Callable[[], tuple[bytes, bytes]],
         topic_provider: Callable[[str], str],
     ) -> None:
+        """Configure the background publisher without starting its thread."""
         self._config = config
         self._payload_provider = payload_provider
         self._topic_provider = topic_provider
@@ -225,6 +227,7 @@ class OutputPublisher:
         }
 
     def start(self) -> None:
+        """Start the idempotent daemon publishing loop."""
         with self._condition:
             if self._thread is not None:
                 return
@@ -233,6 +236,7 @@ class OutputPublisher:
             self._thread.start()
 
     def close(self) -> None:
+        """Stop the publishing loop and close its current broker connection."""
         with self._condition:
             self._stop = True
             self._condition.notify_all()
@@ -243,6 +247,7 @@ class OutputPublisher:
         self._close_mqtt()
 
     def update_config(self, config: OutputIntegrationConfig) -> None:
+        """Apply settings atomically and reconnect when transport details change."""
         with self._condition:
             mqtt_connection_changed = any(
                 getattr(config, field) != getattr(self._config, field)
@@ -261,6 +266,7 @@ class OutputPublisher:
             self._condition.notify_all()
 
     def status(self) -> dict[str, Any]:
+        """Return a thread-safe diagnostic snapshot for the WebUI."""
         with self._condition:
             config = self._config
             thread = self._thread
@@ -286,6 +292,7 @@ class OutputPublisher:
             }
 
     def _run(self) -> None:
+        """Publish JSON and bit payloads on each enabled interval."""
         while True:
             with self._condition:
                 if self._stop:
@@ -355,11 +362,13 @@ class _MqttConnection:
     """Small MQTT 3.1.1 publisher to keep the base install dependency-free."""
 
     def __init__(self, config: OutputIntegrationConfig) -> None:
+        """Connect and complete the MQTT 3.1.1 handshake."""
         self._config = config
         self._socket = self._connect(config)
         self._packet_id = 0
 
     def publish(self, topic: str, payload: bytes, qos: int, retain: bool) -> None:
+        """Send one MQTT PUBLISH packet and validate QoS 1 acknowledgement."""
         topic_bytes = _mqtt_string(topic)
         packet_id = b""
         flags = 0x01 if retain else 0
@@ -375,6 +384,7 @@ class _MqttConnection:
                 raise RuntimeError("MQTT broker did not acknowledge the message")
 
     def close(self) -> None:
+        """Send DISCONNECT when possible, then close the socket."""
         if self._socket is not None:
             try:
                 self._send(b"\xe0\x00")

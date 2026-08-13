@@ -25,6 +25,7 @@ class SessionStore:
         cookie_name: str = SESSION_COOKIE,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Configure an isolated session namespace and its sliding lifetime."""
         if not token:
             raise ValueError("APRILTAG_WEBUI_TOKEN must not be empty")
         if session_seconds < 60:
@@ -40,6 +41,7 @@ class SessionStore:
         self._lock = threading.Lock()
 
     def cookie_value(self, cookie_header: str | None) -> str | None:
+        """Extract this store's session ID from an HTTP Cookie header."""
         if not cookie_header:
             return None
         for item in cookie_header.split(";"):
@@ -49,6 +51,7 @@ class SessionStore:
         return None
 
     def authorized(self, cookie_header: str | None) -> bool:
+        """Validate a session and extend its sliding expiration when active."""
         session_id = self.cookie_value(cookie_header)
         if not session_id:
             return False
@@ -62,6 +65,7 @@ class SessionStore:
             return True
 
     def login(self, token: object, client_ip: str) -> str | None:
+        """Authenticate safely and issue a random session subject to rate limits."""
         if not isinstance(token, str):
             return None
         now = self._clock()
@@ -84,12 +88,14 @@ class SessionStore:
             return session_id
 
     def logout(self, cookie_header: str | None) -> None:
+        """Invalidate the session referenced by a Cookie header."""
         session_id = self.cookie_value(cookie_header)
         if session_id:
             with self._lock:
                 self._sessions.pop(session_id, None)
 
     def cookie_header(self, session_id: str, *, clear: bool = False) -> str:
+        """Build a hardened Set-Cookie value for creating or clearing a session."""
         headers = [
             f"{self._cookie_name}={session_id}",
             "Path=/",

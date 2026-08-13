@@ -47,6 +47,7 @@ class PoseFilter:
     """
 
     def __init__(self, alpha: float = 0.5) -> None:
+        """Create an empty EMA filter and clamp alpha to the valid range."""
         self._alpha = np.clip(alpha, 0.0, 1.0)
         self._filtered_t: np.ndarray | None = None  # Translation đã lọc
         self._filtered_q: np.ndarray | None = None  # Rotation đã lọc (quaternion [w, x, y, z])
@@ -99,8 +100,10 @@ class PoseFilter:
 
     @property
     def alpha(self) -> float:
+        """Return the configured EMA smoothing coefficient."""
         return self._alpha
 
     @property
     def last_pose(self) -> TagPose | None:
+        """Return the latest filtered pose, if any."""
         return self._last_pose

@@ -1,3 +1,7 @@
+/**
+ * Điều khiển lớp xác thực thứ hai dành riêng cho cấu hình camera/MQTT.
+ * Quyền này độc lập với phiên đăng nhập WebUI chính và chỉ tồn tại phía server.
+ */
 export class CameraAccess {
   constructor({request, text, onUnlocked}) {
     this.request = request;
@@ -17,6 +21,7 @@ export class CameraAccess {
     return this.authorized;
   }
 
+  /** Chuẩn bị form mở khóa; chỉ tự focus trên thiết bị có con trỏ chính xác. */
   show() {
     this.notice.textContent = "";
     this.submitButton.textContent = this.text("cameraAccessSignIn");
@@ -36,6 +41,7 @@ export class CameraAccess {
     this.token.value = "";
   }
 
+  /** Gửi mật khẩu quản trị camera rồi nạp lại cấu hình đã được giải khóa. */
   async login(event) {
     event.preventDefault();
     this.notice.textContent = "";

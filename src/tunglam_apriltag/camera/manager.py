@@ -83,8 +83,6 @@ class MonitoringConfig:
 
     bind: str = "127.0.0.1"
     port: int = 8080
-    event_cooldown_s: float = 10.0
-    local_history_enabled: bool = False
     presence_timeout_s: float = 3.0
     camera_stale_after_s: float = 5.0
     camera_startup_grace_s: float = 10.0
@@ -121,16 +119,6 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         raise ValueError("[webui] must be a table")
     bind = _string(webui.get("bind", "127.0.0.1"), "webui.bind", max_length=255)
     port = _integer(webui.get("port", 8080), "webui.port", minimum=1, maximum=65535)
-    event_cooldown_s = _number(
-        webui.get("event_cooldown_s", raw.get("event_cooldown_s", 10.0)),
-        "webui.event_cooldown_s",
-        minimum=0.0,
-        maximum=3600.0,
-    )
-    local_history_enabled = _boolean(
-        webui.get("local_history_enabled", False),
-        "webui.local_history_enabled",
-    )
     presence_timeout_s = _number(
         webui.get("presence_timeout_s", raw.get("presence_timeout_s", 3.0)),
         "presence_timeout_s",
@@ -229,8 +217,6 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
     return MonitoringConfig(
         bind=bind,
         port=port,
-        event_cooldown_s=event_cooldown_s,
-        local_history_enabled=local_history_enabled,
         presence_timeout_s=presence_timeout_s,
         camera_stale_after_s=camera_stale_after_s,
         camera_startup_grace_s=camera_startup_grace_s,
@@ -256,8 +242,6 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
         "webui": {
             "bind": config.bind,
             "port": config.port,
-            "event_cooldown_s": config.event_cooldown_s,
-            "local_history_enabled": config.local_history_enabled,
             "presence_timeout_s": config.presence_timeout_s,
             "camera_stale_after_s": config.camera_stale_after_s,
             "camera_startup_grace_s": config.camera_startup_grace_s,
@@ -363,6 +347,7 @@ def save_monitoring_config(path: pathlib.Path | str, config: MonitoringConfig) -
 
 
 def _camera_from_mapping(value: Any) -> CameraConfig:
+    """Validate one camera table and normalize legacy ROI fields."""
     if not isinstance(value, Mapping):
         raise ValueError("Each [[cameras]] entry must be a table")
     camera_id = _string(value.get("id"), "camera.id", max_length=40)
@@ -501,6 +486,7 @@ def _roi_from_mapping(value: Any) -> ROIRegion:
 
 
 def _warehouse_from_mapping(value: Any) -> WarehouseConfig:
+    """Build a warehouse grid while enforcing the selected family capacity."""
     if not isinstance(value, Mapping):
         raise ValueError("[warehouse] must be a table")
     name = _string(value.get("name", DEFAULT_WAREHOUSE_NAME), "warehouse.name", max_length=120)
@@ -591,6 +577,7 @@ def _slots_from_mapping(
     columns: int,
     family: str,
 ) -> tuple[SlotConfig, ...]:
+    """Parse schema-v2 slot/view assignments and reject ambiguous mappings."""
     if not isinstance(value, list):
         raise ValueError("[[slots]] entries must be a list")
     maximum_tag_id = tag_family_info(family).maximum_id
@@ -681,6 +668,7 @@ def _boolean(value: Any, name: str) -> bool:
 
 
 def _toml_text(config: MonitoringConfig) -> str:
+    """Serialize the complete immutable config without a third-party writer."""
     lines = [
         "# Managed by TungLamvsAprilTag WebUI.",
         "# Keep this file private when camera sources contain credentials.",
@@ -690,8 +678,6 @@ def _toml_text(config: MonitoringConfig) -> str:
         f"bind = {_toml_string(config.bind)}",
         f"port = {config.port}",
         "",
-        f"event_cooldown_s = {config.event_cooldown_s}",
-        f"local_history_enabled = {'true' if config.local_history_enabled else 'false'}",
         f"presence_timeout_s = {config.presence_timeout_s}",
         f"camera_stale_after_s = {config.camera_stale_after_s}",
         f"camera_startup_grace_s = {config.camera_startup_grace_s}",
@@ -818,9 +804,7 @@ class CameraWorker:
     def __init__(
         self,
         config: CameraConfig,
-        event_cooldown_s: float,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None,
-        audit_callback: Callable[[CameraConfig, TagDetection], None] | None,
         cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int, int, int], None]
         | None = None,
         *,
@@ -832,10 +816,9 @@ class CameraWorker:
         read_timeout_s: float = 5.0,
         effective_detector_threads: int | None = None,
     ) -> None:
+        """Create the three-thread pipeline for one immutable camera config."""
         self.config = config
-        self._event_cooldown_s = event_cooldown_s
         self._presence_callback = presence_callback
-        self._audit_callback = audit_callback
         self._cycle_callback = cycle_callback
         self._reconnect_delay_s = max(0.0, reconnect_delay_s)
         self._processing_failure_limit = max(1, processing_failure_limit)
@@ -870,7 +853,6 @@ class CameraWorker:
         self._minimum_work_tag_edge_px: float | None = None
         self._minimum_observed_tag_edge_px: float | None = None
         self._dimension_quad_decimate = initial_decimate
-        self._last_reported: dict[int, float] = {}
         self._consecutive_processing_failures = 0
         self._last_processing_error: str | None = None
         self._last_processed_frame_at: float | None = None
@@ -935,12 +917,14 @@ class CameraWorker:
         self._snapshot = CameraSnapshot(None, (), None, 0.0, "starting", None)
 
     def start(self) -> None:
+        """Start preview, capture and processing exactly once."""
         self._started_at = time.monotonic()
         self._preview_thread.start()
         self._capture_thread.start()
         self._process_thread.start()
 
     def stop(self) -> None:
+        """Request bounded shutdown and unblock camera/preview waits."""
         self._stop_event.set()
         self._invalidate_connection()
         with self._preview_ready:
@@ -952,12 +936,14 @@ class CameraWorker:
             camera.release()
 
     def join(self, timeout: float = 2.0) -> None:
+        """Wait for all owned threads within one shared deadline."""
         deadline = time.monotonic() + timeout
         for thread in (self._preview_thread, self._capture_thread, self._process_thread):
             if thread.ident is not None:
                 thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     def snapshot(self) -> CameraSnapshot:
+        """Return the latest immutable camera result under the state lock."""
         with self._lock:
             return self._snapshot
 
@@ -1137,6 +1123,7 @@ class CameraWorker:
         decision: CameraPerformanceDecision,
         plan: PerformancePlan,
     ) -> None:
+        """Hot-apply detector allocation without reconnecting the RTSP source."""
         if decision.reason == "manual_override":
             state = "manual"
         elif decision.reason in {"tag_edge_guard", "tag_edge_limited"}:
@@ -1469,7 +1456,7 @@ class CameraWorker:
                 self._frame_ready.notify_all()
 
     def _process_frames(self) -> None:
-        """Run AprilTag detection on the newest captured frame only."""
+        """Detect on newest frames only; deliberately skip backlog to bound latency."""
         frame_count = 0
         window_started = time.monotonic()
         measured_fps = 0.0
@@ -1646,7 +1633,6 @@ class CameraWorker:
                 return None
             if not self._report_observations(
                 accepted_detections,
-                monotonic_now,
                 connection_generation=connection_generation,
             ):
                 return None
@@ -1736,6 +1722,7 @@ class CameraWorker:
         *,
         invalidate_connection: bool = True,
     ) -> None:
+        """Publish a reconnect-safe error snapshot without exposing secrets."""
         if not self._stop_event.is_set():
             if invalidate_connection:
                 self._invalidate_connection()
@@ -1759,10 +1746,10 @@ class CameraWorker:
     def _report_observations(
         self,
         detections: list[TagDetection],
-        now: float,
         *,
         connection_generation: int | None = None,
     ) -> bool:
+        """Emit live presence callbacks for one processed frame."""
         for detection in detections:
             if connection_generation is not None and not self._connection_is_current(
                 connection_generation
@@ -1770,17 +1757,6 @@ class CameraWorker:
                 return False
             if self._presence_callback is not None:
                 self._presence_callback(self.config, detection)
-            if self._audit_callback is None:
-                continue
-            if connection_generation is not None and not self._connection_is_current(
-                connection_generation
-            ):
-                return False
-            last_seen = self._last_reported.get(detection.tag_id)
-            if last_seen is not None and now - last_seen < self._event_cooldown_s:
-                continue
-            self._last_reported[detection.tag_id] = now
-            self._audit_callback(self.config, detection)
         return True
 
 
@@ -1905,17 +1881,16 @@ class CameraMonitorManager:
         self,
         config: MonitoringConfig,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
-        audit_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
         cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int, int, int], None]
         | None = None,
         health_transition_callback: (
             Callable[[str, str | None, str, str | None, float], None] | None
         ) = None,
     ) -> None:
+        """Initialize worker ownership, supervision and adaptive planning."""
         self._lock = threading.RLock()
         self._config = config
         self._presence_callback = presence_callback
-        self._audit_callback = audit_callback
         self._cycle_callback = cycle_callback
         self._health_transition_callback = health_transition_callback
         self._health_states: dict[str, str] = {}
@@ -1934,10 +1909,12 @@ class CameraMonitorManager:
 
     @property
     def config(self) -> MonitoringConfig:
+        """Return the current immutable manager configuration."""
         with self._lock:
             return self._config
 
     def start(self) -> None:
+        """Start missing enabled workers and the singleton supervisor."""
         with self._lock:
             detector_threads = _detector_thread_allocations(self._config)
             created_workers: list[CameraWorker] = []
@@ -1945,9 +1922,7 @@ class CameraMonitorManager:
                 if camera.enabled and camera.camera_id not in self._workers:
                     worker = CameraWorker(
                         camera,
-                        self._config.event_cooldown_s,
                         self._presence_callback,
-                        self._audit_callback,
                         self._cycle_callback,
                         processing_failure_limit=self._config.camera_processing_failure_limit,
                         processing_retry_delay_s=self._config.camera_processing_retry_delay_s,
@@ -1983,8 +1958,7 @@ class CameraMonitorManager:
                 camera.camera_id: camera for camera in config.cameras if camera.enabled
             }
             worker_settings_changed = (
-                config.event_cooldown_s != self._config.event_cooldown_s
-                or config.camera_processing_failure_limit
+                config.camera_processing_failure_limit
                 != self._config.camera_processing_failure_limit
                 or config.camera_processing_retry_delay_s
                 != self._config.camera_processing_retry_delay_s
@@ -2029,6 +2003,7 @@ class CameraMonitorManager:
             self._config = config
 
     def close(self) -> None:
+        """Stop supervision first, then stop and join every camera worker."""
         with self._lock:
             # Serialize shutdown with the final attach/start section of a
             # concurrent worker restart.
@@ -2046,6 +2021,7 @@ class CameraMonitorManager:
             worker.join()
 
     def status(self) -> list[dict[str, Any]]:
+        """Return redacted UI/API telemetry for configured cameras."""
         with self._lock:
             monitoring_config = self._config
             config_by_id = {camera.camera_id: camera for camera in monitoring_config.cameras}
@@ -2171,6 +2147,7 @@ class CameraMonitorManager:
         self._last_performance_plan_at = time.monotonic()
 
     def _restart_unhealthy_workers(self) -> None:
+        """Restart dead/stale pipelines and publish every health transition."""
         with self._lock:
             config = self._config
             workers = dict(self._workers)
@@ -2219,7 +2196,7 @@ class CameraMonitorManager:
         return state
 
     def _emit_health_transition(self, camera_id: str, state: str, reason: str | None) -> None:
-        """Persisted observers must never be able to stop the supervisor."""
+        """Health observers must never be able to stop the supervisor."""
         with self._lock:
             old_state = self._health_states.get(camera_id)
             if old_state == state:
@@ -2253,9 +2230,7 @@ class CameraMonitorManager:
                 return
             replacement = CameraWorker(
                 camera,
-                config.event_cooldown_s,
                 self._presence_callback,
-                self._audit_callback,
                 self._cycle_callback,
                 processing_failure_limit=config.camera_processing_failure_limit,
                 processing_retry_delay_s=config.camera_processing_retry_delay_s,
@@ -2379,6 +2354,7 @@ class CameraMonitorManager:
         return []
 
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
+        """Update demand-driven JPEG subscribers for one configured camera."""
         with self._lock:
             worker = self._workers.get(camera_id)
             current = self._preview_clients.get(camera_id, 0)

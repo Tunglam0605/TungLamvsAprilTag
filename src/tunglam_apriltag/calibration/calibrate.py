@@ -217,6 +217,7 @@ def _save_profile(
 
 
 def main() -> None:
+    """Run the chessboard calibration CLI and save the resulting profile."""
     parser = _build_parser()
     args = parser.parse_args()
 

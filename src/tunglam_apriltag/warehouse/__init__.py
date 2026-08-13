@@ -1,1 +1,1 @@
-"""Warehouse slot association, occupancy state and persistence."""
+"""Warehouse slot association and live occupancy state."""

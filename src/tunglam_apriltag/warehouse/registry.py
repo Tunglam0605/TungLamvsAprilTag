@@ -1,4 +1,4 @@
-"""Validated slot-to-camera registry, independent of HTTP and persistence."""
+"""Validated slot-to-camera registry, independent of HTTP adapters."""
 
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ class SlotRegistry:
         rows: int,
         columns: int,
     ) -> None:
+        """Validate and index slots while preserving physical row-major order."""
         self.rows = rows
         self.columns = columns
         self.slots = tuple(sorted(slots, key=lambda slot: (slot.row, slot.column)))
@@ -63,12 +64,15 @@ class SlotRegistry:
         self._by_tag = {slot.tag_id: slot for slot in self.slots}
 
     def by_id(self, slot_id: str) -> SlotConfig:
+        """Return a slot by stable ID, raising ``KeyError`` when unknown."""
         return self._by_id[slot_id]
 
     def by_tag(self, tag_id: int) -> SlotConfig | None:
+        """Return the slot assigned to an AprilTag ID, if configured."""
         return self._by_tag.get(tag_id)
 
     def views_for_camera(self, camera_id: str) -> tuple[tuple[SlotConfig, SlotCameraView], ...]:
+        """Return monitored slot/view pairs assigned to one camera."""
         return tuple(
             (slot, view)
             for slot in self.slots
@@ -77,6 +81,7 @@ class SlotRegistry:
         )
 
     def _validate(self, camera_ids: set[str]) -> None:
+        """Reject ambiguous identities, positions and invalid camera ROIs."""
         slot_ids = [slot.slot_id for slot in self.slots]
         positions = [(slot.row, slot.column) for slot in self.slots]
         tag_ids = [slot.tag_id for slot in self.slots]

@@ -1,3 +1,10 @@
+/**
+ * Trình biên tập sơ đồ kho và bảng trạng thái runtime.
+ *
+ * ID AprilTag được cấp theo thứ tự trái sang phải, trên xuống dưới. Số ô luôn
+ * bị giới hạn đồng thời bởi dung lượng family, ID bắt đầu và giới hạn an toàn
+ * của lưới WebUI.
+ */
 const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "candidate"];
 const FALLBACK_FAMILY = {
   name: "tagStandard41h12",
@@ -49,6 +56,7 @@ export class WarehouseView {
   }
 
   renderEditor() {
+    // Khi chưa có kho, dựng giá trị gợi ý nhưng không tự ghi cấu hình xuống server.
     const warehouse = this.getConfig().warehouse || {
       name: this.text("warehouseDefaultName"),
       family: FALLBACK_FAMILY.name,
@@ -145,6 +153,7 @@ export class WarehouseView {
     const columns = Number(this.columns.value);
     const validRows = Number.isInteger(rows) && rows > 0 ? rows : 1;
     const validColumns = Number.isInteger(columns) && columns > 0 ? columns : 1;
+    // Giá trị max của một chiều phụ thuộc tức thời vào chiều còn lại.
     const maximumRows = Math.max(1, Math.floor(limit / validColumns));
     const maximumColumns = Math.max(1, Math.floor(limit / validRows));
     this.rows.max = String(maximumRows);
@@ -176,6 +185,7 @@ export class WarehouseView {
   }
 
   renderOverview(warehouseStatus) {
+    // Matrix runtime là nguồn trạng thái; cấu hình chỉ cung cấp hình học và tag ID.
     if (!warehouseStatus?.rows || !warehouseStatus?.columns) {
       this.showUnconfigured(this.overviewGrid);
       return;
@@ -221,6 +231,7 @@ export class WarehouseView {
   }
 
   updateStates(warehouseStatus) {
+    // Cập nhật trạng thái/timer tại chỗ để không làm mất focus của ô nhập tag ID.
     const matrix = warehouseStatus?.matrix;
     if (!matrix) return;
     this.grid.querySelectorAll("[data-position]").forEach(cell => {
@@ -236,6 +247,7 @@ export class WarehouseView {
   }
 
   buildGrid(overrides = {}) {
+    // `overrides` chỉ chứa ID đã sửa; các ô còn lại được sinh tuần tự.
     const family = this.selectedFamily();
     const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, family.grid_limit);
     const columns = this.numberValue(
@@ -354,6 +366,7 @@ export class WarehouseView {
       rows,
       columns,
       start_tag_id: start,
+      // Chỉ gửi ngoại lệ so với dãy mặc định để cấu hình TOML gọn và dễ đọc.
       cells: cells.filter(cell => (
         cell.tag_id !== this.defaultId(cell.row, cell.column, columns, start)
       )),
@@ -391,6 +404,7 @@ export class WarehouseView {
   }
 
   defaultId(row, column, columns, start) {
+    // Row-major: trái sang phải rồi từ hàng trên xuống hàng dưới.
     return start + (row - 1) * columns + column - 1;
   }
 

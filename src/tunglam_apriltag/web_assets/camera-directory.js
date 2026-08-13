@@ -1,3 +1,9 @@
+/**
+ * Danh mục cấu hình camera.
+ *
+ * Cấu trúc thẻ chỉ được dựng lại khi dữ liệu cấu hình thay đổi; các chỉ số
+ * runtime được cập nhật tại chỗ theo nhịp polling để hạn chế giật giao diện.
+ */
 export class CameraDirectory {
   constructor({host, text, onOpenCamera}) {
     this.host = host;
@@ -17,6 +23,7 @@ export class CameraDirectory {
       camera.height,
       camera.fps,
     ]));
+    // Signature loại bỏ các trường runtime, nhờ vậy FPS không khiến DOM bị dựng lại.
     if (signature !== this.signature) {
       this.signature = signature;
       this.host.replaceChildren(...cameras.map(camera => this.createCard(camera)));
@@ -36,6 +43,7 @@ export class CameraDirectory {
   }
 
   invalidate() {
+    // Ép render kế tiếp dựng lại thẻ sau khi lưu cấu hình hoặc đổi ngôn ngữ.
     this.signature = "";
   }
 

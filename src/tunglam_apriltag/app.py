@@ -463,6 +463,7 @@ class _FpsCounter:
     """Đếm số frame xử lý được trong 1 giây trượt (sliding window)."""
 
     def __init__(self, now: float | None = None) -> None:
+        """Start a fresh one-second measurement window."""
         self.frame_count: int = 0
         self.fps: float = 0.0
         self._window_frames: int = 0

@@ -26,6 +26,7 @@ class OpenCvCameraSource(CameraSource):
         height: int = 480,
         fps: int = 30,
     ) -> None:
+        """Store requested capture settings; the device opens lazily."""
         self._source = source
         self._width = width
         self._height = height
@@ -36,6 +37,7 @@ class OpenCvCameraSource(CameraSource):
         self._actual_fps: float | None = None
 
     def open(self) -> None:
+        """Open the configured source and record settings accepted by its backend."""
         self.release()
         safe_source = redact_camera_source(self._source)
         LOGGER.info(
@@ -76,6 +78,7 @@ class OpenCvCameraSource(CameraSource):
         )
 
     def read(self) -> tuple[np.ndarray, float] | tuple[None, None]:
+        """Read one BGR frame and timestamp it with the monotonic clock."""
         if self._cap is None:
             raise RuntimeError("Camera not opened — call open() first")
         ok, frame = self._cap.read()
@@ -84,21 +87,25 @@ class OpenCvCameraSource(CameraSource):
         return frame, time.monotonic()
 
     def release(self) -> None:
+        """Release the OpenCV handle if it is currently open."""
         capture, self._cap = self._cap, None
         if capture is not None:
             capture.release()
 
     @property
     def actual_resolution(self) -> tuple[int, int] | None:
+        """Return the dimensions reported by OpenCV after opening."""
         if self._actual_width is None or self._actual_height is None:
             return None
         return self._actual_width, self._actual_height
 
     @property
     def actual_fps(self) -> float | None:
+        """Return the frame rate reported by OpenCV after opening."""
         return self._actual_fps
 
     @property
     def output_fps_capped(self) -> bool:
+        """Report that OpenCV cannot guarantee enforcement of requested FPS."""
         # CAP_PROP_FPS is advisory and some OpenCV backends silently ignore it.
         return False

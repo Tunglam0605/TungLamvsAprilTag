@@ -15,12 +15,14 @@ class TagPresenceIndex:
     """Expose one camera-agnostic presence state for each configured tag ID."""
 
     def __init__(self, timeout_s: float, tag_ids: Iterable[int] = ()) -> None:
+        """Create a thread-safe last-seen index for configured tag IDs."""
         self._timeout_s = timeout_s
         self._known_ids = set(tag_ids)
         self._seen_at: dict[int, float] = {}
         self._lock = threading.Lock()
 
     def configure(self, timeout_s: float, tag_ids: Iterable[int]) -> None:
+        """Replace the authoritative tag set and remove stale removed IDs."""
         with self._lock:
             self._timeout_s = timeout_s
             # A warehouse edit is authoritative: IDs removed from its grid
@@ -32,6 +34,7 @@ class TagPresenceIndex:
             }
 
     def observe(self, detection: TagDetection) -> None:
+        """Record the wall-clock sighting time for a configured tag."""
         with self._lock:
             if detection.tag_id in self._known_ids:
                 self._seen_at[detection.tag_id] = time.time()
@@ -89,4 +92,5 @@ class TagPresenceIndex:
 
 
 def _utc(timestamp: float) -> str:
+    """Format a POSIX timestamp as an ISO-8601 UTC string."""
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat().replace("+00:00", "Z")

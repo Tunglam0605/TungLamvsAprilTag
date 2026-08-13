@@ -1,5 +1,12 @@
 import {renderDetectionOverlay} from "./detection-overlay.js";
 
+/**
+ * Trang tạo/sửa camera, theo dõi debug detector và biên tập nhiều vùng ROI.
+ *
+ * ROI được lưu theo tọa độ chuẩn hóa 0..1 nên không phụ thuộc độ phân giải
+ * snapshot. `savedRois` là dữ liệu từ server, còn `draftRois` là bản người dùng
+ * đang chỉnh; chỉ khi lưu form bản nháp mới trở thành cấu hình detector.
+ */
 const FULL_FRAME = Object.freeze({x: 0, y: 0, width: 1, height: 1});
 
 export class CameraDetail {
@@ -84,6 +91,7 @@ export class CameraDetail {
   }
 
   open(cameraId) {
+    // Mỗi lần mở tăng request ID để bỏ qua response debug muộn của camera trước.
     this.cleanupSelection();
     if (this.cameraId !== cameraId) this.suspendPreview();
     this.debugRequestId += 1;
@@ -225,6 +233,7 @@ export class CameraDetail {
     this.renderDebug();
     try {
       const debug = await this.request(`/api/cameras/${encodeURIComponent(cameraId)}/debug`);
+      // Chỉ nhận response còn thuộc đúng camera và vòng request hiện hành.
       if (this.cameraId === cameraId && requestId === this.debugRequestId) {
         this.debugData = debug;
       }
@@ -330,6 +339,7 @@ export class CameraDetail {
   }
 
   renderAdaptiveMetrics() {
+    // Backend giữ alias tên trường cũ/mới để WebUI tương thích gói cấu hình trước.
     const runtime = (this.getStatus().cameras || []).find(camera => camera.id === this.cameraId);
     if (!runtime) return;
     const detectorWidth = Number(runtime.effective_detector_width || 0);
@@ -647,6 +657,7 @@ export class CameraDetail {
   }
 
   async beginSelection() {
+    // Chụp một frame tĩnh để việc kéo ROI không giữ stream MJPEG chạy ngầm.
     if (!this.cameraId || this.mode !== "idle") return;
     this.mode = "loading";
     this.notice.textContent = this.text("roiLoading");
@@ -794,6 +805,7 @@ export class CameraDetail {
   }
 
   finishSelection() {
+    // Một điểm kéo dở hoặc danh sách rỗng được coi là hủy và khôi phục bản trước.
     if (this.mode !== "selecting") return;
     if (this.firstPoint || !this.draftRois.length) {
       this.draftRois = this.roiBeforeSelection.map(roi => this.cloneRoi(roi));
@@ -944,6 +956,7 @@ export class CameraDetail {
   }
 
   roiSignature(rois) {
+    // Sort giúp so sánh tập ROI không phụ thuộc thứ tự người dùng tạo các vùng.
     return rois
       .map(roi => this.roiSignatureOne(roi))
       .sort()
@@ -1032,6 +1045,7 @@ export class CameraDetail {
   }
 
   canvasPoint(event) {
+    // Chuyển tọa độ CSS của pointer về hệ chuẩn hóa mà backend sử dụng.
     const bounds = this.canvas.getBoundingClientRect();
     return {
       x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),

@@ -6,7 +6,7 @@
 Web/API
   -> WebUiApplication
     -> CameraMonitorManager + warehouse services
-      -> camera sources / SQLite
+      -> camera sources / MQTT output
 ```
 
 `warehouse` never imports `web`. HTTP, HTML and static assets do not contain
@@ -25,7 +25,6 @@ camera/
 warehouse/
   models.py           physical slot grid
   slot_observer.py    EMPTY / OCCUPIED / UNKNOWN / FAULT evaluation
-  event_store.py      SQLite observation audit trail
 
 web/
   application.py      authenticated application service

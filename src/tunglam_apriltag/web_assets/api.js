@@ -1,8 +1,16 @@
+/**
+ * Lớp truy cập HTTP dùng chung của WebUI.
+ *
+ * Mọi yêu cầu API đều có timeout, gửi cookie phiên cùng nguồn và chuyển về
+ * trang đăng nhập khi phiên hết hạn. Ảnh snapshot dùng timeout riêng vì dữ
+ * liệu nhị phân thường cần nhiều thời gian hơn JSON.
+ */
 const API_TIMEOUT_MS = 8000;
 const IMAGE_TIMEOUT_MS = 10000;
-const SAFE_APP_HASH = /^#\/(?:overview|cameras|warehouse|integration|events|camera\/new|camera\/[A-Za-z0-9][A-Za-z0-9_-]{0,39})$/;
+const SAFE_APP_HASH = /^#\/(?:overview|cameras|warehouse|integration|camera\/new|camera\/[A-Za-z0-9][A-Za-z0-9_-]{0,39})$/;
 
 function loginUrlForCurrentRoute() {
+  // Chỉ giữ lại các hash do ứng dụng sở hữu để tránh open redirect sau login.
   const returnHash = SAFE_APP_HASH.test(location.hash) ? location.hash : "#/overview";
   return `/login?next=${encodeURIComponent(returnHash)}`;
 }
@@ -17,6 +25,7 @@ async function request(path, options, timeoutMs) {
   }
 }
 
+/** Gọi API JSON và chuẩn hóa lỗi nghiệp vụ thành Error có thuộc tính `code`. */
 export async function api(path, options = {}) {
   const response = await request(path, {
     credentials: "same-origin",
@@ -43,6 +52,7 @@ export async function api(path, options = {}) {
   return body;
 }
 
+/** Tải ảnh nhị phân có kiểm soát phiên và timeout, trả về Blob cho URL tạm. */
 export async function fetchImage(path) {
   const response = await request(
     path,

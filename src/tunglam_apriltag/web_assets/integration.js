@@ -1,3 +1,10 @@
+/**
+ * Trang cấu hình đầu ra MQTT của hệ thống Vision.
+ *
+ * UI tạo hai topic cùng contract (`status/json` và `status/bits`). Mật khẩu
+ * broker không được điền ngược từ server; giá trị trống khi lưu có semantics
+ * giữ nguyên bí mật hiện có ở backend.
+ */
 export class OutputIntegration {
   constructor({request, text, toast}) {
     this.request = request;
@@ -35,6 +42,7 @@ export class OutputIntegration {
   }
 
   async open() {
+    // Chặn hai lần nạp khi người dùng điều hướng hoặc bấm nhanh liên tiếp.
     if (this.loading) return;
     this.loading = true;
     this.notice.textContent = "";
@@ -60,6 +68,7 @@ export class OutputIntegration {
     this.mqttHost.value = mqtt.host || "";
     this.mqttPort.value = String(mqtt.port ?? 1883);
     this.mqttUsername.value = mqtt.username || "";
+    // Không hiển thị lại credential nhạy cảm trong DOM.
     this.mqttPassword.value = "";
     this.mqttQos.value = String(mqtt.qos ?? 1);
     this.mqttClientId.value = mqtt.client_id || "";
@@ -77,6 +86,7 @@ export class OutputIntegration {
   }
 
   updateTopicPreview() {
+    // Các placeholder giúp người vận hành thấy cấu trúc topic trước khi nhập đủ ID.
     const company = this.companyId.value.trim() || "{company_id}";
     const site = this.siteId.value.trim() || "{site_id}";
     const warehouse = this.warehouseId.value.trim() || "{warehouse_id}";
@@ -124,6 +134,7 @@ export class OutputIntegration {
   }
 
   renderStatus(status) {
+    // Ưu tiên lỗi kết nối gần nhất hơn trạng thái enabled chung.
     this.lastStatus = status || {};
     this.status.title = "";
     if (!status || !status.enabled) {

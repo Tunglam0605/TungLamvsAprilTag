@@ -101,7 +101,6 @@ def test_login_canonicalizes_and_restores_only_safe_internal_routes() -> None:
         "#/cameras",
         "#/warehouse",
         "#/integration",
-        "#/events",
         "#/camera/new",
     ):
         assert f'"{route}"' in login_script
@@ -121,7 +120,7 @@ def test_expired_session_and_logout_use_the_dedicated_login_route() -> None:
 
     assert (
         "const SAFE_APP_HASH = "
-        "/^#\\/(?:overview|cameras|warehouse|integration|events|camera\\/new|"
+        "/^#\\/(?:overview|cameras|warehouse|integration|camera\\/new|"
         "camera\\/[A-Za-z0-9][A-Za-z0-9_-]{0,39})$/;"
     ) in api
     assert "SAFE_APP_HASH.test(location.hash)" in api
@@ -287,127 +286,6 @@ def test_overview_camera_view_supports_carousel_grid_and_wide_modes() -> None:
     assert 'this.panel.classList.toggle("is-wide", expanded)' in source
     assert ".camera-grid.camera-grid-single" in styles
     assert "#overviewCameraPanel.is-wide" in styles
-
-
-def test_observation_log_navigation_exposes_an_accessible_unread_badge() -> None:
-    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
-    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
-    source = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
-
-    assert 'id="eventsNavigationButton"' in page
-    assert 'id="eventNotificationBadge"' in page
-    assert 'id="eventNotificationAnnouncement"' in page
-    assert 'aria-live="polite"' in page
-    assert ".event-notification-badge[hidden]" in styles
-    assert 'count > 99 ? "99+"' in source
-    assert 'if (route === "events") markEventsRead();' in source
-    assert "EVENT_READ_STORAGE_KEY" in source
-
-
-def test_operations_log_uses_daily_warehouse_timeline() -> None:
-    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
-    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
-    source = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
-    overview_log = (ASSET_ROOT / "overview-log.js").read_text(encoding="utf-8")
-
-    assert 'id="eventFilters"' not in page
-    assert 'id="eventList" class="overview-log-host"' in page
-    assert 'from "./overview-log.js"' in source
-    assert "export class OverviewLog" in overview_log
-    assert 'table.className = "overview-log-table"' in overview_log
-    assert 'row.className = "overview-log-row"' in overview_log
-    assert 'axisCell.className = "overview-log-cell overview-log-axis-cell"' in overview_log
-    assert 'axis.className = "overview-log-axis"' in overview_log
-    assert 'label.style.left = `${(hour / 24) * 100}%`' in overview_log
-    assert 'statsHeader.className = "overview-log-cell overview-log-stats-header"' in overview_log
-    assert ".overview-log-table" in styles
-    assert ".overview-log-row" in styles
-    assert ".overview-log-axis" in styles
-    assert ".overview-log-hour:first-child" in styles
-    assert ".overview-log-hour:last-child" in styles
-    assert ".overview-log-segment.is-empty" in styles
-    assert ".overview-log-segment.is-occupied" in styles
-    assert 'appendTimelineSegment(segments, "NO_DATA", cursor, interval.from)' in overview_log
-    assert "service_started_at" in overview_log
-    assert "response.runtime_coverage" in overview_log
-    assert "normalizeRuntimeCoverage(" in overview_log
-    assert "const observedUntil =" in overview_log
-    assert 'appendTimelineSegment(segments, "FUTURE", observedUntil, dayEnd)' in overview_log
-    assert "timelineState(intervalEvents[0].event.old_state)" in overview_log
-    assert "this._runtimeCoverage" in overview_log
-    assert 'case "NO_DATA": return "no-data";' in overview_log
-    assert 'case "FUTURE": return "future";' in overview_log
-    assert 'NO_DATA: "noData"' in overview_log
-    assert 'FUTURE: "future"' in overview_log
-    assert ".overview-log-segment.is-unknown" in styles
-    assert ".overview-log-segment.is-fault" in styles
-    assert ".overview-log-segment.is-no-data" in styles
-    assert ".overview-log-segment.is-future" in styles
-    assert ".overview-log-swatch.is-no-data" in styles
-    assert ".overview-log-swatch.is-future" in styles
-    assert "repeating-linear-gradient" in styles
-    assert 'this.text("overviewLogDataMeaning")' in overview_log
-
-
-def test_timeline_filters_are_accessible_stable_and_throttled() -> None:
-    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
-    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
-    source = (ASSET_ROOT / "overview-log.js").read_text(encoding="utf-8")
-
-    for element_id in (
-        "overviewLogFilters",
-        "overviewLogSearch",
-        "overviewLogStateFilter",
-        "overviewLogChangedOnly",
-        "overviewLogResultCount",
-        "overviewLogFilterEmpty",
-        "overviewLogClearFilters",
-    ):
-        assert f'id="{element_id}"' in page
-    assert (
-        'id="overviewLogResultCount" class="overview-log-result-count" '
-        'aria-live="polite"'
-    ) in page
-    assert 'value="FUTURE"' not in page
-    assert "const SEARCH_DEBOUNCE_MS = 120;" in source
-    assert "const EVENTS_REFRESH_TTL_MS = 5000;" in source
-    assert "if (this._refreshPromise) return this._refreshPromise;" in source
-    assert "this._filters = {query:" in source
-    assert "this._bindControls();" in source
-    assert 'controls.search.addEventListener("input"' in source
-    assert 'setTimeout(() => this._renderResults(), SEARCH_DEBOUNCE_MS)' in source
-    assert "controls.clear.disabled = !this._filtersActive();" in source
-    assert ".overview-log-filters" in styles
-    assert "min-height: 44px;" in styles
-
-
-def test_observation_log_uses_the_shared_panel_layout() -> None:
-    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
-    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
-
-    events_view = page.split('id="view-events"', 1)[1].split(
-        'id="view-camera"', 1
-    )[0]
-    assert 'class="panel overview-log-panel"' in events_view
-    assert 'class="section-heading compact overview-log-panel-heading"' in events_view
-    assert 'data-i18n="overviewLogPanelHint"' in events_view
-    assert 'class="field-grid two-columns overview-log-filter-fields"' in events_view
-    assert 'class="overview-log-filter-footer"' in events_view
-    assert 'class="switch-row overview-log-changed-only"' in events_view
-    assert "#view-events" in styles
-    assert "width: min(100%, 1240px);" in styles
-    assert ".overview-log-panel" in styles
-
-
-def test_observation_history_storage_is_explicit_and_independent_from_mqtt() -> None:
-    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
-    source = (ASSET_ROOT / "overview-log.js").read_text(encoding="utf-8")
-
-    assert 'id="overviewLogStorageEnabled" type="checkbox"' in page
-    assert 'data-i18n="overviewLogStorageEnabled"' in page
-    assert '"/api/history/config"' in source
-    assert "JSON.stringify({enabled})" in source
-    assert "local_history_enabled" in source
 
 
 def test_warehouse_dimensions_use_family_capacity_instead_of_fixed_fifty() -> None:

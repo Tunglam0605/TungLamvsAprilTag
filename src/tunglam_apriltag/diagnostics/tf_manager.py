@@ -47,6 +47,7 @@ class TfManager:
     """
 
     def __init__(self) -> None:
+        """Create an empty mapping of tag IDs to world transforms."""
         self._tags: dict[int, np.ndarray] = {}
         # _tags[tag_id] = T_world_tag (ma trận 4×4)
 

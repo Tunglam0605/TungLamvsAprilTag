@@ -14,6 +14,7 @@ class TagFamilyInfo:
 
     @property
     def maximum_id(self) -> int:
+        """Return the largest valid zero-based tag ID in this family."""
         return self.id_count - 1
 
 

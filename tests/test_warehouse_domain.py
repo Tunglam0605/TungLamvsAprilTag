@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import pathlib
-import time
-
 import pytest
 
-from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
 from tunglam_apriltag.warehouse.models import WarehouseConfig
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.occupancy_fsm import (
@@ -132,21 +128,6 @@ def test_fsm_debounces_visible_missing_fault_and_recovery() -> None:
     )
 
 
-def test_state_event_writer_is_async_and_deduplicates_stable_state(
-    tmp_path: pathlib.Path,
-) -> None:
-    store = WarehouseEventStore(tmp_path / "warehouse.db", queue_size=2)
-    state = SlotOccupancyFsm("A01", OccupancyPolicy()).apply((), healthy_camera_ids=(), now=1.0)
-    store.record_slot_transition(None, state)
-    store.record_slot_transition(state, state)
-    store.record_camera_health("cam-a", None, "stale", "camera_stale")
-    store.flush()
-    events = store.events()
-    store.close()
-
-    assert [event["type"] for event in events] == ["slot", "camera"]
-
-
 def test_legacy_unassigned_slot_remains_unknown() -> None:
     class Camera:
         camera_id = "cam-a"
@@ -181,9 +162,7 @@ def test_occupied_state_is_sticky_while_tag_remains_missing() -> None:
     healthy = ("cam-a",)
     fsm.apply((_observation(True, 0.0),), healthy_camera_ids=healthy, now=0.0)
     fsm.apply((_observation(False, 1.0),), healthy_camera_ids=healthy, now=1.0)
-    confirmed = fsm.apply(
-        (_observation(False, 2.0),), healthy_camera_ids=healthy, now=2.0
-    )
+    confirmed = fsm.apply((_observation(False, 2.0),), healthy_camera_ids=healthy, now=2.0)
     assert confirmed.stable_state == "OCCUPIED"
 
     for now in range(3, 103):
@@ -198,9 +177,7 @@ def test_occupied_state_is_sticky_while_tag_remains_missing() -> None:
     recovering = fsm.apply((_observation(True, 103.0),), healthy_camera_ids=healthy, now=103.0)
     assert recovering.stable_state == "OCCUPIED"
     assert recovering.reason == "tag_visible_recovery"
-    recovered = fsm.apply(
-        (_observation(True, 104.0),), healthy_camera_ids=healthy, now=104.0
-    )
+    recovered = fsm.apply((_observation(True, 104.0),), healthy_camera_ids=healthy, now=104.0)
     assert recovered.stable_state == "EMPTY"
 
 
@@ -353,13 +330,6 @@ def test_multicamera_fusion_is_callback_order_independent() -> None:
     assert states == ["EMPTY", "EMPTY"]
 
 
-def test_event_writer_close_has_bounded_timeout(tmp_path: pathlib.Path) -> None:
-    store = WarehouseEventStore(tmp_path / "warehouse.db")
-
-    assert store.flush(timeout_s=0.1)
-    assert store.close() is True
-
-
 def test_duplicate_observation_does_not_advance_fsm() -> None:
     policy = OccupancyPolicy(
         empty_confirm_frames=3,
@@ -483,39 +453,12 @@ def test_reconnected_camera_sequence_can_restore_visible_tag() -> None:
         "A01", 4, "cam-a", False, None, None, now, now, sequence, 0.0
     )
 
-    first = engine.record(
-        visible("cam-vp", 50, 0.0), healthy_camera_ids=("cam-a", "cam-vp")
-    )
+    first = engine.record(visible("cam-vp", 50, 0.0), healthy_camera_ids=("cam-a", "cam-vp"))
     assert first.stable_state == "EMPTY"
     engine.camera_unhealthy("cam-vp", healthy_camera_ids=("cam-a",), now=0.1)
     engine.record(missing(1, 1.0), healthy_camera_ids=("cam-a",))
     assert engine.record(missing(2, 2.1), healthy_camera_ids=("cam-a",)).stable_state == "OCCUPIED"
 
-    recovered = engine.record(
-        visible("cam-vp", 1, 2.2), healthy_camera_ids=("cam-a", "cam-vp")
-    )
+    recovered = engine.record(visible("cam-vp", 1, 2.2), healthy_camera_ids=("cam-a", "cam-vp"))
 
     assert recovered.stable_state == "EMPTY"
-
-
-def test_event_reads_return_without_blocking_after_flush_timeout(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = WarehouseEventStore(tmp_path / "warehouse.db")
-    monkeypatch.setattr(store, "flush", lambda timeout_s=2.0: False)
-
-    assert store.recent() == []
-    assert store.events() == []
-    store.close()
-
-
-def test_event_reads_return_when_writer_has_stopped(tmp_path: pathlib.Path) -> None:
-    store = WarehouseEventStore(tmp_path / "warehouse.db")
-    store._queue.put(None)  # noqa: SLF001 - simulate an unexpected writer exit
-    store._writer.join(timeout=1.0)  # noqa: SLF001 - simulate an unexpected writer exit
-
-    started = time.monotonic()
-    assert store.recent() == []
-    assert store.events() == []
-    assert time.monotonic() - started < 0.25
-    assert store.close() is False

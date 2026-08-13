@@ -1,3 +1,8 @@
+/**
+ * Logic trang đăng nhập độc lập với SPA chính.
+ * Giá trị `next` chỉ chấp nhận hash nội bộ trong allow-list để tránh chuyển
+ * hướng người dùng sang URL ngoài sau khi xác thực.
+ */
 const messages = {
   vi: {
     description: "Đăng nhập để quản lý hệ thống giám sát kho đa camera.",
@@ -29,7 +34,6 @@ const STATIC_RETURN_HASHES = new Set([
   "#/cameras",
   "#/warehouse",
   "#/integration",
-  "#/events",
   "#/camera/new",
 ]);
 const CAMERA_RETURN_HASH = /^#\/camera\/[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
@@ -40,6 +44,7 @@ export function safeReturnHash(value) {
 }
 
 function canonicalizeLoginLocation() {
+  // Chuẩn hóa URL để hash đích chỉ xuất hiện trong tham số `next` duy nhất.
   const parameters = new URLSearchParams(location.search);
   const returnHash = safeReturnHash(parameters.get("next")) || safeReturnHash(location.hash);
   const canonicalUrl = returnHash

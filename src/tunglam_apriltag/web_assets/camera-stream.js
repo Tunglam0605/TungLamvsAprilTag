@@ -1,5 +1,12 @@
 import {renderDetectionOverlay} from "./detection-overlay.js";
 
+/**
+ * Quản lý các thẻ xem trực tiếp MJPEG dùng chung giữa Tổng quan và Chi tiết.
+ *
+ * Mỗi camera chỉ có một `host` sở hữu kết nối đang phát. Khi người dùng mở
+ * cùng camera ở nơi khác, kết nối cũ được đóng trước để không nhân đôi tải
+ * giải mã phía server và băng thông mạng.
+ */
 const PLAY_ICON = `
   <svg viewBox="0 0 24 24" aria-hidden="true">
     <circle cx="12" cy="12" r="9"></circle>
@@ -18,12 +25,14 @@ export class CameraStreams {
   }
 
   streamUrl(cameraId) {
+    // Revision chỉ thay đổi khi reload thủ công để trình duyệt bỏ kết nối cache cũ.
     const revision = this.revisions.get(cameraId);
     return `/api/cameras/${encodeURIComponent(cameraId)}/stream.mjpg`
       + (revision ? `?revision=${revision}` : "");
   }
 
   renderGrid(host, cameras, {detail = false} = {}) {
+    // Dựng lại DOM khi danh sách camera/bối cảnh thay đổi; còn runtime cập nhật tại chỗ.
     const signature = `${detail}|${cameras.map(camera => camera.id).join("|")}`;
     if (host.dataset.cameraSignature !== signature) {
       host.dataset.cameraSignature = signature;
@@ -61,6 +70,7 @@ export class CameraStreams {
   }
 
   activeFor(host) {
+    // WeakMap cho phép trạng thái tự được thu hồi khi phần tử host không còn tồn tại.
     let activeCameraIds = this.activeByHost.get(host);
     if (!activeCameraIds) {
       activeCameraIds = new Set();
@@ -218,6 +228,7 @@ export class CameraStreams {
   setActive(host, cameraId, active) {
     const activeCameraIds = this.activeFor(host);
     if (active) {
+      // Chuyển quyền sở hữu stream thay vì mở hai endpoint MJPEG cho cùng camera.
       const previousHost = this.activeOwnerByCameraId.get(cameraId);
       if (previousHost && previousHost !== host) {
         this.activeFor(previousHost).delete(cameraId);

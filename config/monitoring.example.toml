@@ -7,13 +7,6 @@
 bind = "127.0.0.1"
 port = 8080
 
-# At most one audit event per camera/tag during this interval.
-event_cooldown_s = 10.0
-
-# Off by default for sensor-only deployments. Enable temporarily when the
-# local observation timeline is needed for commissioning or stability tests.
-local_history_enabled = false
-
 # An ID becomes absent after it has not been seen by any camera for this time.
 presence_timeout_s = 3.0
 

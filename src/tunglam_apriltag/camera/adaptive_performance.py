@@ -13,6 +13,7 @@ MAX_DETECTOR_THREADS = 32
 
 
 def derive_detector_thread_budget(logical_cpu_count: int | None = None) -> int:
+    """Reserve roughly one CPU quarter for I/O/WebUI and return detector capacity."""
     cpus = logical_cpu_count if logical_cpu_count is not None else os.cpu_count()
     cpus = max(1, cpus or 1)
     if cpus == 1:
@@ -22,6 +23,7 @@ def derive_detector_thread_budget(logical_cpu_count: int | None = None) -> int:
 
 @dataclasses.dataclass(frozen=True)
 class CameraPerformanceProfile:
+    """Runtime measurements and optional overrides for one camera detector."""
     camera_id: str
     source_width: int
     source_height: int
@@ -40,6 +42,7 @@ class CameraPerformanceProfile:
     manual_quad_decimate: float | None = None
 
     def __post_init__(self) -> None:
+        """Reject invalid measurements early so the planner can assume sane inputs."""
         if not self.camera_id.strip():
             raise ValueError("camera_id must not be empty")
         if self.source_width < 1 or self.source_height < 1:
@@ -75,10 +78,12 @@ class CameraPerformanceProfile:
 
     @property
     def roi_width_px(self) -> int:
+        """Return the effective detector ROI width in source pixels."""
         return max(1, round(self.source_width * self.roi_width_ratio))
 
     @property
     def roi_height_px(self) -> int:
+        """Return the effective detector ROI height in source pixels."""
         return max(1, round(self.source_height * self.roi_height_ratio))
 
     @property
@@ -92,6 +97,7 @@ class CameraPerformanceProfile:
 
 @dataclasses.dataclass(frozen=True)
 class CameraPerformanceDecision:
+    """Immutable detector settings selected for one planning cycle."""
     camera_id: str
     threads: int
     quad_decimate: float
@@ -109,6 +115,7 @@ class CameraPerformanceDecision:
 
 @dataclasses.dataclass(frozen=True)
 class PerformancePlan:
+    """Process-wide thread budget and the decisions made for active cameras."""
     logical_cpu_count: int
     derived_thread_budget: int
     effective_thread_budget: int
@@ -116,11 +123,13 @@ class PerformancePlan:
     decisions: tuple[CameraPerformanceDecision, ...]
 
     def for_camera(self, camera_id: str) -> CameraPerformanceDecision:
+        """Return the decision for ``camera_id`` or raise ``StopIteration``."""
         return next(item for item in self.decisions if item.camera_id == camera_id)
 
 
 @dataclasses.dataclass
 class _State:
+    """Hysteresis counters retained between planning cycles for one camera."""
     recommended: float
     last_current: float
     slow: int = 0
@@ -140,6 +149,7 @@ class AdaptivePerformanceController:
         fast_hysteresis_samples: int = 4,
         target_latency_utilisation: float = 0.85,
     ) -> None:
+        """Configure resource limits and adaptation hysteresis thresholds."""
         cpus = logical_cpu_count if logical_cpu_count is not None else os.cpu_count()
         self.logical_cpu_count = max(1, cpus or 1)
         self.derived_thread_budget = (
@@ -157,6 +167,7 @@ class AdaptivePerformanceController:
         self._lock = threading.RLock()
 
     def plan(self, profiles: Iterable[CameraPerformanceProfile]) -> PerformancePlan:
+        """Build a stable resource plan for all enabled camera profiles."""
         active = tuple(profile for profile in profiles if profile.enabled)
         ids = [profile.camera_id for profile in active]
         if len(ids) != len(set(ids)):
@@ -179,6 +190,7 @@ class AdaptivePerformanceController:
     def _allocate(
         self, profiles: tuple[CameraPerformanceProfile, ...]
     ) -> tuple[dict[str, int], int]:
+        """Allocate spare threads proportionally to each automatic camera's load."""
         manual = {
             item.camera_id: item.manual_threads
             for item in profiles
@@ -213,6 +225,7 @@ class AdaptivePerformanceController:
         return result, budget
 
     def _decide(self, profile: CameraPerformanceProfile, threads: int) -> CameraPerformanceDecision:
+        """Choose decimation using latency evidence, tag size and hysteresis."""
         current = _decimate(profile.current_quad_decimate)
         dimension = _at_or_above(profile.roi_width_px / profile.detector_max_width)
         target = 1000.0 / profile.target_fps * self.target_latency_utilisation
@@ -287,6 +300,7 @@ class AdaptivePerformanceController:
 
     @staticmethod
     def _safe_max(profile: CameraPerformanceProfile, current: float) -> float:
+        """Return the highest decimation that preserves the minimum tag edge."""
         if profile.observed_minimum_tag_edge_px is None:
             return current
         return _at_or_below(
@@ -295,6 +309,7 @@ class AdaptivePerformanceController:
 
     @staticmethod
     def _estimate(profile: CameraPerformanceProfile, threads: int, decimate: float) -> float | None:
+        """Scale measured latency for a candidate thread/decimation setting."""
         if profile.observed_detector_latency_ms is None:
             return None
         current = _decimate(profile.current_quad_decimate)
@@ -310,6 +325,7 @@ class AdaptivePerformanceController:
         dimension: float,
         reason: str,
     ) -> CameraPerformanceDecision:
+        """Materialize one decision and its diagnostic values."""
         edge = profile.observed_minimum_tag_edge_px
         work_edge = None if edge is None else edge / decimate
         return CameraPerformanceDecision(
@@ -330,6 +346,7 @@ class AdaptivePerformanceController:
 
 
 def _threads(value: int) -> int:
+    """Validate and return a supported detector thread count."""
     if (
         isinstance(value, bool)
         or not isinstance(value, int)
@@ -340,6 +357,7 @@ def _threads(value: int) -> int:
 
 
 def _decimate(value: float) -> float:
+    """Normalize a decimation value to its canonical supported float."""
     for supported in SUPPORTED_QUAD_DECIMATES:
         if math.isclose(value, supported, rel_tol=0.0, abs_tol=1e-9):
             return supported
@@ -347,14 +365,17 @@ def _decimate(value: float) -> float:
 
 
 def _at_or_above(value: float) -> float:
+    """Round up to the nearest supported decimation factor."""
     return next((item for item in SUPPORTED_QUAD_DECIMATES if item >= value), 4.0)
 
 
 def _at_or_below(value: float) -> float:
+    """Round down to the nearest supported decimation factor."""
     return next((item for item in reversed(SUPPORTED_QUAD_DECIMATES) if item <= value), 1.0)
 
 
 def _next(value: float, direction: int) -> float:
+    """Move one step through supported factors, clamped at both ends."""
     index = SUPPORTED_QUAD_DECIMATES.index(_decimate(value))
     return SUPPORTED_QUAD_DECIMATES[
         max(0, min(len(SUPPORTED_QUAD_DECIMATES) - 1, index + direction))
@@ -362,4 +383,5 @@ def _next(value: float, direction: int) -> float:
 
 
 def _efficiency(threads: int) -> float:
+    """Approximate detector scaling while accounting for diminishing returns."""
     return 1.0 + 0.2 * math.log2(max(1, threads))

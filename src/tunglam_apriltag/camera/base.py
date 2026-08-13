@@ -85,10 +85,12 @@ class CameraSource(abc.ABC):
     # __exit__: chạy khi thoát khối with (kể cả khi có exception)
 
     def __enter__(self) -> CameraSource:
+        """Open the source when entering a ``with`` block."""
         self.open()
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """Always release the source when leaving a ``with`` block."""
         self.release()
 
     # -- Iterator support ------------------------------------------------
@@ -98,6 +100,7 @@ class CameraSource(abc.ABC):
     # __next__: được định nghĩa bởi hàm generator bên dưới (yield)
 
     def __iter__(self) -> Iterator[tuple[np.ndarray, float]]:
+        """Yield frames until the source reports end-of-stream."""
         while True:
             frame, ts = self.read()
             if frame is None:

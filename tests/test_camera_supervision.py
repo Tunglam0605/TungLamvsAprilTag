@@ -148,9 +148,7 @@ def test_manager_applies_one_adaptive_plan_to_live_workers() -> None:
 def test_worker_performance_reports_rates_counters_and_ewma_latencies() -> None:
     worker = monitoring.CameraWorker(
         _config().cameras[0],
-        event_cooldown_s=10.0,
         presence_callback=None,
-        audit_callback=None,
     )
     frame = np.zeros((2, 3, 3), dtype=np.uint8)
 
@@ -193,9 +191,7 @@ def test_worker_performance_reports_rates_counters_and_ewma_latencies() -> None:
 def test_worker_performance_restarts_rate_window_after_capture_outage() -> None:
     worker = monitoring.CameraWorker(
         _config().cameras[0],
-        event_cooldown_s=10.0,
         presence_callback=None,
-        audit_callback=None,
     )
     frame = np.zeros((2, 3, 3), dtype=np.uint8)
     for captured_at in (0.0, 0.2, 0.4):
@@ -264,9 +260,7 @@ def test_worker_capture_honors_source_fps_capability_without_sequence_gaps(
 ) -> None:
     worker = monitoring.CameraWorker(
         _config().cameras[0],
-        event_cooldown_s=10.0,
         presence_callback=None,
-        audit_callback=None,
     )
     published: list[tuple[int, int]] = []
 
@@ -322,9 +316,7 @@ def test_worker_capture_resets_uncapped_source_deadline_after_reconnect(
 ) -> None:
     worker = monitoring.CameraWorker(
         _config().cameras[0],
-        event_cooldown_s=10.0,
         presence_callback=None,
-        audit_callback=None,
         reconnect_delay_s=0.0,
     )
     published: list[tuple[int, int]] = []
@@ -384,9 +376,7 @@ def test_worker_capture_resets_uncapped_source_deadline_after_reconnect(
 def test_processing_failure_limit_requests_a_real_worker_restart() -> None:
     worker = monitoring.CameraWorker(
         _config().cameras[0],
-        event_cooldown_s=10.0,
         presence_callback=None,
-        audit_callback=None,
         processing_failure_limit=2,
     )
 
@@ -432,9 +422,7 @@ def test_detection_finishing_after_disconnect_cannot_publish_stale_results(
     monkeypatch.setattr(monitoring.cv2, "imencode", unexpected_encode)
     worker = monitoring.CameraWorker(
         _config().cameras[0],
-        event_cooldown_s=10.0,
         presence_callback=lambda *_: callbacks.append("presence"),
-        audit_callback=lambda *_: callbacks.append("audit"),
         cycle_callback=lambda *_: callbacks.append("cycle"),
     )
     worker.add_preview_client(1)
@@ -515,9 +503,7 @@ def test_disconnect_serializes_with_an_in_progress_detection_commit(
 
     worker = monitoring.CameraWorker(
         _config().cameras[0],
-        event_cooldown_s=10.0,
         presence_callback=blocking_presence,
-        audit_callback=lambda *_: callbacks.append("audit"),
         cycle_callback=lambda *_: callbacks.append("cycle"),
     )
     original_invalidate = worker._invalidate_connection
@@ -558,7 +544,7 @@ def test_disconnect_serializes_with_an_in_progress_detection_commit(
 
         assert not processing.is_alive()
         assert not disconnect.is_alive()
-        assert callbacks == ["presence", "audit", "cycle"]
+        assert callbacks == ["presence", "cycle"]
         snapshot = worker.snapshot()
         assert snapshot.state == "error"
         assert snapshot.jpeg is None

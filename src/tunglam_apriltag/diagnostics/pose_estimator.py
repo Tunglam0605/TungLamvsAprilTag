@@ -81,6 +81,7 @@ class PoseEstimator:
     """
 
     def __init__(self, calibration: IntrinsicProfile, tag_size_m: float) -> None:
+        """Precompute tag object points for repeated solvePnP estimates."""
         self._calibration = calibration
         self._tag_size_m = tag_size_m
         self._obj_points = _object_points(tag_size_m)  # Tính 1 lần, dùng lại
@@ -147,10 +148,12 @@ class PoseEstimator:
 
     @property
     def calibration(self) -> IntrinsicProfile:
+        """Return the intrinsic profile used for pose estimation."""
         return self._calibration
 
     @property
     def tag_size_m(self) -> float:
+        """Return the configured physical AprilTag edge length in metres."""
         return self._tag_size_m
 
 

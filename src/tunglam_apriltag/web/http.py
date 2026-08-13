@@ -9,7 +9,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.assets import load_asset
@@ -247,11 +247,6 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     return
                 self._send_json(HTTPStatus.OK, application.integration_config())
                 return
-            if path == "/api/history/config":
-                if not self._require_authorized():
-                    return
-                self._send_json(HTTPStatus.OK, application.history_config())
-                return
             if path == "/api/auth/camera/status":
                 if self._require_authorized():
                     self._send_json(
@@ -286,38 +281,6 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Slot not found"})
                 else:
                     self._send_json(HTTPStatus.OK, slot)
-                return
-            if path == "/api/v1/events":
-                if not self._require_authorized():
-                    return
-                query = parse_qs(urlparse(self.path).query)
-                event_type = query.get("type", [None])[0]
-                if event_type not in {None, "slot", "camera"}:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Unsupported event type"})
-                    return
-                try:
-                    limit = int(query.get("limit", ["100"])[0])
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be an integer"})
-                    return
-                since: float | None = None
-                if "since" in query:
-                    try:
-                        since = float(query["since"][0])
-                    except ValueError:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "since must be a number"})
-                        return
-                self._send_json(
-                    HTTPStatus.OK,
-                    {
-                        "events": application.events(event_type, limit, since),
-                        # The live slot engine starts empty after every process
-                        # launch.  Consumers must not extend its first known
-                        # state backwards before this Unix timestamp.
-                        "service_started_at": application.service_started_at,
-                        "runtime_coverage": application.event_coverage(since),
-                    },
-                )
                 return
             prefix = "/api/cameras/"
             stream_suffix = "/stream.mjpg"
@@ -435,12 +398,6 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     if not self._require_camera_authorized():
                         return
                     self._send_json(HTTPStatus.OK, application.save_integration(payload))
-                    return
-                if path == "/api/history/config":
-                    self._send_json(
-                        HTTPStatus.OK,
-                        application.save_history_config(payload),
-                    )
                     return
                 camera_prefix = "/api/cameras/"
                 scan_suffix = "/scan"

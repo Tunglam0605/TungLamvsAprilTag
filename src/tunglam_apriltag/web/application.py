@@ -1,11 +1,10 @@
-"""Application service that joins monitoring, warehouse state and persistence."""
+"""Application service that joins monitoring, warehouse state and MQTT output."""
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
 import json
-import logging
 import threading
 import time
 from pathlib import Path
@@ -28,26 +27,20 @@ from tunglam_apriltag.output import (
     output_config_from_mapping,
     output_config_to_mapping,
 )
-from tunglam_apriltag.warehouse.event_store import (
-    RUNTIME_HEARTBEAT_INTERVAL_S,
-    RUNTIME_HEARTBEAT_TIMEOUT_S,
-    InMemoryEventStore,
-    WarehouseEventStore,
-)
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 
-LOGGER = logging.getLogger(__name__)
-
 
 def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
+    """Return the warehouse grid IDs accepted by the legacy presence index."""
     return config.warehouse.tag_ids()
 
 
 def _slot_registry(config: MonitoringConfig) -> SlotRegistry:
+    """Prefer explicit schema-v2 views and fall back to the legacy grid."""
     if config.slots:
         return SlotRegistry(
             config.slots,
@@ -74,9 +67,9 @@ class WebUiApplication:
         config_path: Path | str,
         token: str,
         session_seconds: int = 1800,
-        database_path: Path | str = "data/warehouse.db",
         camera_admin_token: str | None = None,
     ) -> None:
+        """Compose security, camera, warehouse and MQTT services."""
         self.config_path = Path(config_path).resolve()
         # Uptime includes dependency/configuration startup and must not jump
         # when the system clock changes.
@@ -88,14 +81,6 @@ class WebUiApplication:
             cookie_name=CAMERA_ADMIN_COOKIE,
         )
         config = load_monitoring_config(self.config_path)
-        self.event_store = WarehouseEventStore(
-            database_path,
-            enabled=config.local_history_enabled,
-        )
-        # The operational log is always useful while the process is alive.
-        # This store never touches disk and is selected whenever durable
-        # history is turned off.
-        self._temporary_event_store = InMemoryEventStore()
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         registry = _slot_registry(config)
         self._warehouse_runtime_lock = threading.RLock()
@@ -108,7 +93,6 @@ class WebUiApplication:
         self.manager = CameraMonitorManager(
             config,
             presence_callback=self._record_presence,
-            audit_callback=self._record_audit,
             cycle_callback=self._record_cycle,
             health_transition_callback=self._record_health_transition,
         )
@@ -119,16 +103,12 @@ class WebUiApplication:
             self._output_payloads,
             self._output_topic,
         )
-        self._service_started_at: float | None = None
-        self._runtime_id: str | None = None
-        self._runtime_heartbeat_stop = threading.Event()
-        self._runtime_heartbeat_thread: threading.Thread | None = None
         self._lifecycle_lock = threading.Lock()
         self._running = False
         self._closed = False
 
     def start(self) -> None:
-        """Start monitoring and register coverage after the HTTP socket binds."""
+        """Start monitoring and MQTT output after the HTTP socket binds."""
         with self._lifecycle_lock:
             if self._closed:
                 raise RuntimeError("WebUI application is already closed")
@@ -137,37 +117,20 @@ class WebUiApplication:
             self.manager.start()
             try:
                 self._output_publisher.start()
-                service_started_at = time.time()
-                runtime_id = (
-                    self.event_store.start_runtime(started_at=service_started_at)
-                    if self.event_store.enabled
-                    else None
-                )
             except Exception:
                 self._output_publisher.close()
                 self.manager.close()
                 raise
-            self._service_started_at = service_started_at
-            self._runtime_id = runtime_id
-            if runtime_id is not None:
-                self._start_runtime_heartbeat()
             self._running = True
 
     def close(self) -> None:
+        """Stop all camera and MQTT background services."""
         with self._lifecycle_lock:
             if self._closed:
                 return
             self._closed = True
-            runtime_id = self._runtime_id
-            heartbeat_thread = self._runtime_heartbeat_thread
         self._output_publisher.close()
         self.manager.close()
-        self._runtime_heartbeat_stop.set()
-        if heartbeat_thread is not None:
-            heartbeat_thread.join(timeout=RUNTIME_HEARTBEAT_INTERVAL_S + 1.0)
-        if runtime_id is not None:
-            self.event_store.stop_runtime(runtime_id)
-        self.event_store.close()
 
     @property
     def slot_registry(self) -> SlotRegistry:
@@ -176,39 +139,42 @@ class WebUiApplication:
             return self._warehouse_runtime.registry
 
     @property
-    def service_started_at(self) -> float | None:
-        """Unix timestamp from which the current in-memory state is valid."""
-        return self._service_started_at
-
-    @property
     def slot_engine(self) -> SlotStateEngine:
         """Compatibility accessor for callers that only need the state engine."""
         with self._warehouse_runtime_lock:
             return self._warehouse_runtime.engine
 
     def authorized(self, cookie_header: str | None) -> bool:
+        """Check the primary WebUI session cookie."""
         return self.sessions.authorized(cookie_header)
 
     def login(self, token: Any, client_ip: str) -> str | None:
+        """Exchange a valid primary token for an in-memory session ID."""
         return self.sessions.login(token, client_ip)
 
     def camera_authorized(self, cookie_header: str | None) -> bool:
+        """Check the additional camera-administrator session cookie."""
         return self.camera_admin_sessions.authorized(cookie_header)
 
     def camera_login(self, token: Any, client_ip: str) -> str | None:
+        """Exchange the camera-admin token for its separate session ID."""
         return self.camera_admin_sessions.login(token, client_ip)
 
     def logout(self, cookie_header: str | None) -> None:
+        """Invalidate both privilege levels represented by the cookie header."""
         self.sessions.logout(cookie_header)
         self.camera_admin_sessions.logout(cookie_header)
 
     def cookie_header(self, session_id: str, *, clear: bool = False) -> str:
+        """Build the primary Set-Cookie value for login or logout."""
         return self.sessions.cookie_header(session_id, clear=clear)
 
     def camera_cookie_header(self, session_id: str, *, clear: bool = False) -> str:
+        """Build the administrator Set-Cookie value for login or logout."""
         return self.camera_admin_sessions.cookie_header(session_id, clear=clear)
 
     def config(self, *, include_camera_sources: bool = True) -> dict[str, Any]:
+        """Return serializable config, optionally redacting every source URL."""
         mapping = monitoring_config_to_mapping(self.manager.config)
         if not include_camera_sources:
             for camera in mapping["cameras"]:
@@ -216,16 +182,12 @@ class WebUiApplication:
         return mapping
 
     def status(self) -> dict[str, Any]:
+        """Build the redacted operational snapshot consumed by the overview."""
         cameras = self.manager.status()
         return {
             "version": __version__,
-            "service_started_at": self.service_started_at,
-            "local_history_enabled": self.event_store.enabled,
             "cameras": cameras,
             "warehouse": self._warehouse_status(cameras),
-            # The overview is operational: show consequential slot and camera
-            # transitions, not the repetitive low-level detector audit trail.
-            "recent_events": self.events(None, 100),
         }
 
     def integration_config(self) -> dict[str, Any]:
@@ -239,24 +201,6 @@ class WebUiApplication:
         except ValueError:
             integration["mqtt"]["topics"] = {}
         return {"integration": integration, "status": self._output_publisher.status()}
-
-    def history_config(self) -> dict[str, bool]:
-        """Return whether new observation history is persisted locally."""
-        return {"enabled": self.event_store.enabled}
-
-    def save_history_config(self, payload: dict[str, Any]) -> dict[str, bool]:
-        """Persist and hot-apply local history recording independently of MQTT."""
-        enabled = payload.get("enabled")
-        if not isinstance(enabled, bool):
-            raise ValueError("enabled must be true or false")
-        current = self.manager.config
-        if enabled == current.local_history_enabled:
-            return self.history_config()
-        updated = dataclasses.replace(current, local_history_enabled=enabled)
-        save_monitoring_config(self.config_path, updated)
-        self.manager.update_config(updated)
-        self._set_history_enabled(enabled)
-        return self.history_config()
 
     def save_integration(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist and hot-apply outbound MQTT settings."""
@@ -350,6 +294,7 @@ class WebUiApplication:
         return json_payload, "application/json; charset=utf-8"
 
     def _output_topic(self, payload_kind: str) -> str:
+        """Build the canonical topic for the current stable integration IDs."""
         integration = self.manager.config.integration
         return mqtt_topic_for(
             integration.company_id,
@@ -381,8 +326,6 @@ class WebUiApplication:
                 "webui": {
                     "bind": current.bind,
                     "port": current.port,
-                    "event_cooldown_s": current.event_cooldown_s,
-                    "local_history_enabled": current.local_history_enabled,
                     "presence_timeout_s": current.presence_timeout_s,
                     "camera_stale_after_s": current.camera_stale_after_s,
                     "camera_startup_grace_s": current.camera_startup_grace_s,
@@ -439,6 +382,7 @@ class WebUiApplication:
         return mapping
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
+        """Return a one-shot full-source JPEG used by the ROI editor."""
         return self.manager.source_jpeg_for(camera_id)
 
     def scan_camera(self, camera_id: str) -> list[dict[str, object]]:
@@ -446,6 +390,7 @@ class WebUiApplication:
         return self.manager.scan_camera(camera_id)
 
     def snapshot_for(self, camera_id: str):
+        """Return the latest immutable worker snapshot for one camera."""
         return self.manager.snapshot_for(camera_id)
 
     def camera_debug(self, camera_id: str) -> dict[str, object] | None:
@@ -488,6 +433,7 @@ class WebUiApplication:
         }
 
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
+        """Register or release a browser so JPEG work is demand-driven."""
         return self.manager.add_preview_client(camera_id, delta)
 
     def slots(self) -> list[dict[str, object]]:
@@ -497,6 +443,7 @@ class WebUiApplication:
         return [self._slot_detail(slot.slot_id, runtime) for slot in runtime.registry.slots]
 
     def slot(self, slot_id: str) -> dict[str, object] | None:
+        """Return one authenticated slot detail or None when unknown."""
         with self._warehouse_runtime_lock:
             runtime = self._warehouse_runtime
         if slot_id not in {slot.slot_id for slot in runtime.registry.slots}:
@@ -504,6 +451,7 @@ class WebUiApplication:
         return self._slot_detail(slot_id, runtime)
 
     def camera_health(self) -> list[dict[str, object]]:
+        """Return the redacted health subset used by monitoring clients."""
         return [
             {
                 key: camera[key]
@@ -531,10 +479,6 @@ class WebUiApplication:
         return {
             "uptime_s": round(time.monotonic() - self._started_at, 3),
             "active_camera_count": sum(camera["enabled"] for camera in cameras),
-            "event_queue_depth": self.event_store.queue_depth,
-            "event_writer_alive": self.event_store.writer_alive,
-            "dropped_events": self.event_store.dropped_events,
-            "last_write_error": self.event_store.last_write_error,
             "cameras": [
                 {
                     "id": camera["id"],
@@ -580,91 +524,8 @@ class WebUiApplication:
             ],
         }
 
-    def events(
-        self,
-        event_type: str | None,
-        limit: int,
-        since: float | None = None,
-    ) -> list[dict[str, Any]]:
-        labels = {camera.camera_id: camera.label for camera in self.manager.config.cameras}
-        history = self.event_store if self.event_store.enabled else self._temporary_event_store
-        events = history.events_since(event_type, since, limit)
-        for event in events:
-            if event["type"] == "camera":
-                event["camera_label"] = labels.get(event["camera_id"], event["camera_id"])
-        return events
-
-    def event_coverage(self, since: float | None) -> list[dict[str, Any]]:
-        """Return intervals in the currently selected history mode."""
-        now = time.time()
-        lower = now - 86_400.0 if since is None else float(since)
-        if not self.event_store.enabled:
-            started_at = self.service_started_at
-            if started_at is None or now <= lower:
-                return []
-            return [{"started_at": max(lower, started_at), "ended_at": None}]
-        runtime_id = self._runtime_id
-        # Serving this request proves that the current runtime is alive now;
-        # persist that proof so a later crash is bounded by this request too.
-        if runtime_id is not None:
-            self.event_store.heartbeat_runtime(runtime_id, seen_at=now)
-        intervals = self.event_store.runtime_coverage(
-            lower,
-            now,
-            active_runtime_id=runtime_id,
-            heartbeat_timeout_s=RUNTIME_HEARTBEAT_TIMEOUT_S,
-        )
-        return [
-            {
-                "started_at": interval["from"],
-                "ended_at": None if interval["active"] else interval["to"],
-            }
-            for interval in intervals
-        ]
-
-    def _runtime_heartbeat_loop(self) -> None:
-        runtime_id = self._runtime_id
-        if runtime_id is None:
-            return
-        while not self._runtime_heartbeat_stop.wait(RUNTIME_HEARTBEAT_INTERVAL_S):
-            try:
-                if not self.event_store.heartbeat_runtime(runtime_id):
-                    return
-            except Exception:  # pragma: no cover - defensive background isolation
-                LOGGER.exception("Warehouse runtime heartbeat failed")
-                return
-
-    def _start_runtime_heartbeat(self) -> None:
-        self._runtime_heartbeat_stop.clear()
-        self._runtime_heartbeat_thread = threading.Thread(
-            target=self._runtime_heartbeat_loop,
-            name="warehouse-runtime-heartbeat",
-            daemon=True,
-        )
-        self._runtime_heartbeat_thread.start()
-
-    def _set_history_enabled(self, enabled: bool) -> None:
-        """Open or close one persisted runtime when recording changes live."""
-        if enabled:
-            self.event_store.set_enabled(True)
-            if self._running and self._runtime_id is None:
-                started_at = time.time()
-                self._runtime_id = self.event_store.start_runtime(started_at=started_at)
-                self._start_runtime_heartbeat()
-            return
-
-        runtime_id = self._runtime_id
-        heartbeat_thread = self._runtime_heartbeat_thread
-        self._runtime_heartbeat_stop.set()
-        if heartbeat_thread is not None:
-            heartbeat_thread.join(timeout=RUNTIME_HEARTBEAT_INTERVAL_S + 1.0)
-        if runtime_id is not None:
-            self.event_store.stop_runtime(runtime_id)
-        self._runtime_id = None
-        self._runtime_heartbeat_thread = None
-        self.event_store.set_enabled(False)
-
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
+        """Render stable slot states and EMPTY durations in row-major order."""
         del cameras
         warehouse = self.manager.config.warehouse
         if not warehouse.configured:
@@ -710,12 +571,9 @@ class WebUiApplication:
         }
 
     def _record_presence(self, camera: CameraConfig, detection: TagDetection) -> None:
+        """Feed the compatibility presence index without coupling it to slots."""
         del camera
         self.presence.observe(detection)
-
-    def _record_audit(self, camera: CameraConfig, detection: TagDetection) -> None:
-        self._temporary_event_store.record(camera, detection)
-        self.event_store.record(camera, detection)
 
     def _record_cycle(
         self,
@@ -762,8 +620,7 @@ class WebUiApplication:
                         abs(matching.corners_px[1][1] - matching.corners_px[2][1]),
                     )
                 )
-            previous = runtime.engine.state(slot.slot_id)
-            current = runtime.engine.record(
+            runtime.engine.record(
                 SlotObservation(
                     slot_id=slot.slot_id,
                     tag_id=slot.tag_id,
@@ -780,8 +637,6 @@ class WebUiApplication:
                 ),
                 healthy_camera_ids=healthy,
             )
-            self._temporary_event_store.record_slot_transition(previous, current)
-            self.event_store.record_slot_transition(previous, current)
 
     def _record_health_transition(
         self,
@@ -799,25 +654,17 @@ class WebUiApplication:
                 for identifier, state in self._camera_runtime_states.items()
                 if state == "online"
             )
-        self._temporary_event_store.record_camera_health(camera_id, old_state, new_state, reason)
-        self.event_store.record_camera_health(camera_id, old_state, new_state, reason)
         if new_state != "online":
             with self._warehouse_runtime_lock:
                 runtime = self._warehouse_runtime
-            transitions = runtime.engine.camera_unhealthy(
+            runtime.engine.camera_unhealthy(
                 camera_id, healthy_camera_ids=healthy, now=occurred_at
             )
-            for transition in transitions:
-                self._temporary_event_store.record_slot_transition(
-                    transition.previous, transition.current
-                )
-                self.event_store.record_slot_transition(
-                    transition.previous, transition.current
-                )
 
     def _slot_detail(
         self, slot_id: str, runtime: WarehouseRuntime | None = None
     ) -> dict[str, object]:
+        """Return one slot without exposing camera connection credentials."""
         if runtime is None:
             with self._warehouse_runtime_lock:
                 runtime = self._warehouse_runtime

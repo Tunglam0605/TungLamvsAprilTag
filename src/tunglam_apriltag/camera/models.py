@@ -35,6 +35,7 @@ class ROIRegion:
         return x0, y0, x1, y1
 
     def area(self) -> float:
+        """Return the normalized fraction of the source frame covered by the ROI."""
         return self.width * self.height
 
 

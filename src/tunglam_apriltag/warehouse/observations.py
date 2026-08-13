@@ -7,6 +7,7 @@ import dataclasses
 
 @dataclasses.dataclass(frozen=True)
 class SlotObservation:
+    """Normalized evidence that one camera produced for one configured slot."""
     slot_id: str
     tag_id: int
     camera_id: str

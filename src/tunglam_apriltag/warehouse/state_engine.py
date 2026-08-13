@@ -29,6 +29,7 @@ class SlotStateEngine:
     """Fuse fresh evidence once per camera frame for each physical slot."""
 
     def __init__(self, registry: SlotRegistry, policy: OccupancyPolicy | None = None) -> None:
+        """Create one FSM and evidence buffer for every monitored slot."""
         self.registry = registry
         self.policy = policy or OccupancyPolicy()
         self._fsms = {
@@ -136,6 +137,7 @@ class SlotStateEngine:
         return tuple(transitions)
 
     def state(self, slot_id: str) -> SlotState | None:
+        """Return the latest state, including UNKNOWN for unassigned slots."""
         with self._lock:
             slot = self.registry.by_id(slot_id)
             if not slot.monitored:
@@ -143,6 +145,7 @@ class SlotStateEngine:
             return self._states.get(slot_id)
 
     def states(self) -> tuple[SlotState, ...]:
+        """Return latest available states in configured registry order."""
         with self._lock:
             states: list[SlotState] = []
             for slot in self.registry.slots:
@@ -165,6 +168,7 @@ class SlotStateEngine:
     def _fresh_evidence(
         self, slot_id: str, camera_ids: tuple[str, ...], now: float
     ) -> tuple[SlotObservation, ...]:
+        """Select per-camera observations still inside the fusion time window."""
         return tuple(
             item
             for camera_id in camera_ids
@@ -177,6 +181,7 @@ class SlotStateEngine:
         return tuple(sorted((item.camera_id, item.frame_sequence) for item in evidence))
 
     def _aggregate(self, evidence: tuple[SlotObservation, ...]) -> SlotObservation | None:
+        """Collapse multi-camera evidence into one deterministic FSM input."""
         if not evidence:
             return None
         visible = self._visible_evidence(evidence)
@@ -191,6 +196,7 @@ class SlotStateEngine:
     def _visible_evidence(
         self, evidence: tuple[SlotObservation, ...]
     ) -> tuple[SlotObservation, ...]:
+        """Keep tag sightings whose decision margin meets policy."""
         return tuple(
             item
             for item in evidence
@@ -201,6 +207,7 @@ class SlotStateEngine:
 
     @staticmethod
     def _unassigned_state(slot_id: str) -> SlotState:
+        """Represent an intentionally unmonitored slot without reporting a fault."""
         return SlotState(
             slot_id=slot_id,
             state=OccupancyState.UNKNOWN,

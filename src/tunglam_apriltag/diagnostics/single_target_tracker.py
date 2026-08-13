@@ -55,6 +55,7 @@ class SingleTargetTagTracker:
         lost_timeout_s: float = 0.25,
         maximum_pose_jump_m: float = 0.30,
     ) -> None:
+        """Initialize SEARCHING state and validation thresholds."""
         self._lost_timeout_s = lost_timeout_s
         self._max_jump_m = maximum_pose_jump_m
 
@@ -169,18 +170,22 @@ class SingleTargetTagTracker:
 
     @property
     def state(self) -> TrackingState:
+        """Return the tracker's current lifecycle state."""
         return self._state
 
     @property
     def last_detection(self) -> TagDetection | None:
+        """Return the most recent accepted target detection."""
         return self._last_detection
 
     @property
     def last_pose(self) -> TagPose | None:
+        """Return the most recent accepted target pose."""
         return self._last_pose
 
     @property
     def target_tag_id(self) -> int | None:
+        """Return the AprilTag ID currently locked by the tracker."""
         return self._target_tag_id
 
     def _select_target_detection(

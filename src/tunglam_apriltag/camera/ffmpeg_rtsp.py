@@ -54,12 +54,14 @@ def _hardware_backend_candidates() -> tuple[str, ...]:
 
 
 def _cached_native_resolution(source: str) -> tuple[int, int] | None:
+    """Return a process-local probe result keyed by a credential-redacted URL."""
     cache_key = redact_camera_source(source)
     with _NATIVE_RESOLUTION_CACHE_LOCK:
         return _NATIVE_RESOLUTION_CACHE.get(cache_key)
 
 
 def _remember_native_resolution(source: str, resolution: tuple[int, int]) -> None:
+    """Cache a successful native-resolution probe without retaining credentials."""
     cache_key = redact_camera_source(source)
     with _NATIVE_RESOLUTION_CACHE_LOCK:
         _NATIVE_RESOLUTION_CACHE[cache_key] = resolution
@@ -78,6 +80,7 @@ class FfmpegRtspSource(CameraSource):
         read_timeout_s: float = 5.0,
         prefer_native_resolution: bool = False,
     ) -> None:
+        """Store RTSP and output settings; FFmpeg starts lazily in ``open``."""
         self._source = source
         self._requested_width = width
         self._requested_height = height
@@ -96,6 +99,7 @@ class FfmpegRtspSource(CameraSource):
         self._frames_read = 0
 
     def open(self) -> None:
+        """Probe dimensions, choose a decoder and start one FFmpeg subprocess."""
         self.release()
         with self._lock:
             self._closed = False
@@ -133,6 +137,7 @@ class FfmpegRtspSource(CameraSource):
         )
 
     def _select_decode_backend(self, ffmpeg_path: str | None) -> str:
+        """Select the first platform-preferred accelerator compiled into FFmpeg."""
         if ffmpeg_path is None:
             return _SOFTWARE_DECODE_BACKEND
         available = _probe_hardware_accelerators(ffmpeg_path)
@@ -291,6 +296,7 @@ class FfmpegRtspSource(CameraSource):
         raise error
 
     def read(self) -> tuple[np.ndarray, float] | tuple[None, None]:
+        """Read exactly one raw BGR frame, falling back to software if needed."""
         with self._lock:
             process = self._process
         if process is None or process.stdout is None:
@@ -357,6 +363,7 @@ class FfmpegRtspSource(CameraSource):
         return process
 
     def release(self) -> None:
+        """Detach and terminate the current FFmpeg process idempotently."""
         with self._lock:
             self._closed = True
             process, self._process = self._process, None
@@ -382,10 +389,12 @@ class FfmpegRtspSource(CameraSource):
 
     @property
     def actual_resolution(self) -> tuple[int, int]:
+        """Return the final output dimensions used by FFmpeg."""
         return self._width, self._height
 
     @property
     def actual_fps(self) -> None:
+        """Return ``None`` because RTSP input timing is not measured here."""
         return None
 
     @property
@@ -400,5 +409,6 @@ class FfmpegRtspSource(CameraSource):
 
     @property
     def output_fps_capped(self) -> bool:
+        """Report that FFmpeg's fps filter enforces the configured maximum."""
         # The select filter in open() drops frames above the configured rate.
         return True
