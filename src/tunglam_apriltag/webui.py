@@ -6,11 +6,10 @@ import argparse
 import logging
 import os
 import sys
-from http.server import ThreadingHTTPServer
 
 from tunglam_apriltag.camera.manager import MonitoringConfig
 from tunglam_apriltag.web.application import WebUiApplication
-from tunglam_apriltag.web.http import make_handler
+from tunglam_apriltag.web.http import WebUiThreadingHTTPServer, make_handler
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
 
 LOGGER = logging.getLogger(__name__)
@@ -90,7 +89,7 @@ def main() -> int:
         LOGGER.error("Port must be between 1 and 65535")
         application.close()
         return 2
-    server = ThreadingHTTPServer((bind, port), make_handler(application))
+    server = WebUiThreadingHTTPServer((bind, port), make_handler(application))
     application.start()
     LOGGER.info("AprilTag WebUI listening at http://%s:%d", bind, port)
     try:

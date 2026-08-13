@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import threading
 import time
 from pathlib import Path
@@ -27,12 +28,19 @@ from tunglam_apriltag.output import (
     output_config_from_mapping,
     output_config_to_mapping,
 )
-from tunglam_apriltag.warehouse.event_store import WarehouseEventStore
+from tunglam_apriltag.warehouse.event_store import (
+    RUNTIME_HEARTBEAT_INTERVAL_S,
+    RUNTIME_HEARTBEAT_TIMEOUT_S,
+    InMemoryEventStore,
+    WarehouseEventStore,
+)
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
@@ -70,6 +78,8 @@ class WebUiApplication:
         camera_admin_token: str | None = None,
     ) -> None:
         self.config_path = Path(config_path).resolve()
+        # Uptime includes dependency/configuration startup and must not jump
+        # when the system clock changes.
         self._started_at = time.monotonic()
         self.sessions = SessionStore(token, session_seconds)
         self.camera_admin_sessions = SessionStore(
@@ -77,8 +87,15 @@ class WebUiApplication:
             session_seconds,
             cookie_name=CAMERA_ADMIN_COOKIE,
         )
-        self.event_store = WarehouseEventStore(database_path)
         config = load_monitoring_config(self.config_path)
+        self.event_store = WarehouseEventStore(
+            database_path,
+            enabled=config.local_history_enabled,
+        )
+        # The operational log is always useful while the process is alive.
+        # This store never touches disk and is selected whenever durable
+        # history is turned off.
+        self._temporary_event_store = InMemoryEventStore()
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         registry = _slot_registry(config)
         self._warehouse_runtime_lock = threading.RLock()
@@ -102,14 +119,54 @@ class WebUiApplication:
             self._output_payloads,
             self._output_topic,
         )
+        self._service_started_at: float | None = None
+        self._runtime_id: str | None = None
+        self._runtime_heartbeat_stop = threading.Event()
+        self._runtime_heartbeat_thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.Lock()
+        self._running = False
+        self._closed = False
 
     def start(self) -> None:
-        self.manager.start()
-        self._output_publisher.start()
+        """Start monitoring and register coverage after the HTTP socket binds."""
+        with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("WebUI application is already closed")
+            if self._running:
+                return
+            self.manager.start()
+            try:
+                self._output_publisher.start()
+                service_started_at = time.time()
+                runtime_id = (
+                    self.event_store.start_runtime(started_at=service_started_at)
+                    if self.event_store.enabled
+                    else None
+                )
+            except Exception:
+                self._output_publisher.close()
+                self.manager.close()
+                raise
+            self._service_started_at = service_started_at
+            self._runtime_id = runtime_id
+            if runtime_id is not None:
+                self._start_runtime_heartbeat()
+            self._running = True
 
     def close(self) -> None:
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+            runtime_id = self._runtime_id
+            heartbeat_thread = self._runtime_heartbeat_thread
         self._output_publisher.close()
         self.manager.close()
+        self._runtime_heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=RUNTIME_HEARTBEAT_INTERVAL_S + 1.0)
+        if runtime_id is not None:
+            self.event_store.stop_runtime(runtime_id)
         self.event_store.close()
 
     @property
@@ -117,6 +174,11 @@ class WebUiApplication:
         """Compatibility accessor for callers that only need the registry."""
         with self._warehouse_runtime_lock:
             return self._warehouse_runtime.registry
+
+    @property
+    def service_started_at(self) -> float | None:
+        """Unix timestamp from which the current in-memory state is valid."""
+        return self._service_started_at
 
     @property
     def slot_engine(self) -> SlotStateEngine:
@@ -157,6 +219,8 @@ class WebUiApplication:
         cameras = self.manager.status()
         return {
             "version": __version__,
+            "service_started_at": self.service_started_at,
+            "local_history_enabled": self.event_store.enabled,
             "cameras": cameras,
             "warehouse": self._warehouse_status(cameras),
             # The overview is operational: show consequential slot and camera
@@ -175,6 +239,24 @@ class WebUiApplication:
         except ValueError:
             integration["mqtt"]["topics"] = {}
         return {"integration": integration, "status": self._output_publisher.status()}
+
+    def history_config(self) -> dict[str, bool]:
+        """Return whether new observation history is persisted locally."""
+        return {"enabled": self.event_store.enabled}
+
+    def save_history_config(self, payload: dict[str, Any]) -> dict[str, bool]:
+        """Persist and hot-apply local history recording independently of MQTT."""
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be true or false")
+        current = self.manager.config
+        if enabled == current.local_history_enabled:
+            return self.history_config()
+        updated = dataclasses.replace(current, local_history_enabled=enabled)
+        save_monitoring_config(self.config_path, updated)
+        self.manager.update_config(updated)
+        self._set_history_enabled(enabled)
+        return self.history_config()
 
     def save_integration(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist and hot-apply outbound MQTT settings."""
@@ -300,6 +382,7 @@ class WebUiApplication:
                     "bind": current.bind,
                     "port": current.port,
                     "event_cooldown_s": current.event_cooldown_s,
+                    "local_history_enabled": current.local_history_enabled,
                     "presence_timeout_s": current.presence_timeout_s,
                     "camera_stale_after_s": current.camera_stale_after_s,
                     "camera_startup_grace_s": current.camera_startup_grace_s,
@@ -504,11 +587,82 @@ class WebUiApplication:
         since: float | None = None,
     ) -> list[dict[str, Any]]:
         labels = {camera.camera_id: camera.label for camera in self.manager.config.cameras}
-        events = self.event_store.events_since(event_type, since, limit)
+        history = self.event_store if self.event_store.enabled else self._temporary_event_store
+        events = history.events_since(event_type, since, limit)
         for event in events:
             if event["type"] == "camera":
                 event["camera_label"] = labels.get(event["camera_id"], event["camera_id"])
         return events
+
+    def event_coverage(self, since: float | None) -> list[dict[str, Any]]:
+        """Return intervals in the currently selected history mode."""
+        now = time.time()
+        lower = now - 86_400.0 if since is None else float(since)
+        if not self.event_store.enabled:
+            started_at = self.service_started_at
+            if started_at is None or now <= lower:
+                return []
+            return [{"started_at": max(lower, started_at), "ended_at": None}]
+        runtime_id = self._runtime_id
+        # Serving this request proves that the current runtime is alive now;
+        # persist that proof so a later crash is bounded by this request too.
+        if runtime_id is not None:
+            self.event_store.heartbeat_runtime(runtime_id, seen_at=now)
+        intervals = self.event_store.runtime_coverage(
+            lower,
+            now,
+            active_runtime_id=runtime_id,
+            heartbeat_timeout_s=RUNTIME_HEARTBEAT_TIMEOUT_S,
+        )
+        return [
+            {
+                "started_at": interval["from"],
+                "ended_at": None if interval["active"] else interval["to"],
+            }
+            for interval in intervals
+        ]
+
+    def _runtime_heartbeat_loop(self) -> None:
+        runtime_id = self._runtime_id
+        if runtime_id is None:
+            return
+        while not self._runtime_heartbeat_stop.wait(RUNTIME_HEARTBEAT_INTERVAL_S):
+            try:
+                if not self.event_store.heartbeat_runtime(runtime_id):
+                    return
+            except Exception:  # pragma: no cover - defensive background isolation
+                LOGGER.exception("Warehouse runtime heartbeat failed")
+                return
+
+    def _start_runtime_heartbeat(self) -> None:
+        self._runtime_heartbeat_stop.clear()
+        self._runtime_heartbeat_thread = threading.Thread(
+            target=self._runtime_heartbeat_loop,
+            name="warehouse-runtime-heartbeat",
+            daemon=True,
+        )
+        self._runtime_heartbeat_thread.start()
+
+    def _set_history_enabled(self, enabled: bool) -> None:
+        """Open or close one persisted runtime when recording changes live."""
+        if enabled:
+            self.event_store.set_enabled(True)
+            if self._running and self._runtime_id is None:
+                started_at = time.time()
+                self._runtime_id = self.event_store.start_runtime(started_at=started_at)
+                self._start_runtime_heartbeat()
+            return
+
+        runtime_id = self._runtime_id
+        heartbeat_thread = self._runtime_heartbeat_thread
+        self._runtime_heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=RUNTIME_HEARTBEAT_INTERVAL_S + 1.0)
+        if runtime_id is not None:
+            self.event_store.stop_runtime(runtime_id)
+        self._runtime_id = None
+        self._runtime_heartbeat_thread = None
+        self.event_store.set_enabled(False)
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
         del cameras
@@ -560,6 +714,7 @@ class WebUiApplication:
         self.presence.observe(detection)
 
     def _record_audit(self, camera: CameraConfig, detection: TagDetection) -> None:
+        self._temporary_event_store.record(camera, detection)
         self.event_store.record(camera, detection)
 
     def _record_cycle(
@@ -625,6 +780,7 @@ class WebUiApplication:
                 ),
                 healthy_camera_ids=healthy,
             )
+            self._temporary_event_store.record_slot_transition(previous, current)
             self.event_store.record_slot_transition(previous, current)
 
     def _record_health_transition(
@@ -643,6 +799,7 @@ class WebUiApplication:
                 for identifier, state in self._camera_runtime_states.items()
                 if state == "online"
             )
+        self._temporary_event_store.record_camera_health(camera_id, old_state, new_state, reason)
         self.event_store.record_camera_health(camera_id, old_state, new_state, reason)
         if new_state != "online":
             with self._warehouse_runtime_lock:
@@ -651,6 +808,9 @@ class WebUiApplication:
                 camera_id, healthy_camera_ids=healthy, now=occurred_at
             )
             for transition in transitions:
+                self._temporary_event_store.record_slot_transition(
+                    transition.previous, transition.current
+                )
                 self.event_store.record_slot_transition(
                     transition.previous, transition.current
                 )

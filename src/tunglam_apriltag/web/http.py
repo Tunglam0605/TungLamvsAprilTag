@@ -6,7 +6,8 @@ import json
 import logging
 import time
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -21,6 +22,19 @@ CLIENT_DISCONNECT_ERRORS = (
     ConnectionResetError,
     TimeoutError,
 )
+
+
+class WebUiThreadingHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server that never blocks startup on reverse DNS."""
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind() performs socket.getfqdn(host) after binding.
+        # Reverse DNS for 0.0.0.0 can stall indefinitely on some Windows
+        # networks, while this application only needs the bound host and port.
+        TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
 
 def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
@@ -68,6 +82,19 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Set-Cookie", cookie)
                 self.end_headers()
                 self.wfile.write(body)
+            except CLIENT_DISCONNECT_ERRORS:
+                return
+
+        def _redirect(self, location: str) -> None:
+            """Send a non-cacheable browser redirect without a response body."""
+            try:
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.end_headers()
             except CLIENT_DISCONNECT_ERRORS:
                 return
 
@@ -186,11 +213,23 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     body, content_type = asset
                     self._send_bytes(HTTPStatus.OK, body, content_type)
                 return
-            if path == "/":
-                page = PAGE if self._authorized() else LOGIN_PAGE
+            if path == "/login":
+                if self._authorized():
+                    self._redirect("/")
+                    return
                 self._send_bytes(
                     HTTPStatus.OK,
-                    page.encode("utf-8"),
+                    LOGIN_PAGE.encode("utf-8"),
+                    "text/html; charset=utf-8",
+                )
+                return
+            if path == "/":
+                if not self._authorized():
+                    self._redirect("/login")
+                    return
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    PAGE.encode("utf-8"),
                     "text/html; charset=utf-8",
                 )
                 return
@@ -207,6 +246,11 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 if not self._require_authorized() or not self._require_camera_authorized():
                     return
                 self._send_json(HTTPStatus.OK, application.integration_config())
+                return
+            if path == "/api/history/config":
+                if not self._require_authorized():
+                    return
+                self._send_json(HTTPStatus.OK, application.history_config())
                 return
             if path == "/api/auth/camera/status":
                 if self._require_authorized():
@@ -265,7 +309,14 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         return
                 self._send_json(
                     HTTPStatus.OK,
-                    {"events": application.events(event_type, limit, since)},
+                    {
+                        "events": application.events(event_type, limit, since),
+                        # The live slot engine starts empty after every process
+                        # launch.  Consumers must not extend its first known
+                        # state backwards before this Unix timestamp.
+                        "service_started_at": application.service_started_at,
+                        "runtime_coverage": application.event_coverage(since),
+                    },
                 )
                 return
             prefix = "/api/cameras/"
@@ -384,6 +435,12 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     if not self._require_camera_authorized():
                         return
                     self._send_json(HTTPStatus.OK, application.save_integration(payload))
+                    return
+                if path == "/api/history/config":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        application.save_history_config(payload),
+                    )
                     return
                 camera_prefix = "/api/cameras/"
                 scan_suffix = "/scan"

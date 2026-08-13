@@ -23,12 +23,15 @@ RTSP camera
   -> CameraWorker (per camera, latest-frame processing, reconnect)
   -> AprilTagDetector (2D)
   -> explicit camera-to-slot association
-  -> in-memory occupancy state + SQLite audit store
+  -> in-memory occupancy state + optional SQLite audit store
   -> authenticated API / WebUI
 ```
 
 `web/` chỉ là HTTP, security, assets và application service. Camera lifecycle
-nằm trong `camera/`; slot state và event persistence nằm trong `warehouse/`.
+nằm trong `camera/`; slot state và phần lưu lịch sử tùy chọn nằm trong `warehouse/`.
+Lưu lịch sử cục bộ mặc định tắt để thiết bị có thể chỉ đóng vai trò cảm biến
+và gửi MQTT. Có thể bật tạm trên trang **Nhật ký quan sát** khi chạy thử hoặc
+đánh giá độ ổn định; tắt lại không xóa các bản ghi đã có.
 
 ## Cài đặt
 

@@ -1363,9 +1363,11 @@ class TestWebUi:
 
     def test_camera_fault_transition_is_persisted(self, tmp_path: pathlib.Path) -> None:
         config_path = tmp_path / "monitoring.toml"
+        raw_config = _slot_config()
+        raw_config["webui"] = {"local_history_enabled": True}
         save_monitoring_config(
             config_path,
-            monitoring_config_from_mapping(_slot_config()),
+            monitoring_config_from_mapping(raw_config),
         )
         application = WebUiApplication(
             config_path,
@@ -1617,9 +1619,11 @@ class TestWebUi:
 
     def test_metrics_reports_writer_failure(self, tmp_path: pathlib.Path) -> None:
         config_path = tmp_path / "monitoring.toml"
+        raw_config = _slot_config()
+        raw_config["webui"] = {"local_history_enabled": True}
         save_monitoring_config(
             config_path,
-            monitoring_config_from_mapping(_slot_config()),
+            monitoring_config_from_mapping(raw_config),
         )
         application = WebUiApplication(
             config_path,

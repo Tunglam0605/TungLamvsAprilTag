@@ -252,9 +252,48 @@
 
         <section id="view-events" class="view" data-view="events" hidden>
           <div class="section-heading">
-            <div><h2 data-i18n="events">Tổng quan kho</h2><p data-i18n="eventHint">Trạng thái từng ô kho theo thời gian trong ngày hiện tại.</p></div>
+            <div><h2 data-i18n="events">Nhật ký quan sát</h2><p data-i18n="eventHint">Trạng thái từng ô kho theo thời gian trong ngày hiện tại.</p></div>
           </div>
-          <div id="eventList" class="overview-log-host"></div>
+          <article class="panel overview-log-panel">
+            <div class="section-heading compact overview-log-panel-heading">
+              <div><h3 data-i18n="overviewLogTitle">Timeline 24h hôm nay</h3><p data-i18n="overviewLogPanelHint">Lọc các ô cần theo dõi mà không làm mất ngữ cảnh thời gian trong ngày.</p></div>
+              <label class="switch-row overview-log-storage-toggle" for="overviewLogStorageEnabled">
+                <input id="overviewLogStorageEnabled" type="checkbox">
+                <span><strong data-i18n="overviewLogStorageEnabled">Lưu nhật ký lâu dài</strong><small id="overviewLogStorageHint" data-i18n="overviewLogStorageDisabledHint">Tạm thời · xem được đến khi server tắt</small></span>
+              </label>
+            </div>
+            <div id="overviewLogFilters" class="overview-log-filters" role="search" data-i18n-aria-label="overviewLogFilterLabel">
+              <div class="field-grid two-columns overview-log-filter-fields">
+                <div class="field">
+                  <label for="overviewLogSearch" data-i18n="overviewLogSearchLabel">Tìm ô kho</label>
+                  <input id="overviewLogSearch" type="search" autocomplete="off" data-i18n-placeholder="overviewLogSearchPlaceholder" placeholder="Tên ô hoặc R01C01">
+                </div>
+                <div class="field">
+                  <label for="overviewLogStateFilter" data-i18n="overviewLogStateLabel">Trạng thái lịch sử</label>
+                  <select id="overviewLogStateFilter">
+                    <option value="ALL" data-i18n="overviewLogStateAll">Tất cả</option>
+                    <option value="EMPTY" data-i18n="legendEmpty">Trống</option>
+                    <option value="OCCUPIED" data-i18n="legendOccupied">Có hàng</option>
+                    <option value="UNKNOWN" data-i18n="legendUnknown">Chưa xác định</option>
+                    <option value="FAULT" data-i18n="legendFault">Lỗi camera</option>
+                    <option value="NO_DATA" data-i18n="legendNoData">Không có dữ liệu</option>
+                  </select>
+                </div>
+              </div>
+              <div class="overview-log-filter-footer">
+                <label class="switch-row overview-log-changed-only" for="overviewLogChangedOnly">
+                  <input id="overviewLogChangedOnly" type="checkbox">
+                  <span><strong data-i18n="overviewLogChangedOnly">Chỉ ô đổi trống/có hàng</strong></span>
+                </label>
+                <div class="overview-log-filter-actions">
+                  <output id="overviewLogResultCount" class="overview-log-result-count" aria-live="polite"></output>
+                  <button id="overviewLogClearFilters" class="button secondary overview-log-clear-filters" type="button" data-i18n="overviewLogClearFilters" disabled>Xóa bộ lọc</button>
+                </div>
+              </div>
+            </div>
+            <div id="eventList" class="overview-log-host"></div>
+            <div id="overviewLogFilterEmpty" class="overview-log-filter-empty" hidden><p data-i18n="overviewLogNoFilterResults">Không có ô nào phù hợp bộ lọc hiện tại.</p></div>
+          </article>
         </section>
 
         <section id="view-camera" class="view" data-view="camera" hidden>

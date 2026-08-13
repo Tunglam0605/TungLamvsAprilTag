@@ -1,5 +1,11 @@
 const API_TIMEOUT_MS = 8000;
 const IMAGE_TIMEOUT_MS = 10000;
+const SAFE_APP_HASH = /^#\/(?:overview|cameras|warehouse|integration|events|camera\/new|camera\/[A-Za-z0-9][A-Za-z0-9_-]{0,39})$/;
+
+function loginUrlForCurrentRoute() {
+  const returnHash = SAFE_APP_HASH.test(location.hash) ? location.hash : "#/overview";
+  return `/login?next=${encodeURIComponent(returnHash)}`;
+}
 
 async function request(path, options, timeoutMs) {
   const controller = new AbortController();
@@ -21,7 +27,7 @@ export async function api(path, options = {}) {
     },
   }, API_TIMEOUT_MS);
   if (response.status === 401) {
-    location.replace("/");
+    location.replace(loginUrlForCurrentRoute());
     throw new Error("Unauthorized");
   }
   const isJson = response.headers.get("content-type")?.includes("json");
@@ -44,7 +50,7 @@ export async function fetchImage(path) {
     IMAGE_TIMEOUT_MS,
   );
   if (response.status === 401) {
-    location.replace("/");
+    location.replace(loginUrlForCurrentRoute());
     throw new Error("Unauthorized");
   }
   if (!response.ok) throw new Error("Image request failed");

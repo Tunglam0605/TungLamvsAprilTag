@@ -24,6 +24,34 @@ const form = document.getElementById("loginForm");
 const token = document.getElementById("token");
 const submit = document.getElementById("loginSubmit");
 const error = document.getElementById("loginError");
+const STATIC_RETURN_HASHES = new Set([
+  "#/overview",
+  "#/cameras",
+  "#/warehouse",
+  "#/integration",
+  "#/events",
+  "#/camera/new",
+]);
+const CAMERA_RETURN_HASH = /^#\/camera\/[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
+
+export function safeReturnHash(value) {
+  if (typeof value !== "string") return null;
+  return STATIC_RETURN_HASHES.has(value) || CAMERA_RETURN_HASH.test(value) ? value : null;
+}
+
+function canonicalizeLoginLocation() {
+  const parameters = new URLSearchParams(location.search);
+  const returnHash = safeReturnHash(parameters.get("next")) || safeReturnHash(location.hash);
+  const canonicalUrl = returnHash
+    ? `/login?next=${encodeURIComponent(returnHash)}`
+    : "/login";
+  if (`${location.pathname}${location.search}${location.hash}` !== canonicalUrl) {
+    history.replaceState(null, "", canonicalUrl);
+  }
+  return returnHash;
+}
+
+const returnHash = canonicalizeLoginLocation();
 
 function applyLanguage() {
   document.documentElement.lang = language;
@@ -53,7 +81,7 @@ form.addEventListener("submit", async event => {
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || text("loginFailed"));
-    location.replace("/");
+    location.replace(returnHash ? `/${returnHash}` : "/#/overview");
   } catch (requestError) {
     error.textContent = requestError.message;
     token.value = "";

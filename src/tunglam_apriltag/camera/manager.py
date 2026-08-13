@@ -84,6 +84,7 @@ class MonitoringConfig:
     bind: str = "127.0.0.1"
     port: int = 8080
     event_cooldown_s: float = 10.0
+    local_history_enabled: bool = False
     presence_timeout_s: float = 3.0
     camera_stale_after_s: float = 5.0
     camera_startup_grace_s: float = 10.0
@@ -125,6 +126,10 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         "webui.event_cooldown_s",
         minimum=0.0,
         maximum=3600.0,
+    )
+    local_history_enabled = _boolean(
+        webui.get("local_history_enabled", False),
+        "webui.local_history_enabled",
     )
     presence_timeout_s = _number(
         webui.get("presence_timeout_s", raw.get("presence_timeout_s", 3.0)),
@@ -225,6 +230,7 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         bind=bind,
         port=port,
         event_cooldown_s=event_cooldown_s,
+        local_history_enabled=local_history_enabled,
         presence_timeout_s=presence_timeout_s,
         camera_stale_after_s=camera_stale_after_s,
         camera_startup_grace_s=camera_startup_grace_s,
@@ -251,6 +257,7 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "bind": config.bind,
             "port": config.port,
             "event_cooldown_s": config.event_cooldown_s,
+            "local_history_enabled": config.local_history_enabled,
             "presence_timeout_s": config.presence_timeout_s,
             "camera_stale_after_s": config.camera_stale_after_s,
             "camera_startup_grace_s": config.camera_startup_grace_s,
@@ -684,6 +691,7 @@ def _toml_text(config: MonitoringConfig) -> str:
         f"port = {config.port}",
         "",
         f"event_cooldown_s = {config.event_cooldown_s}",
+        f"local_history_enabled = {'true' if config.local_history_enabled else 'false'}",
         f"presence_timeout_s = {config.presence_timeout_s}",
         f"camera_stale_after_s = {config.camera_stale_after_s}",
         f"camera_startup_grace_s = {config.camera_startup_grace_s}",

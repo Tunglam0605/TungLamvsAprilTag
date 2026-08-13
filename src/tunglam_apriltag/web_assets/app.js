@@ -132,6 +132,13 @@ const overviewLog = new OverviewLog({
   text,
 });
 
+window.addEventListener("history-storage-changed", event => {
+  const enabled = Boolean(event.detail?.enabled);
+  if (state.status) state.status.local_history_enabled = enabled;
+  toast(text(enabled ? "overviewLogStorageSaved" : "overviewLogStorageStopped"));
+  refreshStatus();
+});
+
 function showRoute(route) {
   state.route = route;
   if (route === "events") markEventsRead();
@@ -576,6 +583,7 @@ function applyLanguage() {
   document.getElementById("refreshButton").setAttribute("aria-label", text("refresh"));
   directory.invalidate();
   overviewCameras.applyLanguage();
+  overviewLog.applyLanguage();
   if (state.route === "warehouse") warehouse.renderEditor();
   if (state.route === "integration") integration.applyLanguage();
   detail.applyLanguage();
@@ -638,7 +646,7 @@ document.querySelectorAll("[data-logout-button]").forEach(button => {
     try {
       await api("/api/auth/logout", {method: "POST", body: "{}"});
     } finally {
-      location.replace("/");
+      location.replace("/login");
     }
   });
 });
