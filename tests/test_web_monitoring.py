@@ -813,6 +813,68 @@ class TestMonitoringConfig:
             process_thread.join(timeout=1)
         assert not process_thread.is_alive()
 
+    def test_worker_closes_replaced_and_final_detector(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        lifecycle: list[tuple[str, tuple[int, float]]] = []
+        processed = threading.Event()
+
+        class FakeDetector:
+            def __init__(self, *, threads: int, quad_decimate: float, **_: object) -> None:
+                self.settings = (threads, quad_decimate)
+                self.closed = False
+                lifecycle.append(("create", self.settings))
+
+            def detect(self, _packet: object) -> list[TagDetection]:
+                processed.set()
+                return []
+
+            def close(self) -> None:
+                if self.closed:
+                    return
+                self.closed = True
+                lifecycle.append(("close", self.settings))
+
+        monkeypatch.setattr(monitoring, "AprilTagDetector", FakeDetector)
+        payload = _camera_payload()
+        payload["enabled"] = True
+        camera = monitoring_config_from_mapping({"cameras": [payload]}).cameras[0]
+        worker = monitoring.CameraWorker(camera, presence_callback=None)
+        requested = iter(((1, 1.0), (2, 2.0)))
+        current = (2, 2.0)
+
+        def detector_configuration() -> tuple[int, float]:
+            nonlocal current
+            current = next(requested, current)
+            return current
+
+        monkeypatch.setattr(worker, "_detector_configuration", detector_configuration)
+        connection_generation = worker._begin_connection()
+        process_thread = threading.Thread(target=worker._process_frames)
+        process_thread.start()
+        try:
+            with worker._frame_ready:
+                worker._latest_frame = (
+                    np.zeros((48, 64, 3), dtype=np.uint8),
+                    0.0,
+                    1,
+                    connection_generation,
+                )
+                worker._frame_ready.notify()
+            assert processed.wait(timeout=1)
+        finally:
+            worker.stop()
+            process_thread.join(timeout=1)
+
+        assert not process_thread.is_alive()
+        assert lifecycle == [
+            ("create", (1, 1.0)),
+            ("create", (2, 2.0)),
+            ("close", (1, 1.0)),
+            ("close", (2, 2.0)),
+        ]
+
     def test_detection_calls_presence_for_every_tag(
         self,
         monkeypatch: pytest.MonkeyPatch,

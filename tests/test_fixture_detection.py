@@ -7,6 +7,9 @@ from the official AprilRobotics test dataset.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import textwrap
 
 import cv2
 import numpy as np
@@ -109,3 +112,71 @@ class TestDetectorFixtures:
             assert actual.decision_margin == pytest.approx(expected.decision_margin, abs=0.1)
             np.testing.assert_allclose(actual.center_px, expected.center_px, atol=0.1)
             np.testing.assert_allclose(actual.corners_px, expected.corners_px, atol=0.1)
+
+    @pytest.mark.parametrize(
+        ("native_enabled", "expected_backend"),
+        (("1", "cpp"), ("0", "python-ctypes")),
+    )
+    def test_detector_lifecycle_survives_concurrent_reconfiguration(
+        self,
+        native_enabled,
+        expected_backend,
+    ):
+        if native_enabled == "1":
+            pytest.importorskip("tunglam_apriltag.detection._native_detector")
+        script = textwrap.dedent(
+            """
+            import gc
+            import os
+            import threading
+            import time
+
+            import numpy as np
+
+            from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
+            from tunglam_apriltag.models import FramePacket
+
+            frame = np.zeros((240, 320, 3), dtype=np.uint8)
+            errors = []
+
+            def run_worker(worker_id):
+                try:
+                    for index in range(12):
+                        with AprilTagDetector(
+                            family="tagStandard41h12",
+                            threads=1 + index % 3,
+                            quad_decimate=(1.0, 1.5, 2.0)[index % 3],
+                        ) as detector:
+                            if detector.backend != os.environ["EXPECTED_DETECTOR_BACKEND"]:
+                                raise RuntimeError(detector.backend)
+                            detector.detect(FramePacket(frame, time.monotonic(), index))
+                        gc.collect()
+                except BaseException as exc:
+                    errors.append((worker_id, repr(exc)))
+
+            threads = [threading.Thread(target=run_worker, args=(index,)) for index in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            if errors:
+                raise RuntimeError(errors)
+            """
+        )
+        environment = os.environ.copy()
+        environment["APRILTAG_NATIVE_DETECTOR"] = native_enabled
+        environment["EXPECTED_DETECTOR_BACKEND"] = expected_backend
+
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env=environment,
+            timeout=60,
+            check=False,
+        )
+
+        assert completed.returncode == 0, (
+            f"native lifecycle subprocess exited {completed.returncode}\n"
+            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+        )

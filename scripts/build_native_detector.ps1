@@ -1,6 +1,6 @@
 param(
     [string]$Python = ".\.venv\Scripts\python.exe",
-    [string]$Zig = ".\.tools\zig-0.16.0-clean\zig.exe"
+    [string]$Zig = ".\.tools\zig-0.16.0\zig.exe"
 )
 
 $ErrorActionPreference = "Stop"

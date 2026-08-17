@@ -1462,73 +1462,85 @@ class CameraWorker:
         measured_fps = 0.0
         last_sequence = 0
         detector_settings = self._detector_configuration()
+        detector: object | None = None
         try:
-            detector = self._create_detector(detector_settings)
-            self._record_detector_runtime(detector, detector_settings)
-        except Exception as exc:
-            self._handle_processing_error(exc)
-            self._restart_requested.set()
-            return
-        while not self._stop_event.is_set():
-            frame_data = self._next_frame(last_sequence)
-            if frame_data is None:
-                break
-            frame, captured_at_s, sequence, connection_generation = frame_data
-            skipped_frames = max(0, sequence - last_sequence - 1)
-            last_sequence = sequence
-            now = time.monotonic()
-            self._record_skipped_frames(skipped_frames)
-
-            frame_count += 1
-            elapsed = now - window_started
-            current_fps = frame_count / elapsed if elapsed > 0.0 else 0.0
-            if elapsed >= 1.0:
-                measured_fps = current_fps
-                frame_count = 0
-                window_started = now
-            fps = measured_fps if measured_fps > 0.0 else current_fps
-
-            pipeline_started = time.perf_counter()
             try:
-                requested_settings = self._detector_configuration()
-                if requested_settings != detector_settings:
-                    detector = self._create_detector(requested_settings)
-                    detector_settings = requested_settings
-                    self._record_detector_runtime(detector, detector_settings)
-                snapshot = self._process_one_frame(
-                    detector,
-                    frame,
-                    captured_at_s,
-                    sequence,
-                    fps,
-                    now,
-                    connection_generation=connection_generation,
-                )
+                detector = self._create_detector(detector_settings)
+                self._record_detector_runtime(detector, detector_settings)
             except Exception as exc:
-                handled = self._handle_processing_error(
-                    exc,
-                    connection_generation=connection_generation,
-                )
-                if not handled:
-                    continue
-                if self._restart_requested.is_set():
+                self._handle_processing_error(exc)
+                self._restart_requested.set()
+                return
+            while not self._stop_event.is_set():
+                frame_data = self._next_frame(last_sequence)
+                if frame_data is None:
                     break
-                self._stop_event.wait(self._processing_retry_delay_s)
-                continue
+                frame, captured_at_s, sequence, connection_generation = frame_data
+                skipped_frames = max(0, sequence - last_sequence - 1)
+                last_sequence = sequence
+                now = time.monotonic()
+                self._record_skipped_frames(skipped_frames)
 
-            pipeline_finished = time.perf_counter()
-            if snapshot is None:
-                continue
-            self._record_processed_performance(
-                pipeline_finished,
-                (pipeline_finished - pipeline_started) * 1000.0,
-            )
-            self._consecutive_processing_failures = 0
-            self._last_processing_error = None
-            self._last_processed_frame_at = snapshot.last_processed_frame_at
+                frame_count += 1
+                elapsed = now - window_started
+                current_fps = frame_count / elapsed if elapsed > 0.0 else 0.0
+                if elapsed >= 1.0:
+                    measured_fps = current_fps
+                    frame_count = 0
+                    window_started = now
+                fps = measured_fps if measured_fps > 0.0 else current_fps
 
-        if self._stop_event.is_set():
-            self._update_snapshot(state="stopped")
+                pipeline_started = time.perf_counter()
+                try:
+                    requested_settings = self._detector_configuration()
+                    if requested_settings != detector_settings:
+                        replacement = self._create_detector(requested_settings)
+                        previous = detector
+                        detector = replacement
+                        detector_settings = requested_settings
+                        try:
+                            self._record_detector_runtime(detector, detector_settings)
+                        finally:
+                            _close_detector(previous)
+                    snapshot = self._process_one_frame(
+                        detector,
+                        frame,
+                        captured_at_s,
+                        sequence,
+                        fps,
+                        now,
+                        connection_generation=connection_generation,
+                    )
+                except Exception as exc:
+                    handled = self._handle_processing_error(
+                        exc,
+                        connection_generation=connection_generation,
+                    )
+                    if not handled:
+                        continue
+                    if self._restart_requested.is_set():
+                        break
+                    self._stop_event.wait(self._processing_retry_delay_s)
+                    continue
+
+                pipeline_finished = time.perf_counter()
+                if snapshot is None:
+                    continue
+                self._record_processed_performance(
+                    pipeline_finished,
+                    (pipeline_finished - pipeline_started) * 1000.0,
+                )
+                self._consecutive_processing_failures = 0
+                self._last_processing_error = None
+                self._last_processed_frame_at = snapshot.last_processed_frame_at
+
+            if self._stop_event.is_set():
+                self._update_snapshot(state="stopped")
+        finally:
+            try:
+                _close_detector(detector)
+            except Exception:
+                LOGGER.exception("Camera %s detector cleanup failed", self.config.camera_id)
 
     def _create_detector(self, settings: tuple[int, float]) -> AprilTagDetector:
         threads, quad_decimate = settings
@@ -1758,6 +1770,13 @@ class CameraWorker:
             if self._presence_callback is not None:
                 self._presence_callback(self.config, detection)
         return True
+
+
+def _close_detector(detector: object | None) -> None:
+    """Close a detector explicitly while remaining compatible with test doubles."""
+    close = getattr(detector, "close", None)
+    if callable(close):
+        close()
 
 
 def _detection_summary(detection: TagDetection) -> dict[str, Any]:
@@ -2319,39 +2338,42 @@ class CameraMonitorManager:
             minimum_decision_margin=10.0,
         )
         try:
-            source = make_camera_source(
-                camera.source,
-                width=camera.width,
-                height=camera.height,
-                fps=camera.fps,
-                read_timeout_s=self._config.camera_read_timeout_s,
-                prefer_native_resolution=True,
-            )
-        except (OSError, RuntimeError) as exc:
-            LOGGER.warning("Camera %s scan open failed: %s", camera_id, exc)
+            try:
+                source = make_camera_source(
+                    camera.source,
+                    width=camera.width,
+                    height=camera.height,
+                    fps=camera.fps,
+                    read_timeout_s=self._config.camera_read_timeout_s,
+                    prefer_native_resolution=True,
+                )
+            except (OSError, RuntimeError) as exc:
+                LOGGER.warning("Camera %s scan open failed: %s", camera_id, exc)
+                return []
+            with source:
+                for _attempt in range(3):
+                    frame, _at = source.read()
+                    if frame is None:
+                        continue
+                    packed = FramePacket(frame, time.monotonic(), 0)
+                    detections = detector.detect(packed)
+                    height, width = frame.shape[:2]
+                    return [
+                        {
+                            "tag_id": det.tag_id,
+                            "center": [
+                                float(det.center_px[0]) / max(1, width),
+                                float(det.center_px[1]) / max(1, height),
+                            ],
+                            "width": width,
+                            "height": height,
+                            "margin": round(float(det.decision_margin), 1),
+                        }
+                        for det in detections
+                    ]
             return []
-        with source:
-            for _attempt in range(3):
-                frame, _at = source.read()
-                if frame is None:
-                    continue
-                packed = FramePacket(frame, time.monotonic(), 0)
-                detections = detector.detect(packed)
-                height, width = frame.shape[:2]
-                return [
-                    {
-                        "tag_id": det.tag_id,
-                        "center": [
-                            float(det.center_px[0]) / max(1, width),
-                            float(det.center_px[1]) / max(1, height),
-                        ],
-                        "width": width,
-                        "height": height,
-                        "margin": round(float(det.decision_margin), 1),
-                    }
-                    for det in detections
-                ]
-        return []
+        finally:
+            _close_detector(detector)
 
     def add_preview_client(self, camera_id: str, delta: int) -> bool:
         """Update demand-driven JPEG subscribers for one configured camera."""

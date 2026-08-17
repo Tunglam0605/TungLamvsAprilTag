@@ -33,6 +33,7 @@ from __future__ import annotations
 import ctypes
 import logging  # Ghi log
 import os
+import threading
 from pathlib import Path
 
 import cv2  # Chuyển ảnh màu sang xám
@@ -90,8 +91,11 @@ class AprilTagDetector:
         # Lưu tham số
         self._family = family
         self._minimum_decision_margin = minimum_decision_margin
+        self._lifecycle_lock = threading.Lock()
+        self._closed = False
 
         self._native = None
+        self._native_bridge = None
         self._native_dependencies: tuple[object, ...] = ()
         native_enabled = os.environ.get("APRILTAG_NATIVE_DETECTOR", "1").strip().lower()
         if _native_detector is not None and native_enabled not in {"0", "false", "no", "off"}:
@@ -109,6 +113,7 @@ class AprilTagDetector:
                     quad_decimate=quad_decimate,
                     refine_edges=int(refine_edges),
                 )
+                self._native_bridge = _native_detector
             except (OSError, RuntimeError, ValueError):
                 self._native_dependencies = ()
                 LOGGER.exception(
@@ -124,6 +129,7 @@ class AprilTagDetector:
                 quad_decimate=quad_decimate,  # Giảm độ phân giải
                 refine_edges=refine_edges,    # Tinh chỉnh cạnh
             )
+        self._backend = "cpp" if self._native is not None else "python-ctypes"
 
     def detect(self, frame: FramePacket) -> list[TagDetection]:
         """detect() — Phát hiện AprilTag trong một frame.
@@ -138,9 +144,16 @@ class AprilTagDetector:
         list[TagDetection]
             Danh sách các tag tìm thấy (đã lọc). Empty list nếu không có tag nào.
         """
+        with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("AprilTag detector is closed")
+            return self._detect_open(frame)
+
+    def _detect_open(self, frame: FramePacket) -> list[TagDetection]:
+        """Run one detection while the lifecycle lock guarantees a live backend."""
         if self._native is not None:
             grayscale = _to_grayscale(frame.frame_bgr)
-            raw = _native_detector.detect(self._native, grayscale)
+            raw = self._native_bridge.detect(self._native, grayscale)
             return self._native_results(raw, frame.captured_at_s)
 
         # Fallback dùng khi extension C++ chưa được build hoặc bị tắt.
@@ -181,6 +194,43 @@ class AprilTagDetector:
 
         return results
 
+    def close(self) -> None:
+        """Release detector resources exactly once while their dependencies are loaded."""
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+            native = self._native
+            native_bridge = self._native_bridge
+            fallback = self._detector
+            self._native = None
+            self._native_bridge = None
+            self._detector = None
+            try:
+                if native is not None and native_bridge is not None:
+                    native_bridge.close_detector(native)
+                elif fallback is not None:
+                    _close_pupil_detector(fallback)
+            finally:
+                # Keep dependent DLLs loaded until native teardown has completed.
+                self._native_dependencies = ()
+
+    def __enter__(self) -> AprilTagDetector:
+        """Return this live detector for deterministic context-managed cleanup."""
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """Close detector resources when leaving a context manager."""
+        self.close()
+
+    def __del__(self) -> None:
+        """Best-effort fallback for callers that did not close the detector."""
+        try:
+            self.close()
+        except Exception:
+            # Interpreter shutdown must never surface destructor exceptions.
+            pass
+
     def _native_results(
         self, raw: list[tuple[float, ...]], captured_at_s: float
     ) -> list[TagDetection]:
@@ -218,7 +268,38 @@ class AprilTagDetector:
     @property
     def backend(self) -> str:
         """Detector backend selected for this instance."""
-        return "cpp" if self._native is not None else "python-ctypes"
+        return self._backend
+
+
+def _close_pupil_detector(detector: object) -> None:
+    """Close pupil-apriltags in detector-before-family order.
+
+    pupil-apriltags 1.0.x destroys families first in ``Detector.__del__``.
+    AprilTag detector teardown still references those families, so perform the
+    safe order here and scrub the attributes to make the third-party destructor
+    a no-op later.
+    """
+    library = getattr(detector, "libc", None)
+    if library is None:
+        return
+    detector_pointer = getattr(detector, "tag_detector_ptr", None)
+    families = dict(getattr(detector, "tag_families", {}) or {})
+    if detector_pointer is not None:
+        destroy_detector = getattr(library, "apriltag_detector_destroy")
+        destroy_detector.restype = None
+        destroy_detector(detector_pointer)
+        setattr(detector, "tag_detector_ptr", None)
+    try:
+        for family_name, family_pointer in families.items():
+            destroy_family = getattr(library, f"{family_name}_destroy", None)
+            if destroy_family is None:
+                continue
+            destroy_family.restype = None
+            destroy_family(family_pointer)
+    finally:
+        tag_families = getattr(detector, "tag_families", None)
+        if hasattr(tag_families, "clear"):
+            tag_families.clear()
 
 
 def _to_grayscale(frame_bgr: np.ndarray) -> np.ndarray:

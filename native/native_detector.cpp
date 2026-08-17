@@ -78,20 +78,31 @@ T load_symbol(HMODULE library, const char* name) {
     return reinterpret_cast<T>(GetProcAddress(library, name));
 }
 
-void destroy_native_detector(NativeDetector* native) {
-    // Reverse-order cleanup also handles partially constructed detectors.
+void close_native_detector(NativeDetector* native) {
+    // The detector still owns quick-decode state that references the family.
+    // Keep the family alive until apriltag_detector_destroy() has cleared it.
     if (native == nullptr) {
         return;
     }
-    if (native->family != nullptr && native->destroy_family != nullptr) {
-        native->destroy_family(native->family);
-    }
     if (native->detector != nullptr && native->destroy_detector != nullptr) {
         native->destroy_detector(native->detector);
+        native->detector = nullptr;
+    }
+    if (native->family != nullptr && native->destroy_family != nullptr) {
+        native->destroy_family(native->family);
+        native->family = nullptr;
     }
     if (native->library != nullptr) {
         FreeLibrary(native->library);
+        native->library = nullptr;
     }
+}
+
+void destroy_native_detector(NativeDetector* native) {
+    if (native == nullptr) {
+        return;
+    }
+    close_native_detector(native);
     HeapFree(GetProcessHeap(), 0, native);
 }
 
@@ -274,6 +285,10 @@ PyObject* detect(PyObject*, PyObject* args) {
     if (native == nullptr) {
         return nullptr;
     }
+    if (native->detector == nullptr || native->detect == nullptr) {
+        PyErr_SetString(PyExc_RuntimeError, "native AprilTag detector is closed");
+        return nullptr;
+    }
 
     Py_buffer view{};
     if (PyObject_GetBuffer(image_object, &view, PyBUF_STRIDES | PyBUF_FORMAT) != 0) {
@@ -338,10 +353,24 @@ PyObject* detect(PyObject*, PyObject* args) {
     return result;
 }
 
+PyObject* close_detector(PyObject*, PyObject* args) {
+    PyObject* capsule = nullptr;
+    if (!PyArg_ParseTuple(args, "O:close_detector", &capsule)) {
+        return nullptr;
+    }
+    auto* native = static_cast<NativeDetector*>(PyCapsule_GetPointer(capsule, CAPSULE_NAME));
+    if (native == nullptr) {
+        return nullptr;
+    }
+    close_native_detector(native);
+    Py_RETURN_NONE;
+}
+
 PyMethodDef module_methods[] = {
     {"create_detector", reinterpret_cast<PyCFunction>(create_detector), METH_VARARGS | METH_KEYWORDS,
      "Create a native AprilTag detector."},
     {"detect", detect, METH_VARARGS, "Detect tags in a 2D uint8 grayscale buffer."},
+    {"close_detector", close_detector, METH_VARARGS, "Close a native AprilTag detector."},
     {nullptr, nullptr, 0, nullptr},
 };
 

@@ -15,6 +15,7 @@ from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.ffmpeg_rtsp import FfmpegRtspSource
 from tunglam_apriltag.camera.redaction import redact_camera_source
 from tunglam_apriltag.camera.source import OpenCvCameraSource
+from tunglam_apriltag.detection import apriltag_detector as detector_module
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.models import FramePacket
 
@@ -64,6 +65,85 @@ class TestDetectorConfig:
         )
         results = detector.detect(packet)
         assert results == []
+
+    def test_native_close_is_explicit_and_idempotent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        closed: list[object] = []
+
+        class FakeNativeBridge:
+            @staticmethod
+            def create_detector(*_args: object, **_kwargs: object) -> object:
+                return object()
+
+            @staticmethod
+            def detect(_detector: object, _image: np.ndarray) -> list[tuple[float, ...]]:
+                return []
+
+            @staticmethod
+            def close_detector(detector: object) -> None:
+                closed.append(detector)
+
+        monkeypatch.setattr(detector_module, "_native_detector", FakeNativeBridge())
+        monkeypatch.setattr(
+            detector_module.ctypes,
+            "WinDLL",
+            lambda *_args, **_kwargs: object(),
+            raising=False,
+        )
+        detector = AprilTagDetector(family="tag36h11")
+        native_handle = detector._native  # noqa: SLF001 - lifecycle contract under test
+
+        detector.close()
+        detector.close()
+
+        assert closed == [native_handle]
+        assert detector.backend == "cpp"
+        with pytest.raises(RuntimeError, match="closed"):
+            detector.detect(FramePacket(_blank_frame(), 0.0, 1))
+
+    def test_fallback_close_destroys_detector_before_family(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        calls: list[str] = []
+        created: list[object] = []
+
+        class FakeFunction:
+            restype = object()
+
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def __call__(self, _pointer: object) -> None:
+                calls.append(self.name)
+
+        class FakeLibrary:
+            apriltag_detector_destroy = FakeFunction("detector")
+            tag36h11_destroy = FakeFunction("family")
+
+        class FakePupilDetector:
+            def __init__(self, **_kwargs: object) -> None:
+                self.libc = FakeLibrary()
+                self.tag_detector_ptr = object()
+                self.tag_families = {"tag36h11": object()}
+                created.append(self)
+
+            def detect(self, _image: np.ndarray) -> list[object]:
+                return []
+
+        monkeypatch.setattr(detector_module, "_native_detector", None)
+        monkeypatch.setattr(detector_module, "Detector", FakePupilDetector)
+        detector = AprilTagDetector(family="tag36h11")
+
+        detector.close()
+        detector.close()
+
+        assert calls == ["detector", "family"]
+        assert created[0].tag_detector_ptr is None
+        assert created[0].tag_families == {}
+        assert detector.backend == "python-ctypes"
 
 # ---------------------------------------------------------------------------
 # FPS counter (from app)

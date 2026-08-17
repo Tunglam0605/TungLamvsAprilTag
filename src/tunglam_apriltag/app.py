@@ -429,26 +429,31 @@ def _capture_loop(config_path: str | None,
     ctx = build_pipeline(config_path, tf_config_path)
 
     LOGGER.info("Starting capture loop — press 'q' or 'Esc' to exit")
+    window_created = False
+    try:
+        # Mở camera bằng context manager (tự động open/release)
+        with ctx.camera:
+            _configure_pose_estimation(ctx)
 
-    # Mở camera bằng context manager (tự động open/release)
-    with ctx.camera:
-        _configure_pose_estimation(ctx)
+            if ctx.config.display_enabled:
+                cv2.namedWindow("TungLamvsAprilTag", cv2.WINDOW_NORMAL)
+                window_created = True
 
-        if ctx.config.display_enabled:
-            cv2.namedWindow("TungLamvsAprilTag", cv2.WINDOW_NORMAL)
+            for frame_bgr, captured_at_s in ctx.camera:
+                # Process: detect → pose → filter → track
+                result = process_frame(ctx, frame_bgr, captured_at_s)
 
-        for frame_bgr, captured_at_s in ctx.camera:
-            # Process: detect → pose → filter → track
-            result = process_frame(ctx, frame_bgr, captured_at_s)
+                # Render: vẽ overlay + hiển thị
+                exit_code = render_debug_frame(ctx, frame_bgr, result)
+                if exit_code is not None:
+                    break
+    finally:
+        try:
+            ctx.detector.close()
+        finally:
+            if window_created:
+                cv2.destroyWindow("TungLamvsAprilTag")
 
-            # Render: vẽ overlay + hiển thị
-            exit_code = render_debug_frame(ctx, frame_bgr, result)
-            if exit_code is not None:
-                break
-
-    # Dọn dẹp
-    if ctx.config.display_enabled:
-        cv2.destroyWindow("TungLamvsAprilTag")
     LOGGER.info("Capture loop ended (processed %d frames)", ctx.fps_counter.frame_count)
 
     return 0
