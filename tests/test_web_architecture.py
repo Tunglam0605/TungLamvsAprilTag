@@ -333,6 +333,9 @@ def test_bit_match_debug_prioritizes_decision_and_avoids_wide_table() -> None:
     assert 'matcherQualityScore: "Điểm chất lượng mẫu"' in translations
     assert 'matcherRequiredBits: "Điều kiện nhìn thấy: ít nhất {count} bit khớp"' in translations
     assert 'matcherReadablePercent: "Phần mã đọc được"' in translations
+    assert "referenceRescanLabel(runtime.reference_rescan)" in camera_detail
+    assert 'runtimeReferenceRescan: "Tái định vị toàn khung"' in translations
+    assert "referenceRescanAmbiguous" in translations
 
 
 def test_webui_contract_supports_fault_and_processing_stale() -> None:

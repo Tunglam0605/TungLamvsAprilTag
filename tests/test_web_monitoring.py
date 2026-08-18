@@ -56,6 +56,10 @@ def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
                 "bit_match_minimum_matched_bits": 18,
             }
         ],
+        "webui": {
+            "reference_rescan_interval_s": 300.0,
+            "reference_rescan_confirmation_samples": 3,
+        },
         "slots": [
             {
                 "id": "A01",
@@ -95,6 +99,8 @@ def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
     assert restored.cameras[0].detector_mode == "bit_match"
     assert restored.cameras[0].bit_match_visible_threshold == pytest.approx(0.57)
     assert restored.cameras[0].bit_match_minimum_matched_bits == 18
+    assert restored.reference_rescan_interval_s == pytest.approx(300.0)
+    assert restored.reference_rescan_confirmation_samples == 3
     assert restored.slots[0].views[0].reference_expected_bits == pattern.expected_bits
     assert restored.slots[0].views[0].reference_corners[2] == (0.35, 0.25)
     assert restored.slots[0].views[0].commissioning_source == "manual"
@@ -102,6 +108,18 @@ def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
     assert monitoring_config_from_mapping({"cameras": [_camera_payload()]}).cameras[
         0
     ].detector_mode == "apriltag"
+
+
+@pytest.mark.parametrize(
+    "webui, message",
+    [
+        ({"reference_rescan_interval_s": -1}, "reference_rescan_interval_s"),
+        ({"reference_rescan_confirmation_samples": 1}, "confirmation_samples"),
+    ],
+)
+def test_reference_rescan_policy_rejects_unsafe_values(webui, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        monitoring_config_from_mapping({"webui": webui})
 
 
 def test_camera_scan_returns_normalized_corners_and_expected_pattern(monkeypatch) -> None:
@@ -151,6 +169,37 @@ def test_camera_scan_returns_normalized_corners_and_expected_pattern(monkeypatch
     ).expected_bits
     assert result[0]["total_width"] == 9
     assert result[0]["width_at_border"] == 5
+
+
+def test_confirmed_periodic_relocation_is_persisted_as_an_active_reference(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(config_path, monitoring_config_from_mapping(_slot_config()))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    pattern = get_expected_pattern(application.manager.config.warehouse.family, 4)
+    update = monitoring.ReferenceRelocation(
+        camera_id="gate-a",
+        slot_id="A01",
+        tag_id=4,
+        roi=monitoring.ROIRegion(0.4, 0.3, 0.3, 0.4),
+        reference_corners=((0.45, 0.60), (0.65, 0.60), (0.65, 0.35), (0.45, 0.35)),
+        previous_reference_corners=(),
+        reference_family=application.manager.config.warehouse.family,
+        reference_expected_bits=pattern.expected_bits,
+        detected_at=1.0,
+    )
+    try:
+        assert application._apply_reference_relocations((update,)) == 1
+
+        restored = load_monitoring_config(config_path)
+        view = restored.slots[0].views[0]
+        assert view.roi_x == pytest.approx(0.4)
+        assert view.reference_tag_id == 4
+        assert view.reference_corners == update.reference_corners
+        assert view.commissioning_status == "ACTIVE"
+    finally:
+        application.close()
 
 
 def test_camera_scan_inside_manual_roi_returns_full_frame_geometry(monkeypatch) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import math
 import threading
 import time
@@ -16,6 +17,7 @@ from tunglam_apriltag.camera.manager import (
     CameraConfig,
     CameraMonitorManager,
     MonitoringConfig,
+    ReferenceRelocation,
     load_monitoring_config,
     monitoring_config_from_mapping,
     monitoring_config_to_mapping,
@@ -36,6 +38,8 @@ from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
@@ -168,6 +172,9 @@ class WebUiApplication:
             self._output_topic,
         )
         self._lifecycle_lock = threading.Lock()
+        self._config_save_lock = threading.RLock()
+        self._reference_rescan_stop = threading.Event()
+        self._reference_rescan_thread: threading.Thread | None = None
         self._running = False
         self._closed = False
 
@@ -185,6 +192,13 @@ class WebUiApplication:
                 self._output_publisher.close()
                 self.manager.close()
                 raise
+            if self.manager.config.reference_rescan_interval_s > 0.0:
+                self._reference_rescan_stop.clear()
+                self._reference_rescan_thread = threading.Thread(
+                    target=self._reference_rescan_loop,
+                    name="apriltag-reference-rescan",
+                )
+                self._reference_rescan_thread.start()
             self._running = True
 
     def close(self) -> None:
@@ -193,6 +207,11 @@ class WebUiApplication:
             if self._closed:
                 return
             self._closed = True
+            self._reference_rescan_stop.set()
+            rescan_thread = self._reference_rescan_thread
+            self._reference_rescan_thread = None
+        if rescan_thread is not None and rescan_thread.ident is not None:
+            rescan_thread.join(timeout=15.0)
         self._output_publisher.close()
         self.manager.close()
 
@@ -524,6 +543,19 @@ class WebUiApplication:
         *,
         include_camera_sources: bool = True,
     ) -> dict[str, Any]:
+        """Serialize manual and automatic configuration transactions."""
+        with self._config_save_lock:
+            return self._save_cameras_locked(
+                payload,
+                include_camera_sources=include_camera_sources,
+            )
+
+    def _save_cameras_locked(
+        self,
+        payload: dict[str, Any],
+        *,
+        include_camera_sources: bool = True,
+    ) -> dict[str, Any]:
         """Persist camera and warehouse settings from the authenticated WebUI."""
         current = self.manager.config
         current_mapping = monitoring_config_to_mapping(current)
@@ -560,6 +592,10 @@ class WebUiApplication:
                     ),
                     "camera_processing_failure_limit": current.camera_processing_failure_limit,
                     "camera_processing_retry_delay_s": current.camera_processing_retry_delay_s,
+                    "reference_rescan_interval_s": current.reference_rescan_interval_s,
+                    "reference_rescan_confirmation_samples": (
+                        current.reference_rescan_confirmation_samples
+                    ),
                 },
                 "cameras": cameras,
                 "warehouse": warehouse,
@@ -611,6 +647,82 @@ class WebUiApplication:
             for camera in mapping["cameras"]:
                 camera["source"] = ""
         return mapping
+
+    def run_reference_rescan_once(self) -> int:
+        """Run one full-frame relocation cycle; primarily exposed for diagnostics/tests."""
+        config = self.manager.config
+        updates: list[ReferenceRelocation] = []
+        for camera in config.cameras:
+            if self._reference_rescan_stop.is_set():
+                break
+            if not camera.enabled:
+                continue
+            updates.extend(
+                self.manager.rescan_camera_references(
+                    camera.camera_id,
+                    confirmation_samples=config.reference_rescan_confirmation_samples,
+                )
+            )
+        return self._apply_reference_relocations(tuple(updates))
+
+    def _reference_rescan_loop(self) -> None:
+        """Wait the configured interval, then recalibrate without extra RTSP sessions."""
+        while not self._reference_rescan_stop.is_set():
+            interval = self.manager.config.reference_rescan_interval_s
+            if interval <= 0.0 or self._reference_rescan_stop.wait(interval):
+                return
+            try:
+                self.run_reference_rescan_once()
+            except Exception:
+                # Calibration is maintenance work. It must never stop capture,
+                # warehouse state or the MQTT publisher.
+                LOGGER.exception("Automatic full-frame reference rescan failed")
+
+    def _apply_reference_relocations(
+        self,
+        updates: tuple[ReferenceRelocation, ...],
+    ) -> int:
+        """Persist confirmed moves only if no operator changed the view meanwhile."""
+        if not updates:
+            return 0
+        with self._config_save_lock:
+            mapping = monitoring_config_to_mapping(self.manager.config)
+            by_key = {(item.camera_id, item.slot_id): item for item in updates}
+            applied = 0
+            for slot in mapping["slots"]:
+                for view in slot.get("views", []):
+                    update = by_key.get((view.get("camera_id"), slot.get("id")))
+                    if update is None:
+                        continue
+                    current_corners = tuple(
+                        tuple(float(value) for value in point)
+                        for point in view.get("reference_corners", [])
+                    )
+                    if current_corners != update.previous_reference_corners:
+                        continue
+                    view.update(
+                        {
+                            "roi_x": update.roi.x,
+                            "roi_y": update.roi.y,
+                            "roi_width": update.roi.width,
+                            "roi_height": update.roi.height,
+                            "reference_version": 1,
+                            "reference_family": update.reference_family,
+                            "reference_tag_id": update.tag_id,
+                            "reference_expected_bits": update.reference_expected_bits,
+                            "reference_corners": [
+                                list(point) for point in update.reference_corners
+                            ],
+                            "reference_source": "scan",
+                            "reference_status": "ACTIVE",
+                        }
+                    )
+                    applied += 1
+            if not applied:
+                return 0
+            self._save_cameras_locked({"slots": mapping["slots"]})
+            LOGGER.info("Automatically relocated %d camera/slot references", applied)
+            return applied
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a one-shot full-source JPEG used by the ROI editor."""

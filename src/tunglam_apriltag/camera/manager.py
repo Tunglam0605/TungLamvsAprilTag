@@ -83,6 +83,8 @@ CAMERA_PERFORMANCE_MODES = ("auto", "manual")
 CAMERA_DETECTOR_MODES = ("apriltag", "bit_match")
 DEFAULT_DETECTOR_INITIAL_WIDTH = 1280
 DEFAULT_MINIMUM_WORKING_TAG_EDGE_PX = 14.0
+DEFAULT_REFERENCE_RESCAN_INTERVAL_S = 300.0
+DEFAULT_REFERENCE_RESCAN_CONFIRMATION_SAMPLES = 3
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,6 +102,8 @@ class MonitoringConfig:
     camera_frozen_difference_threshold: float = 2.0
     camera_processing_failure_limit: int = 3
     camera_processing_retry_delay_s: float = 0.05
+    reference_rescan_interval_s: float = DEFAULT_REFERENCE_RESCAN_INTERVAL_S
+    reference_rescan_confirmation_samples: int = DEFAULT_REFERENCE_RESCAN_CONFIRMATION_SAMPLES
     schema_version: int = 1
     cameras: tuple[CameraConfig, ...] = ()
     warehouse: WarehouseConfig = WarehouseConfig()
@@ -193,6 +197,27 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         minimum=0.0,
         maximum=60.0,
     )
+    reference_rescan_interval_s = _number(
+        webui.get(
+            "reference_rescan_interval_s",
+            raw.get("reference_rescan_interval_s", DEFAULT_REFERENCE_RESCAN_INTERVAL_S),
+        ),
+        "webui.reference_rescan_interval_s",
+        minimum=0.0,
+        maximum=86_400.0,
+    )
+    reference_rescan_confirmation_samples = _integer(
+        webui.get(
+            "reference_rescan_confirmation_samples",
+            raw.get(
+                "reference_rescan_confirmation_samples",
+                DEFAULT_REFERENCE_RESCAN_CONFIRMATION_SAMPLES,
+            ),
+        ),
+        "webui.reference_rescan_confirmation_samples",
+        minimum=2,
+        maximum=10,
+    )
 
     schema_version = _integer(raw.get("schema_version", 1), "schema_version", minimum=1, maximum=2)
     supplied_cameras = raw.get("cameras", [])
@@ -234,6 +259,8 @@ def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
         camera_frozen_difference_threshold=camera_frozen_difference_threshold,
         camera_processing_failure_limit=camera_processing_failure_limit,
         camera_processing_retry_delay_s=camera_processing_retry_delay_s,
+        reference_rescan_interval_s=reference_rescan_interval_s,
+        reference_rescan_confirmation_samples=reference_rescan_confirmation_samples,
         schema_version=schema_version,
         cameras=cameras,
         warehouse=warehouse,
@@ -259,6 +286,10 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
             "camera_frozen_difference_threshold": config.camera_frozen_difference_threshold,
             "camera_processing_failure_limit": config.camera_processing_failure_limit,
             "camera_processing_retry_delay_s": config.camera_processing_retry_delay_s,
+            "reference_rescan_interval_s": config.reference_rescan_interval_s,
+            "reference_rescan_confirmation_samples": (
+                config.reference_rescan_confirmation_samples
+            ),
         },
         "integration": output_config_to_mapping(config.integration),
         "warehouse": {
@@ -818,6 +849,9 @@ def _toml_text(config: MonitoringConfig) -> str:
         f"camera_frozen_difference_threshold = {config.camera_frozen_difference_threshold}",
         f"camera_processing_failure_limit = {config.camera_processing_failure_limit}",
         f"camera_processing_retry_delay_s = {config.camera_processing_retry_delay_s}",
+        f"reference_rescan_interval_s = {config.reference_rescan_interval_s}",
+        "reference_rescan_confirmation_samples = "
+        f"{config.reference_rescan_confirmation_samples}",
     ]
     lines.extend(output_config_toml_lines(config.integration))
     if config.warehouse.configured:
@@ -936,6 +970,21 @@ def _toml_string(value: str) -> str:
     import json
 
     return json.dumps(value, ensure_ascii=False)
+
+
+@dataclasses.dataclass(frozen=True)
+class ReferenceRelocation:
+    """One safely confirmed full-frame update for an assigned camera view."""
+
+    camera_id: str
+    slot_id: str
+    tag_id: int
+    roi: ROIRegion
+    reference_corners: tuple[tuple[float, float], ...]
+    previous_reference_corners: tuple[tuple[float, float], ...]
+    reference_family: str
+    reference_expected_bits: str
+    detected_at: float
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1185,6 +1234,27 @@ class CameraWorker:
             [cv2.IMWRITE_JPEG_QUALITY, 82],
         )
         return bytes(encoded) if ok else None
+
+    def source_frame(
+        self,
+        *,
+        after_sequence: int | None = None,
+        timeout_s: float = 1.0,
+    ) -> tuple[np.ndarray, float, int] | None:
+        """Copy one fresh full-source frame for infrequent calibration work."""
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._frame_ready:
+            while not self._stop_event.is_set():
+                latest = self._latest_frame
+                if latest is not None and (
+                    after_sequence is None or latest[2] != after_sequence
+                ):
+                    return latest[0].copy(), latest[1], latest[2]
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return None
+                self._frame_ready.wait(timeout=min(0.25, remaining))
+        return None
 
     def add_preview_client(self, delta: int) -> None:
         """Enable JPEG work only while at least one browser is watching."""
@@ -2527,6 +2597,111 @@ def _bit_match_targets(
     return tuple(targets)
 
 
+def _confirmed_reference_corners(
+    samples: Any,
+    *,
+    required_samples: int,
+    frame_shape: tuple[int, ...],
+) -> tuple[tuple[float, float], ...] | None:
+    """Average only a complete, tightly clustered set of clean detections."""
+    values = tuple(np.asarray(item, dtype=np.float64) for item in samples)
+    if len(values) != required_samples or any(item.shape != (4, 2) for item in values):
+        return None
+    height, width = frame_shape[:2]
+    if width <= 0 or height <= 0:
+        return None
+    scale = np.asarray([width, height], dtype=np.float64)
+    stack = np.stack(values) * scale
+    mean = np.mean(stack, axis=0)
+    edge = max(1.0, _mean_quad_edge(mean))
+    center_deviation = max(
+        float(np.linalg.norm(np.mean(item, axis=0) - np.mean(mean, axis=0))) / edge
+        for item in stack
+    )
+    corner_deviation = max(
+        float(np.max(np.linalg.norm(item - mean, axis=1))) / edge for item in stack
+    )
+    edge_deviation = max(
+        abs(_mean_quad_edge(item) / edge - 1.0) for item in stack
+    )
+    if center_deviation > 0.08 or corner_deviation > 0.12 or edge_deviation > 0.10:
+        return None
+    normalized = np.clip(mean / scale, 0.0, 1.0)
+    return tuple(tuple(float(value) for value in point) for point in normalized)
+
+
+def _mean_quad_edge(corners: np.ndarray) -> float:
+    """Return the mean edge length for detector corner ordering."""
+    return float(
+        np.mean(
+            [
+                np.linalg.norm(corners[(index + 1) % 4] - corners[index])
+                for index in range(4)
+            ]
+        )
+    )
+
+
+def _roi_for_reference_corners(
+    corners: tuple[tuple[float, float], ...],
+    pattern: Any,
+) -> ROIRegion:
+    """Create the same family-aware padded ROI used by interactive scanning."""
+    points = np.asarray(corners, dtype=np.float64)
+    left, top = np.min(points, axis=0)
+    right, bottom = np.max(points, axis=0)
+    width_at_border = max(1, int(pattern.width_at_border))
+    total_width = max(width_at_border, int(pattern.total_width))
+    pad_factor = (total_width / width_at_border - 1.0) / 2.0 + 0.15
+    pad_x = max(0.01, float(right - left) * pad_factor)
+    pad_y = max(0.01, float(bottom - top) * pad_factor)
+    x = max(0.0, float(left) - pad_x)
+    y = max(0.0, float(top) - pad_y)
+    return ROIRegion(
+        x=x,
+        y=y,
+        width=min(1.0 - x, float(right - left) + 2.0 * pad_x),
+        height=min(1.0 - y, float(bottom - top) + 2.0 * pad_y),
+    )
+
+
+def _reference_relocation_needed(
+    view: SlotCameraView,
+    corners: tuple[tuple[float, float], ...],
+    roi: ROIRegion,
+    frame_shape: tuple[int, ...],
+) -> bool:
+    """Avoid configuration churn for drift already covered by runtime alignment."""
+    if not view.has_bit_match_reference or view.commissioning_status != "ACTIVE":
+        return True
+    guard = GeometryGuard(
+        view.reference_corners,
+        (view.roi_x, view.roi_y, view.roi_width, view.roi_height),
+        confirmation_samples=1,
+        clear_samples=1,
+    )
+    height, width = frame_shape[:2]
+    current_px = np.asarray(corners, dtype=np.float64) * np.asarray(
+        [width, height], dtype=np.float64
+    )
+    assessment = guard.observe(
+        current_px,
+        frame_shape,
+        decision_margin=100.0,
+        hamming=0,
+    )
+    if assessment.observed_status in {"SUSPECT", "CHANGED"}:
+        return True
+    # A meaningful ROI boundary change can matter even when tag geometry stays
+    # just inside the guard's normalized warning limits.
+    return max(
+        abs(view.roi_x - roi.x),
+        abs(view.roi_y - roi.y),
+        abs(view.roi_width - roi.width),
+        abs(view.roi_height - roi.height),
+    ) >= 0.01
+
+
 def _camera_slot_view_signature(
     config: MonitoringConfig,
     camera_id: str,
@@ -2572,6 +2747,7 @@ class CameraMonitorManager:
         # them to the newly created worker instead of leaving its JPEG output
         # disabled until the user refreshes the page.
         self._preview_clients: dict[str, int] = {}
+        self._reference_rescan_status: dict[str, dict[str, Any]] = {}
         self._performance_controller = AdaptivePerformanceController(
             maximum_threads_per_camera=4,
         )
@@ -2701,6 +2877,7 @@ class CameraMonitorManager:
             monitoring_config = self._config
             config_by_id = {camera.camera_id: camera for camera in monitoring_config.cameras}
             workers = dict(self._workers)
+            rescan_status = dict(self._reference_rescan_status)
         result = []
         for camera_id, camera_config in config_by_id.items():
             assigned_views = tuple(
@@ -2745,6 +2922,11 @@ class CameraMonitorManager:
                     "commissioned_slot_count": commissioned_views,
                     "pending_verification_slot_count": pending_views,
                     "uncommissioned_slot_count": len(assigned_views) - commissioned_views,
+                    "reference_rescan": {
+                        "enabled": monitoring_config.reference_rescan_interval_s > 0.0,
+                        "interval_s": monitoring_config.reference_rescan_interval_s,
+                        **rescan_status.get(camera_id, {}),
+                    },
                     "state": self._runtime_state(snapshot, health, monitoring_config),
                     "error": snapshot.error,
                     "fps": round(snapshot.fps, 1),
@@ -2997,6 +3179,139 @@ class CameraMonitorManager:
         with self._lock:
             worker = self._workers.get(camera_id)
         return worker.source_jpeg() if worker is not None else None
+
+    def rescan_camera_references(
+        self,
+        camera_id: str,
+        *,
+        confirmation_samples: int,
+    ) -> tuple[ReferenceRelocation, ...]:
+        """Find assigned IDs on fresh full frames and propose safe relocations.
+
+        The method never mutates configuration. Every expected ID must appear
+        exactly once, decode with Hamming 0 and remain geometrically consistent
+        across all requested frames. Missing or duplicate IDs are ignored.
+        """
+        sample_count = max(2, int(confirmation_samples))
+        with self._lock:
+            config = self._config
+            camera = next(
+                (item for item in config.cameras if item.camera_id == camera_id),
+                None,
+            )
+            worker = self._workers.get(camera_id)
+            assigned = tuple(
+                (slot, view)
+                for slot in config.slots
+                if slot.enabled
+                for view in slot.views
+                if view.camera_id == camera_id
+            )
+        started_at = time.time()
+        if camera is None or not camera.enabled or worker is None or not assigned:
+            self._record_reference_rescan(camera_id, started_at, "not_applicable", 0)
+            return ()
+
+        expected_ids = {slot.tag_id for slot, _view in assigned}
+        samples: dict[int, list[np.ndarray]] = {tag_id: [] for tag_id in expected_ids}
+        ambiguous_ids: set[int] = set()
+        frame_shape: tuple[int, ...] | None = None
+        last_sequence: int | None = None
+        detector = AprilTagDetector(
+            family=camera.family,
+            threads=1,
+            quad_decimate=1.0,
+            refine_edges=True,
+            minimum_decision_margin=10.0,
+        )
+        try:
+            for _sample_index in range(sample_count):
+                frame_data = worker.source_frame(
+                    after_sequence=last_sequence,
+                    timeout_s=max(1.0, 2.0 / max(1, camera.fps)),
+                )
+                if frame_data is None:
+                    break
+                frame, captured_at_s, last_sequence = frame_data
+                frame_shape = frame.shape
+                detections = detector.detect(
+                    FramePacket(frame, captured_at_s, last_sequence)
+                )
+                height, width = frame.shape[:2]
+                scale = np.asarray([width, height], dtype=np.float64)
+                by_id: dict[int, list[TagDetection]] = {}
+                for detection in detections:
+                    if (
+                        detection.tag_id in expected_ids
+                        and detection.hamming == 0
+                        and detection.decision_margin >= camera.minimum_decision_margin
+                    ):
+                        by_id.setdefault(detection.tag_id, []).append(detection)
+                for tag_id in expected_ids:
+                    candidates = by_id.get(tag_id, ())
+                    if len(candidates) > 1:
+                        ambiguous_ids.add(tag_id)
+                    elif len(candidates) == 1:
+                        samples[tag_id].append(
+                            np.asarray(candidates[0].corners_px, dtype=np.float64) / scale
+                        )
+        except Exception:
+            LOGGER.exception("Camera %s automatic reference rescan failed", camera_id)
+            self._record_reference_rescan(camera_id, started_at, "error", 0)
+            return ()
+        finally:
+            _close_detector(detector)
+
+        updates: list[ReferenceRelocation] = []
+        if frame_shape is not None:
+            for slot, view in assigned:
+                if slot.tag_id in ambiguous_ids:
+                    continue
+                corners = _confirmed_reference_corners(
+                    samples.get(slot.tag_id, ()),
+                    required_samples=sample_count,
+                    frame_shape=frame_shape,
+                )
+                if corners is None:
+                    continue
+                pattern = get_expected_pattern(camera.family, slot.tag_id)
+                roi = _roi_for_reference_corners(corners, pattern)
+                if not _reference_relocation_needed(view, corners, roi, frame_shape):
+                    continue
+                updates.append(
+                    ReferenceRelocation(
+                        camera_id=camera_id,
+                        slot_id=slot.slot_id,
+                        tag_id=slot.tag_id,
+                        roi=roi,
+                        reference_corners=corners,
+                        previous_reference_corners=view.reference_corners,
+                        reference_family=camera.family,
+                        reference_expected_bits=pattern.expected_bits,
+                        detected_at=time.time(),
+                    )
+                )
+        result = "updated" if updates else "unchanged"
+        if ambiguous_ids and not updates:
+            result = "ambiguous"
+        self._record_reference_rescan(camera_id, started_at, result, len(updates))
+        return tuple(updates)
+
+    def _record_reference_rescan(
+        self,
+        camera_id: str,
+        started_at: float,
+        result: str,
+        update_count: int,
+    ) -> None:
+        """Publish low-rate calibration telemetry without exposing images."""
+        with self._lock:
+            self._reference_rescan_status[camera_id] = {
+                "last_started_at": started_at,
+                "last_completed_at": time.time(),
+                "last_result": result,
+                "last_update_count": max(0, int(update_count)),
+            }
 
     def snapshot_for(self, camera_id: str) -> CameraSnapshot | None:
         """Return the latest immutable frame state for a camera stream client."""

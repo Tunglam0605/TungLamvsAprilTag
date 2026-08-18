@@ -325,6 +325,165 @@ def test_bit_match_uses_commissioned_views_and_skips_incomplete_assignments() ->
     assert worker.performance()["detection_mode"] == "bit_match"
 
 
+def test_periodic_full_frame_rescan_confirms_and_proposes_same_id_relocation(
+    monkeypatch,
+) -> None:
+    pattern = get_expected_pattern("tagStandard41h12", 4)
+    config = monitoring.monitoring_config_from_mapping(
+        {
+            "schema_version": 2,
+            "warehouse": {
+                "family": "tagStandard41h12",
+                "rows": 1,
+                "columns": 1,
+                "start_tag_id": 4,
+            },
+            "cameras": [{**_config_mapping(), "detector_mode": "bit_match"}],
+            "slots": [
+                {
+                    "id": "A01",
+                    "row": 1,
+                    "column": 1,
+                    "tag_id": 4,
+                    "views": [
+                        {
+                            "camera_id": "gate-a",
+                            "roi_x": 0.05,
+                            "roi_y": 0.05,
+                            "roi_width": 0.25,
+                            "roi_height": 0.35,
+                            "reference_version": 1,
+                            "reference_family": "tagStandard41h12",
+                            "reference_tag_id": 4,
+                            "reference_expected_bits": pattern.expected_bits,
+                            "reference_corners": [
+                                [0.10, 0.30],
+                                [0.25, 0.30],
+                                [0.25, 0.10],
+                                [0.10, 0.10],
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    class FakeWorker:
+        sequence = 0
+
+        def source_frame(self, **_kwargs):
+            self.sequence += 1
+            return np.zeros((100, 200, 3), dtype=np.uint8), 1.0, self.sequence
+
+    class FakeDetector:
+        def __init__(self, **_kwargs):
+            pass
+
+        def detect(self, packet):
+            jitter = (packet.sequence - 2) * 0.2
+            corners = np.asarray(
+                [[100, 70], [140, 70], [140, 45], [100, 45]], dtype=np.float64
+            )
+            corners[:, 0] += jitter
+            return [
+                TagDetection(
+                    family="tagStandard41h12",
+                    tag_id=4,
+                    corners_px=corners,
+                    center_px=np.mean(corners, axis=0),
+                    hamming=0,
+                    decision_margin=90.0,
+                    captured_at_s=1.0,
+                )
+            ]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(monitoring, "AprilTagDetector", FakeDetector)
+    manager = monitoring.CameraMonitorManager(config)
+    manager._workers["gate-a"] = FakeWorker()
+
+    updates = manager.rescan_camera_references("gate-a", confirmation_samples=3)
+
+    assert len(updates) == 1
+    assert updates[0].slot_id == "A01"
+    assert updates[0].tag_id == 4
+    assert np.mean(np.asarray(updates[0].reference_corners), axis=0)[0] == pytest.approx(0.6)
+    assert updates[0].roi.x > 0.35
+
+
+def test_periodic_full_frame_rescan_keeps_reference_when_id_is_missing_or_ambiguous(
+    monkeypatch,
+) -> None:
+    pattern = get_expected_pattern("tagStandard41h12", 4)
+    config = monitoring.monitoring_config_from_mapping(
+        {
+            "schema_version": 2,
+            "warehouse": {
+                "family": "tagStandard41h12",
+                "rows": 1,
+                "columns": 1,
+                "start_tag_id": 4,
+            },
+            "cameras": [{**_config_mapping(), "detector_mode": "bit_match"}],
+            "slots": [
+                {
+                    "id": "A01",
+                    "row": 1,
+                    "column": 1,
+                    "tag_id": 4,
+                    "views": [
+                        {
+                            "camera_id": "gate-a",
+                            "reference_version": 1,
+                            "reference_family": "tagStandard41h12",
+                            "reference_tag_id": 4,
+                            "reference_expected_bits": pattern.expected_bits,
+                            "reference_corners": [
+                                [0.10, 0.30],
+                                [0.25, 0.30],
+                                [0.25, 0.10],
+                                [0.10, 0.10],
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    class FakeWorker:
+        sequence = 0
+
+        def source_frame(self, **_kwargs):
+            self.sequence += 1
+            return np.zeros((100, 200, 3), dtype=np.uint8), 1.0, self.sequence
+
+    class MissingDetector:
+        def __init__(self, **_kwargs):
+            pass
+
+        def detect(self, _packet):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(monitoring, "AprilTagDetector", MissingDetector)
+    manager = monitoring.CameraMonitorManager(config)
+    manager._workers["gate-a"] = FakeWorker()
+
+    assert manager.rescan_camera_references("gate-a", confirmation_samples=3) == ()
+    assert manager.config.slots[0].views[0].reference_corners == (
+        (0.10, 0.30),
+        (0.25, 0.30),
+        (0.25, 0.10),
+        (0.10, 0.10),
+    )
+
+
 def _config() -> monitoring.MonitoringConfig:
     return monitoring.monitoring_config_from_mapping(
         {
@@ -345,6 +504,17 @@ def _config() -> monitoring.MonitoringConfig:
             ],
         }
     )
+
+
+def _config_mapping() -> dict[str, object]:
+    return {
+        "id": "gate-a",
+        "source": "rtsp://example.invalid/stream1",
+        "width": 1280,
+        "height": 720,
+        "fps": 5,
+        "enabled": True,
+    }
 
 
 def test_processing_watchdog_detects_stale_or_dead_processing() -> None:
@@ -458,6 +628,8 @@ def test_worker_performance_reports_rates_counters_and_ewma_latencies() -> None:
         _config().cameras[0],
         presence_callback=None,
     )
+
+
     frame = np.zeros((2, 3, 3), dtype=np.uint8)
 
     for captured_at in (10.0, 10.2, 10.4):

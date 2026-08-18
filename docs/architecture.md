@@ -118,6 +118,29 @@ metrics separately from visibility confidence. Camera status aggregates only
 `SUSPECT` and `CHANGED` slot alerts for the overview; an unverifiable sample is
 not presented as proof that either the camera or tag moved.
 
+### Periodic full-frame reference relocation
+
+The application owns a low-rate maintenance thread controlled by
+`reference_rescan_interval_s` (300 seconds by default). It asks each live worker
+for several distinct copies of its latest raw frame, so the operation creates no
+second RTSP session and never consumes a browser preview JPEG. A temporary
+single-thread, full-quality detector scans each complete frame.
+
+An assigned ID is eligible only when it is unique in every sample, has Hamming
+zero, meets the camera decision-margin policy and its normalized corners form a
+tight cross-frame cluster. Missing, duplicate or unstable IDs produce no update.
+The candidate must also exceed the geometry guard's drift threshold (or replace
+a pending manual reference), which prevents periodic writes caused by pixel
+jitter. The new family-aware padded ROI and four corners are persisted in one
+configuration transaction as an `ACTIVE` reference.
+
+Each proposal carries its previous corners. Immediately before persistence the
+application compares them with current configuration, so an operator edit made
+while a scan was running always wins. Configuration saves are serialized. Only
+workers whose bit-match view signature changed are restarted; camera capture,
+warehouse state and MQTT remain independent if rescan itself fails. Camera
+status exposes the last scan time, result and number of updated references.
+
 MQTT evaluates warehouse output every `interval_s`, but publishes `status/json`
 and `status/bits` together only after a semantic state change or when the
 configured `heartbeat_s` deadline expires. Sequence/timestamp changes alone do

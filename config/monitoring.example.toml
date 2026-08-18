@@ -31,6 +31,12 @@ camera_frozen_difference_threshold = 2.0
 camera_processing_failure_limit = 3
 camera_processing_retry_delay_s = 0.05
 
+# Every five minutes, inspect fresh full-frame images and relocate only an
+# already assigned Tag ID that is decoded cleanly in several consecutive frames.
+# Set interval to 0 to disable; a missing or ambiguous tag never changes its ROI.
+reference_rescan_interval_s = 300.0
+reference_rescan_confirmation_samples = 3
+
 # Optional one-way MQTT output to a company FMS/server. Every snapshot is sent
 # to warehouse/vision/<company_id>/<site_id>/<warehouse_id>/status/json and
 # warehouse/vision/<company_id>/<site_id>/<warehouse_id>/status/bits.

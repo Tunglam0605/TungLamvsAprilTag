@@ -246,6 +246,34 @@ Tổng quan hiển thị cảnh báo ngay trên camera khi hình học đạt `S
 `CHANGED`; `UNVERIFIABLE` không tạo cảnh báo dịch chuyển vì có thể chỉ là hàng
 đang che mã.
 
+### Tái định vị toàn khung định kỳ
+
+Mặc định mỗi 300 giây, mỗi camera bật lấy ba frame mới từ bộ đệm
+`latest-frame` và chạy một lần quét AprilTag toàn ảnh chất lượng cao.
+Chương trình không mở thêm kết nối RTSP. Một `slot + camera` chỉ được
+cập nhật khi:
+
+- đúng Tag ID đã gán xuất hiện duy nhất trong cả ba frame;
+- cả ba lần đều có `Hamming = 0`, Decision Margin đủ ngưỡng;
+- tâm, cạnh và bốn góc giữa ba frame nhất quán;
+- vị trí mới khác đáng kể so với reference đang lưu, hoặc reference thủ
+  công đang `PENDING_VERIFICATION`.
+
+Khi đủ điều kiện, bốn góc và ROI có padding theo family được lưu
+nguyên tử và reference chuyển thành `ACTIVE`. Nếu không thấy mã, thấy
+trùng ID, mã chập chờn hoặc quét lỗi, cấu hình cũ được giữ nguyên
+tuyệt đối và không phát bằng chứng `OCCUPIED`. Debug camera hiển thị
+thời gian và kết quả chu kỳ gần nhất.
+
+```toml
+[webui]
+reference_rescan_interval_s = 300.0
+reference_rescan_confirmation_samples = 3
+```
+
+Đặt `reference_rescan_interval_s = 0` để tắt. Không nên giảm dưới
+60 giây trên hệ nhiều camera vì full detector tạo một nhịp CPU ngắn.
+
 Benchmark tổng hợp 1920×1080, cùng một ROI và 200 vòng trên máy phát triển cho
 kết quả tham khảo: detector chuẩn khoảng 4,4 ms/frame, matcher gồm crop ROI +
 chuyển grayscale khoảng 0,66 ms/frame (nhanh hơn khoảng 6,7 lần, visibility

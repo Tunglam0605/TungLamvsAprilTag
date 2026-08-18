@@ -570,6 +570,7 @@ export class CameraDetail {
           ? null
           : `${Number(runtime.geometry_verifier_latency_ms).toFixed(1)} ms / 1 s`,
       ],
+      ["runtimeReferenceRescan", this.referenceRescanLabel(runtime.reference_rescan)],
       [
         "runtimeDetectorThreads",
         Number(effectiveThreads) > 0
@@ -1236,6 +1237,30 @@ export class CameraDetail {
       });
       context.restore();
     }
+  }
+
+  referenceRescanLabel(rescan) {
+    if (!rescan?.enabled) return null;
+    const minutes = Math.max(1, Math.round(Number(rescan.interval_s || 300) / 60));
+    if (!rescan.last_completed_at) {
+      return this.text("referenceRescanWaiting", {minutes});
+    }
+    const resultKey = {
+      updated: "referenceRescanUpdated",
+      unchanged: "referenceRescanUnchanged",
+      ambiguous: "referenceRescanAmbiguous",
+      error: "referenceRescanError",
+      not_applicable: "referenceRescanNotApplicable",
+    }[rescan.last_result] || "referenceRescanUnchanged";
+    const completed = new Date(Number(rescan.last_completed_at) * 1000).toLocaleTimeString(
+      this.text("locale"),
+      {hour: "2-digit", minute: "2-digit", second: "2-digit"},
+    );
+    return this.text(resultKey, {
+      minutes,
+      count: Number(rescan.last_update_count || 0),
+      time: completed,
+    });
   }
 
   updateControls() {
