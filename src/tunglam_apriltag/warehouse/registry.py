@@ -16,6 +16,36 @@ class SlotCameraView:
     roi_width: float = 1.0
     roi_height: float = 1.0
     priority: int = 0
+    reference_version: int | None = None
+    reference_family: str | None = None
+    reference_tag_id: int | None = None
+    reference_expected_bits: str | None = None
+    reference_corners: tuple[tuple[float, float], ...] = ()
+    reference_source: str | None = None
+    reference_status: str | None = None
+
+    @property
+    def has_bit_match_reference(self) -> bool:
+        """Return whether this view contains a complete persisted matcher reference."""
+        return (
+            self.reference_version == 1
+            and bool(self.reference_family)
+            and self.reference_tag_id is not None
+            and bool(self.reference_expected_bits)
+            and len(self.reference_corners) == 4
+        )
+
+    @property
+    def commissioning_source(self) -> str:
+        """Return the reference origin while keeping old configurations valid."""
+        return self.reference_source or ("scan" if self.has_bit_match_reference else "none")
+
+    @property
+    def commissioning_status(self) -> str:
+        """Return whether occupancy evidence may use this persisted reference."""
+        return self.reference_status or (
+            "ACTIVE" if self.has_bit_match_reference else "UNCOMMISSIONED"
+        )
 
     def contains(self, center_x: float, center_y: float, width: int, height: int) -> bool:
         """Return whether a full-frame pixel coordinate is inside this slot ROI."""
@@ -112,6 +142,29 @@ class SlotRegistry:
                     or view.roi_y + view.roi_height > 1.0
                 ):
                     raise ValueError("slot view ROI must stay inside the source frame")
+                reference_fields = (
+                    view.reference_version,
+                    view.reference_family,
+                    view.reference_tag_id,
+                    view.reference_expected_bits,
+                    view.reference_corners,
+                )
+                if any(value not in (None, "", ()) for value in reference_fields):
+                    if not view.has_bit_match_reference:
+                        raise ValueError("slot view matcher reference must be complete")
+                    if view.reference_tag_id != slot.tag_id:
+                        raise ValueError("slot view reference tag ID must match the slot tag ID")
+                    if any(bit not in {"0", "1"} for bit in view.reference_expected_bits or ""):
+                        raise ValueError("slot view expected bits must contain only 0 and 1")
+                    for corner in view.reference_corners:
+                        if len(corner) != 2 or not all(0.0 <= value <= 1.0 for value in corner):
+                            raise ValueError("slot view reference corners must be normalized")
+                    if view.commissioning_source not in {"scan", "manual"}:
+                        raise ValueError("slot view reference source must be 'scan' or 'manual'")
+                    if view.commissioning_status not in {"ACTIVE", "PENDING_VERIFICATION"}:
+                        raise ValueError(
+                            "slot view reference status must be ACTIVE or PENDING_VERIFICATION"
+                        )
 
     @classmethod
     def from_legacy(cls, warehouse: object, cameras: Iterable[object]) -> SlotRegistry:

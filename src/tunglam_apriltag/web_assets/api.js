@@ -6,6 +6,7 @@
  * liệu nhị phân thường cần nhiều thời gian hơn JSON.
  */
 const API_TIMEOUT_MS = 8000;
+export const CAMERA_SCAN_TIMEOUT_MS = 30000;
 const IMAGE_TIMEOUT_MS = 10000;
 const SAFE_APP_HASH = /^#\/(?:overview|cameras|warehouse|integration|camera\/new|camera\/[A-Za-z0-9][A-Za-z0-9_-]{0,39})$/;
 
@@ -26,7 +27,7 @@ async function request(path, options, timeoutMs) {
 }
 
 /** Gọi API JSON và chuẩn hóa lỗi nghiệp vụ thành Error có thuộc tính `code`. */
-export async function api(path, options = {}) {
+export async function api(path, options = {}, timeoutMs = API_TIMEOUT_MS) {
   const response = await request(path, {
     credentials: "same-origin",
     ...options,
@@ -34,7 +35,7 @@ export async function api(path, options = {}) {
       "Content-Type": "application/json",
       ...(options.headers || {}),
     },
-  }, API_TIMEOUT_MS);
+  }, timeoutMs);
   if (response.status === 401) {
     location.replace(loginUrlForCurrentRoute());
     throw new Error("Unauthorized");

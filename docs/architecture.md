@@ -36,11 +36,102 @@ web/
 `CameraWorker` owns reconnect. Camera sources only open, read once and release;
 there is no nested RTSP reconnect loop. `release()` is idempotent. FFmpeg source
 termination closes its pipe so worker shutdown can unblock a read.
+The FFmpeg rawvideo pipe is drained by one bounded reader per source. A frame
+watchdog converts a live-but-silent FFmpeg process into an end-of-stream result,
+terminates that process and returns control to the worker's independent retry
+loop. This prevents a blocking pipe read from suppressing reconnect forever.
 
 ## Slot state contract
 
 Every camera worker forwards every detected tag. Explicit slot registry views
 and their ROIs determine which observations may influence a warehouse cell.
+The relation is many-to-many: a slot may have zero or several camera views,
+while one camera may own at most one ROI view for a given slot. Commissioning
+one camera replaces only that camera's views and preserves all other cameras.
+Deleting a camera follows the same ownership boundary: the client submits the
+new camera collection and removes only views whose `camera_id` matches the
+deleted camera in the same configuration transaction. Slot identity, tag IDs
+and every other camera's views remain unchanged, so registry validation never
+observes a dangling camera reference.
+Full-frame scan may propose ROIs automatically. A manually drawn ROI with a
+visible tag can be verified inside its crop. If goods hide the tag, the operator
+may instead mark the expected tag boundary and assign a slot. The server derives
+the family codeword and Tag ID from warehouse configuration and persists the
+reference as `PENDING_VERIFICATION`; operators never type code bits.
+
+Pending manual references are deliberately excluded from the per-slot healthy
+view quorum and emit no occupancy evidence. A low-rate clean AprilTag decode
+must confirm the expected ID and stable geometry before the worker marks the
+view `RUNTIME_VERIFIED`. This allows installation behind current goods without
+turning an unverified matcher miss into an `OCCUPIED` decision.
+
+The processing stage supports two evidence producers without changing worker
+ownership or warehouse fusion. `apriltag` retains full quad detection and ID
+decode. Commissioned `bit_match` views cache family codewords, normalized scan
+corners, homographies and sample indices, then emit directly associated slot
+visibility evidence. Both paths feed `SlotObservation`; the existing
+`SlotStateEngine` still lets positive evidence from any healthy camera win and
+requires fresh missing evidence from every relevant healthy camera before the
+occupancy FSM may confirm `OCCUPIED`.
+
+The configured detector mode is authoritative. A `bit_match` worker evaluates
+the commissioned references it has and does not silently switch to `apriltag`;
+assigned views that still lack a reference emit no evidence until commissioned.
+For commissioned views, presence is the explicit absolute rule
+`matched_bits >= bit_match_minimum_matched_bits` (default 18). The composite
+confidence score remains diagnostic telemetry and does not gate presence.
+
+The matcher also keeps a per-view translation offset for small camera vibration.
+An aligned frame performs one cached perspective warp. When matched evidence is
+lost, it searches two local 3x3 neighborhoods (bounded to 20% of the tag edge),
+accepts only a material improvement, and reuses that offset on later frames.
+Degraded-but-still-visible evidence is checked only every eight frames, avoiding
+a continuous search when a tag is genuinely occluded. The runtime offset moves
+only the live overlay and sampler; commissioned reference corners remain intact.
+A clean observation also seeds a compact image template. If the printed marker
+is later moved farther away, native OpenCV correlation relocates it anywhere
+inside the same fixed ROI and the bit sampler verifies the candidate. Neither
+the configured ROI nor the commissioned reference is rewritten at runtime.
+
+### Geometry safety guard
+
+Every commissioned `bit_match` view also owns a diagnostic-only
+`GeometryGuard`. The high-rate bit matcher remains the occupancy evidence
+producer. Once per second, a one-thread AprilTag detector independently measures
+four clean corners (`Hamming == 0`) and compares them with the immutable
+commissioning reference. Translation, rotation, scale, similarity residual and
+ROI coverage are normalized by the reference tag edge so the same policy works
+across camera resolutions.
+
+Geometry states use confirmation hysteresis: `UNVERIFIED`, `OK`, `SUSPECT`,
+`CHANGED` and `UNVERIFIABLE`. A missing full-detector result is
+`UNVERIFIABLE`, not proof of displacement, because real goods can occlude the
+tag. Only a confirmed `CHANGED` measurement blocks later negative bit evidence.
+The affected camera/slot view is invalidated; another healthy view may still
+confirm `EMPTY`, otherwise the slot becomes `FAULT`. Geometry can never create
+`OCCUPIED`. Positive bit evidence is left unchanged.
+
+The verifier is deliberately fail-open for the processing pipeline: exceptions
+are converted to `UNVERIFIABLE`, do not increment camera processing failures and
+do not stop the high-rate matcher. The debug API/UI exposes verifier latency and
+metrics separately from visibility confidence. Camera status aggregates only
+`SUSPECT` and `CHANGED` slot alerts for the overview; an unverifiable sample is
+not presented as proof that either the camera or tag moved.
+
+MQTT evaluates warehouse output every `interval_s`, but publishes `status/json`
+and `status/bits` together only after a semantic state change or when the
+configured `heartbeat_s` deadline expires. Sequence/timestamp changes alone do
+not trigger a publish. This preserves low transition latency without repeating
+an unchanged snapshot at camera-processing frequency.
+`alerts/json` is edge-triggered: it publishes once at startup, then only when
+an alert is raised, materially changes, or recovers. The `WAREHOUSE_ALERTS_V1`
+payload names affected cameras, slots and Tag IDs. Recovery publishes one
+`overall_status = "OK"` snapshot with an empty active `alerts` list plus
+one-shot `resolved_alerts` records identifying exactly what recovered.
+Confirmed geometry changes appear as `MISALIGNED` in WebUI and in the status
+JSON's parallel `diagnostic_states`; the four-state occupancy `states` and
+two-bit encoding remain backward compatible and cannot encode a geometry alarm
+as occupied.
 
 For a slot's assigned cameras:
 
@@ -70,5 +161,8 @@ use them; the production WebUI and warehouse path may not.
 - `web/application.py` has no HTTP or HTML markup.
 - `web/http.py` owns routes and authorization checks.
 - Static pages use external ES modules with one feature owner per module.
+- Destructive actions use the shared branded `<dialog>` instead of browser
+  `confirm()`. It restores focus, supports Escape/backdrop cancellation and
+  focuses the safe cancel action before the destructive action.
 - Camera configuration requires the separate camera-admin authorization.
 - No logs may include raw RTSP credentials; use `redact_camera_source`.

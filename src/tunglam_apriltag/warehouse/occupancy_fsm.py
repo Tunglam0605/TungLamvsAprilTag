@@ -87,9 +87,7 @@ class SlotOccupancyFsm:
         visible = [
             item
             for item in observations
-            if item.visible
-            and item.decision_margin is not None
-            and item.decision_margin >= self.policy.minimum_decision_margin
+            if item.qualified_visible(self.policy.minimum_decision_margin)
         ]
         if observations:
             self._last_observation_at = max(item.processed_at for item in observations)

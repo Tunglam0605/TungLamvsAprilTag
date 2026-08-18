@@ -21,7 +21,7 @@ from typing import Any
 
 LOGGER = logging.getLogger(__name__)
 MQTT_TOPIC_PREFIX = "warehouse/vision"
-MQTT_PAYLOAD_KINDS = ("json", "bits")
+MQTT_PAYLOAD_KINDS = ("json", "bits", "alerts")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -29,7 +29,10 @@ class OutputIntegrationConfig:
     """Persistent settings for one-way MQTT warehouse output."""
 
     enabled: bool = False
+    # How quickly the publisher notices a changed warehouse state.
     interval_s: float = 1.0
+    # Maximum silence while the state remains unchanged.
+    heartbeat_s: float = 10.0
     company_id: str = ""
     site_id: str = ""
     warehouse_id: str = ""
@@ -55,10 +58,13 @@ def mqtt_topic_for(
     site = _topic_identifier(site_id, "integration.site_id")
     warehouse = _topic_identifier(warehouse_id, "integration.warehouse_id")
     if payload_kind not in MQTT_PAYLOAD_KINDS:
-        raise ValueError("payload_kind must be 'json' or 'bits'")
+        raise ValueError("payload_kind must be 'json', 'bits' or 'alerts'")
     if not company or not site or not warehouse:
         raise ValueError("company_id, site_id and warehouse_id are required for MQTT topics")
-    return f"{MQTT_TOPIC_PREFIX}/{company}/{site}/{warehouse}/status/{payload_kind}"
+    base = f"{MQTT_TOPIC_PREFIX}/{company}/{site}/{warehouse}"
+    if payload_kind == "alerts":
+        return f"{base}/alerts/json"
+    return f"{base}/status/{payload_kind}"
 
 
 def warehouse_topic_id(warehouse_name: str) -> str:
@@ -100,6 +106,9 @@ def output_config_from_mapping(raw: Any) -> OutputIntegrationConfig:
         raise ValueError("legacy integration.mode must be 'api' or 'mqtt'")
     requested_enabled = _boolean(raw.get("enabled", False), "integration.enabled")
     interval_s = _number(raw.get("interval_s", 1.0), "integration.interval_s", 0.2, 3600.0)
+    heartbeat_s = _number(
+        raw.get("heartbeat_s", 10.0), "integration.heartbeat_s", 1.0, 3600.0
+    )
     company_id = _topic_identifier(
         raw.get("company_id", raw.get("project_id", "")),
         "integration.company_id",
@@ -129,6 +138,7 @@ def output_config_from_mapping(raw: Any) -> OutputIntegrationConfig:
     return OutputIntegrationConfig(
         enabled=enabled,
         interval_s=interval_s,
+        heartbeat_s=heartbeat_s,
         company_id=company_id,
         site_id=site_id,
         warehouse_id=warehouse_id,
@@ -157,6 +167,7 @@ def output_config_to_mapping(
     return {
         "enabled": config.enabled,
         "interval_s": config.interval_s,
+        "heartbeat_s": config.heartbeat_s,
         "company_id": config.company_id,
         "site_id": config.site_id,
         "warehouse_id": config.warehouse_id,
@@ -182,6 +193,7 @@ def output_config_toml_lines(config: OutputIntegrationConfig) -> list[str]:
         "[integration]",
         f"enabled = {'true' if config.enabled else 'false'}",
         f"interval_s = {config.interval_s}",
+        f"heartbeat_s = {config.heartbeat_s}",
         f"company_id = {_toml_string(config.company_id)}",
         f"site_id = {_toml_string(config.site_id)}",
         f"warehouse_id = {_toml_string(config.warehouse_id)}",
@@ -204,7 +216,7 @@ class OutputPublisher:
     def __init__(
         self,
         config: OutputIntegrationConfig,
-        payload_provider: Callable[[], tuple[bytes, bytes]],
+        payload_provider: Callable[[], tuple[bytes, bytes, bytes]],
         topic_provider: Callable[[str], str],
     ) -> None:
         """Configure the background publisher without starting its thread."""
@@ -225,6 +237,13 @@ class OutputPublisher:
         self._last_publish_by_topic: dict[str, float | None] = {
             kind: None for kind in MQTT_PAYLOAD_KINDS
         }
+        # Alerts are state transitions, not telemetry.  Keep a semantic
+        # fingerprint so changing timestamps and geometry measurements do not
+        # cause the same active alert to be published every status interval.
+        self._last_alert_fingerprint: bytes | None = None
+        self._last_alert_records: dict[bytes, dict[str, Any]] | None = None
+        self._last_status_fingerprint: bytes | None = None
+        self._last_status_publish_monotonic: float | None = None
 
     def start(self) -> None:
         """Start the idempotent daemon publishing loop."""
@@ -261,6 +280,12 @@ class OutputPublisher:
                 )
             )
             self._config = config
+            # A save may change the topic identity or re-enable publishing.
+            # Publish one fresh alert snapshot after every configuration update.
+            self._last_alert_fingerprint = None
+            self._last_alert_records = None
+            self._last_status_fingerprint = None
+            self._last_status_publish_monotonic = None
             if mqtt_connection_changed or not config.enabled:
                 self._close_mqtt()
             self._condition.notify_all()
@@ -292,7 +317,7 @@ class OutputPublisher:
             }
 
     def _run(self) -> None:
-        """Publish JSON and bit payloads on each enabled interval."""
+        """Publish status periodically and alerts only when their state changes."""
         while True:
             with self._condition:
                 if self._stop:
@@ -307,11 +332,36 @@ class OutputPublisher:
                 continue
             publishing_kind: str | None = None
             try:
-                json_payload, bits_payload = self._payload_provider()
-                for publishing_kind, payload in (
-                    ("json", json_payload),
-                    ("bits", bits_payload),
-                ):
+                json_payload, bits_payload, alerts_payload = self._payload_provider()
+                status_fingerprint = _status_event_fingerprint(json_payload, bits_payload)
+                alert_fingerprint, alert_records = _alert_event_state(alerts_payload)
+                now = time.monotonic()
+                with self._condition:
+                    status_changed = status_fingerprint != self._last_status_fingerprint
+                    heartbeat_due = (
+                        self._last_status_publish_monotonic is None
+                        or now - self._last_status_publish_monotonic >= config.heartbeat_s
+                    )
+                    publish_status = status_changed or heartbeat_due
+                    publish_alerts = alert_fingerprint != self._last_alert_fingerprint
+                    previous_alert_records = self._last_alert_records
+                payloads: list[tuple[str, bytes]] = []
+                if publish_status:
+                    # JSON and bits are two representations of one atomic
+                    # warehouse snapshot and are therefore always sent together.
+                    payloads.extend((("json", json_payload), ("bits", bits_payload)))
+                if publish_alerts:
+                    payloads.append(
+                        (
+                            "alerts",
+                            _alert_transition_payload(
+                                alerts_payload,
+                                previous_alert_records,
+                                alert_records,
+                            ),
+                        )
+                    )
+                for publishing_kind, payload in payloads:
                     self._publish_mqtt(
                         config,
                         self._topic_provider(publishing_kind),
@@ -322,15 +372,27 @@ class OutputPublisher:
                         self._published_messages += 1
                         self._published_by_topic[publishing_kind] += 1
                         self._last_publish_by_topic[publishing_kind] = published_at
+                    if publishing_kind == "alerts":
+                        # Update only after a successful MQTT publish so a
+                        # transient broker failure retries the event next cycle.
+                        with self._condition:
+                            self._last_alert_fingerprint = alert_fingerprint
+                            self._last_alert_records = alert_records
+                if publish_status:
+                    # Both status representations reached the broker.
+                    with self._condition:
+                        self._last_status_fingerprint = status_fingerprint
+                        self._last_status_publish_monotonic = time.monotonic()
                 with self._status_lock:
-                    self._published_cycles += 1
-                    self._last_publish_at = time.time()
+                    if payloads:
+                        self._published_cycles += 1
+                        self._last_publish_at = time.time()
                     self._last_error = None
                     self._last_error_topic = None
                 # A broker may close an idle connection after the 30-second
                 # MQTT keepalive. Long publish cycles reconnect after both
                 # representations of this snapshot have been delivered.
-                if config.interval_s >= 20.0:
+                if payloads and config.heartbeat_s >= 20.0:
                     self._close_mqtt()
             except Exception as exc:  # noqa: BLE001 - publisher must not kill monitoring
                 with self._status_lock:
@@ -356,6 +418,128 @@ class OutputPublisher:
         mqtt, self._mqtt = self._mqtt, None
         if mqtt is not None:
             mqtt.close()
+
+
+_ALERT_IDENTITY_FIELDS = (
+    "type",
+    "severity",
+    "status",
+    "diagnostic_state",
+    "camera_id",
+    "camera_state",
+    "slot_id",
+    "tag_id",
+    "reason",
+    "message_code",
+    "camera_ids",
+)
+
+
+def _status_event_fingerprint(json_payload: bytes, bits_payload: bytes) -> bytes:
+    """Ignore transport metadata while detecting a meaningful status change."""
+
+    try:
+        document = json.loads(json_payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return json_payload + b"\x00" + bits_payload
+    if not isinstance(document, dict):
+        return json_payload + b"\x00" + bits_payload
+    stable = dict(document)
+    stable.pop("sequence", None)
+    stable.pop("generated_at", None)
+    return (
+        json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        + b"\x00"
+        + bits_payload
+    )
+
+
+def _alert_event_state(payload: bytes) -> tuple[bytes, dict[bytes, dict[str, Any]] | None]:
+    """Return a stable alert fingerprint and the records used for recovery events."""
+
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return payload, None
+    if not isinstance(document, Mapping) or not isinstance(document.get("alerts"), list):
+        return payload, None
+    records: dict[bytes, dict[str, Any]] = {}
+    for alert in document["alerts"]:
+        if not isinstance(alert, Mapping):
+            continue
+        identity = {key: alert.get(key) for key in _ALERT_IDENTITY_FIELDS if key in alert}
+        key = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str).encode(
+            "utf-8"
+        )
+        records[key] = dict(alert)
+    stable = {
+        "schema": document.get("schema"),
+        "overall_status": document.get("overall_status"),
+        "alerts": sorted(key.decode("utf-8") for key in records),
+    }
+    fingerprint = json.dumps(stable, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return fingerprint, records
+
+
+def _alert_entity_key(alert: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Identify the affected camera/slot independently of changing diagnostics."""
+
+    return (
+        alert.get("type"),
+        alert.get("camera_id"),
+        alert.get("slot_id"),
+        alert.get("tag_id"),
+    )
+
+
+def _alert_transition_payload(
+    payload: bytes,
+    previous: dict[bytes, dict[str, Any]] | None,
+    current: dict[bytes, dict[str, Any]] | None,
+) -> bytes:
+    """Add one-shot recovery details without changing the active-alert contract."""
+
+    if previous is None or current is None:
+        return payload
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return payload
+    if not isinstance(document, dict):
+        return payload
+    current_entities = {_alert_entity_key(alert) for alert in current.values()}
+    resolved = []
+    for identity, alert in previous.items():
+        if identity in current or _alert_entity_key(alert) in current_entities:
+            continue
+        recovery = {
+            key: alert.get(key)
+            for key in (
+                "type",
+                "diagnostic_state",
+                "camera_id",
+                "camera_label",
+                "camera_state",
+                "slot_id",
+                "slot_position",
+                "tag_id",
+                "reason",
+            )
+            if key in alert
+        }
+        recovery.update(
+            {
+                "status": "RESOLVED",
+                "previous_severity": alert.get("severity"),
+                "message_code": "ALERT_RESOLVED",
+                "message": "Cảnh báo đã được khắc phục.",
+                "resolved_at": document.get("generated_at"),
+            }
+        )
+        resolved.append(recovery)
+    document["resolved_alert_count"] = len(resolved)
+    document["resolved_alerts"] = resolved
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 class _MqttConnection:

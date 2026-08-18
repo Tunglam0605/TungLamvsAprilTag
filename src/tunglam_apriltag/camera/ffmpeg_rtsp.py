@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import queue
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,9 @@ class FfmpegRtspSource(CameraSource):
         self._read_timeout_us = max(0, round(read_timeout_s * 1_000_000))
         self._frame_size = width * height * 3
         self._process: subprocess.Popen[bytes] | None = None
+        self._reader_process: subprocess.Popen[bytes] | None = None
+        self._reader_queue: queue.Queue[bytes] | None = None
+        self._reader_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._closed = True
         self._decode_backend: str | None = None
@@ -128,6 +132,7 @@ class FfmpegRtspSource(CameraSource):
                 self._stop_process(process)
                 raise RuntimeError("FFmpeg source was closed while opening")
             self._process = process
+        self._ensure_reader(process)
         LOGGER.info(
             "Using FFmpeg RTSP source %s at %dx%d with %s decoding",
             redact_camera_source(self._source),
@@ -301,10 +306,15 @@ class FfmpegRtspSource(CameraSource):
             process = self._process
         if process is None or process.stdout is None:
             raise RuntimeError("Camera not opened — call open() first")
-        try:
-            raw_frame = process.stdout.read(self._frame_size)
-        except (OSError, ValueError):
-            raw_frame = b""
+        raw_frame, timed_out = self._read_from_process(process)
+        if timed_out:
+            LOGGER.warning(
+                "FFmpeg produced no complete frame for %.1f seconds from %s; reconnecting",
+                self._read_timeout_seconds,
+                redact_camera_source(self._source),
+            )
+            self._expire_process(process)
+            return None, None
         if (
             len(raw_frame) != self._frame_size
             and self._frames_read == 0
@@ -314,9 +324,9 @@ class FfmpegRtspSource(CameraSource):
             process = self._fallback_to_software(process)
             if process is None or process.stdout is None:
                 return None, None
-            try:
-                raw_frame = process.stdout.read(self._frame_size)
-            except (OSError, ValueError):
+            raw_frame, timed_out = self._read_from_process(process)
+            if timed_out:
+                self._expire_process(process)
                 return None, None
         if len(raw_frame) != self._frame_size:
             return None, None
@@ -331,6 +341,113 @@ class FfmpegRtspSource(CameraSource):
         )
         return frame, time.monotonic()
 
+    @property
+    def _read_timeout_seconds(self) -> float:
+        """Return a finite watchdog duration even for a zero FFmpeg timeout."""
+        return max(0.1, self._read_timeout_us / 1_000_000)
+
+    def _ensure_reader(self, process: subprocess.Popen[bytes]) -> queue.Queue[bytes]:
+        """Start one blocking pipe reader isolated from the camera worker."""
+        with self._lock:
+            if self._process is not process:
+                raise RuntimeError("FFmpeg process is no longer current")
+            if self._reader_process is process and self._reader_queue is not None:
+                return self._reader_queue
+            output_queue: queue.Queue[bytes] = queue.Queue(maxsize=2)
+            reader = threading.Thread(
+                target=self._read_pipe,
+                args=(process, output_queue),
+                name="ffmpeg-frame-reader",
+                daemon=True,
+            )
+            self._reader_process = process
+            self._reader_queue = output_queue
+            self._reader_thread = reader
+        reader.start()
+        return output_queue
+
+    def _read_pipe(
+        self,
+        process: subprocess.Popen[bytes],
+        output_queue: queue.Queue[bytes],
+    ) -> None:
+        """Drain complete raw frames and never block FFmpeg on a stale consumer."""
+        output = process.stdout
+        if output is None:
+            self._offer_frame(output_queue, b"")
+            return
+        try:
+            while True:
+                with self._lock:
+                    if self._reader_process is not process:
+                        return
+                raw_frame = output.read(self._frame_size)
+                self._offer_frame(output_queue, raw_frame)
+                if len(raw_frame) != self._frame_size:
+                    return
+        except (AttributeError, OSError, ValueError):
+            self._offer_frame(output_queue, b"")
+
+    @staticmethod
+    def _offer_frame(output_queue: queue.Queue[bytes], raw_frame: bytes) -> None:
+        """Keep newest frames so the pipe reader cannot build an old backlog."""
+        try:
+            output_queue.put_nowait(raw_frame)
+            return
+        except queue.Full:
+            pass
+        try:
+            output_queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            output_queue.put_nowait(raw_frame)
+        except queue.Full:
+            pass
+
+    def _read_from_process(
+        self,
+        process: subprocess.Popen[bytes],
+    ) -> tuple[bytes, bool]:
+        """Wait for the reader with a watchdog instead of blocking forever."""
+        try:
+            output_queue = self._ensure_reader(process)
+        except RuntimeError:
+            return b"", False
+        try:
+            return output_queue.get(timeout=self._read_timeout_seconds), False
+        except queue.Empty:
+            return b"", True
+
+    def _detach_process_reader(
+        self,
+        process: subprocess.Popen[bytes],
+    ) -> threading.Thread | None:
+        """Detach reader state only when it still belongs to this process."""
+        with self._lock:
+            if self._reader_process is not process:
+                return None
+            reader = self._reader_thread
+            self._reader_process = None
+            self._reader_queue = None
+            self._reader_thread = None
+            return reader
+
+    @staticmethod
+    def _join_reader(reader: threading.Thread | None) -> None:
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=1.0)
+
+    def _expire_process(self, process: subprocess.Popen[bytes]) -> None:
+        """Terminate exactly the stalled process so the worker reconnects."""
+        with self._lock:
+            if self._process is not process:
+                return
+            self._process = None
+        reader = self._detach_process_reader(process)
+        self._stop_process(process)
+        self._join_reader(reader)
+
     def _fallback_to_software(
         self,
         failed_process: subprocess.Popen[bytes],
@@ -343,7 +460,9 @@ class FfmpegRtspSource(CameraSource):
             failed_backend = self._decode_backend
             self._decode_backend = _SOFTWARE_DECODE_BACKEND
             self._decode_fallback_reason = "hardware_decode_failed"
+        reader = self._detach_process_reader(failed_process)
         self._stop_process(failed_process)
+        self._join_reader(reader)
         LOGGER.warning(
             "FFmpeg %s decoding produced no frame for %s; falling back to software",
             failed_backend,
@@ -360,6 +479,7 @@ class FfmpegRtspSource(CameraSource):
                 self._stop_process(process)
                 return None
             self._process = process
+        self._ensure_reader(process)
         return process
 
     def release(self) -> None:
@@ -369,15 +489,15 @@ class FfmpegRtspSource(CameraSource):
             process, self._process = self._process, None
         if process is None:
             return
+        reader = self._detach_process_reader(process)
         self._stop_process(process)
+        self._join_reader(reader)
         LOGGER.debug("FFmpeg RTSP source released")
 
     @staticmethod
     def _stop_process(process: subprocess.Popen[bytes]) -> None:
         if process.poll() is None:
             process.terminate()
-        if process.stdout is not None:
-            process.stdout.close()
         try:
             process.wait(timeout=2)
         except subprocess.TimeoutExpired:
@@ -386,6 +506,11 @@ class FfmpegRtspSource(CameraSource):
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 LOGGER.warning("FFmpeg process did not exit after forced termination")
+        # Close only after the process exits. BufferedReader.close() can wait
+        # on a concurrent read lock forever while a live-but-silent FFmpeg is
+        # still holding the pipe open.
+        if process.stdout is not None:
+            process.stdout.close()
 
     @property
     def actual_resolution(self) -> tuple[int, int]:

@@ -132,9 +132,9 @@ RTSP/webcam
   -> capture thread riêng từng camera
   -> bộ đệm latest-frame (không tích backlog)
   -> processing thread
-  -> crop một hoặc nhiều ROI + grayscale
-  -> detector C++ native nếu có, fallback pupil-apriltags
-  -> đổi tọa độ ROI về tọa độ frame nguồn
+  -> chế độ apriltag: crop ROI + detector C++/pupil-apriltags
+  -> hoặc bit_match: warp reference đã scan + đọc cell BLACK/WHITE/UNKNOWN
+  -> tạo bằng chứng visible/missing cho từng slot
   -> slot registry + camera view
   -> hợp nhất bằng chứng đa camera
   -> FSM EMPTY/OCCUPIED/UNKNOWN/FAULT
@@ -170,6 +170,9 @@ Telemetry `detector_backend` cho biết đang dùng `cpp` hay `python-ctypes`.
   `cuda`) rồi tự fallback software.
 - GPU chỉ hỗ trợ giải mã video. AprilTag detector vẫn dùng CPU.
 - Mỗi camera reconnect độc lập nên một luồng lỗi không dừng các camera còn lại.
+- Pipe rawvideo được đọc bằng reader riêng có watchdog. Nếu FFmpeg vẫn còn sống
+  nhưng không xuất đủ một frame trong `camera_read_timeout_s`, chỉ tiến trình
+  FFmpeg của camera đó bị đóng; worker chờ 2 giây rồi mở lại RTSP.
 
 ### Độ phân giải và FPS hợp lệ
 
@@ -187,14 +190,81 @@ Telemetry `detector_backend` cho biết đang dùng `cpp` hay `python-ctypes`.
 - Tọa độ tag được dịch về frame nguồn trước khi ghép slot và vẽ overlay.
 - Một ROI có thể preview patch crop; nhiều ROI dùng full frame để overlay không
   bị lệch.
-- Nút scan thực hiện một lần quét full frame để đề xuất ROI.
+- **Quét tự động toàn ảnh** chạy detector một lần để tìm mã, tạo ROI, bốn góc
+  tham chiếu và gán Tag ID tương ứng.
+- Chọn từng ROI trên ảnh để gán vào một vị trí kho cụ thể. Một camera không thể
+  gán hai ROI cho cùng một vị trí; camera khác vẫn có thể quan sát chung vị trí đó.
+- Với ROI vẽ tay nhưng mã vẫn nhìn thấy, gán ô kho trước rồi chọn **Xác nhận tự
+  động trong vùng**. Detector chỉ
+  xử lý phần crop đó, kiểm tra đúng Tag ID của ô và lưu reference theo tọa độ
+  full frame mà không thay đổi hình chữ nhật ROI người dùng đã vẽ.
+- Nếu hàng đang che mã, vẽ khung sát vị trí dự kiến của mã, gán ô kho rồi chọn
+  **Tạo tham chiếu thủ công từ khung này**. Server tự lấy family, Tag ID và
+  codeword từ cấu hình kho; người vận hành không nhập bit bằng tay. ROI làm việc
+  được nới thêm biên, còn khung nét đứt giữ hình học mã dự kiến.
+- Tham chiếu thủ công được lưu dưới trạng thái `PENDING_VERIFICATION`. Trong
+  trạng thái này nó không được phát cả bằng chứng thấy mã lẫn mất mã, vì vậy
+  không thể làm ô chuyển nhầm sang `EMPTY` hoặc `OCCUPIED`. Khi detector độc lập
+  nhìn thấy đúng Tag ID, Hamming 0 và hình học ổn định, runtime chuyển view thành
+  `RUNTIME_VERIFIED` và mới cho phép tham gia hợp nhất trạng thái kho.
+- Quan hệ vị trí–camera là nhiều–nhiều: một vị trí có thể có 0, 1 hoặc nhiều
+  camera. Tổng quan hiển thị camera đã gán và đánh dấu rõ vị trí chưa có camera.
+- Scan lưu thêm bốn corners chuẩn hóa và codeword chuẩn theo từng
+  `slot + camera`. Khi chọn `bit_match`, runtime so trực tiếp các bit còn đọc
+  được với ID đã lưu và không tìm quad/decode lại mỗi frame.
 - ROI chồng nhau được xử lý độc lập, vì vậy phần chồng làm tăng tải detector.
+
+### So khớp bit chịu che khuất
+
+`detector_mode` là lựa chọn runtime có hiệu lực trực tiếp, không tự fallback.
+Trong chế độ `bit_match`, slot view quét tự động có trạng thái `ACTIVE`; view tạo
+thủ công bắt đầu ở `PENDING_VERIFICATION`. View chưa hoàn tất commissioning
+không phát bằng chứng và giữ trạng thái chưa xác định.
+
+Mỗi data cell được lấy từ patch giữa cell và phân loại `BLACK`, `WHITE` hoặc
+`UNKNOWN`. Chỉ số runtime gồm coverage, match, số bit đọc được/khớp/chưa rõ và
+độ trễ matcher. Điểm ban đầu là:
+
+```text
+visibility = coverage_ratio × match_ratio³ × contrast_quality × sharpness_quality
+```
+
+Điểm trên chỉ dùng để debug chất lượng. Quyết định nhìn thấy dùng số bit khớp
+tuyệt đối: mặc định `matched_bits >= 18`, cấu hình bằng
+`bit_match_minimum_matched_bits`. Family có ít hơn 18 data bit phải khớp toàn bộ
+số bit sẵn có. Coverage, match ratio, tương phản và độ nét không trực tiếp đổi
+kết quả `Có/Không` nhưng vẫn được xuất để kỹ sư đánh giá chất lượng ảnh.
+
+Mỗi view đã scan còn có bộ giám sát hình học độc lập chạy khoảng một lần mỗi
+giây. Bộ này chỉ đo bốn góc sạch để phát hiện lệch tâm, xoay, đổi kích thước,
+phối cảnh và mã ra khỏi ROI; nó không trực tiếp quyết định `EMPTY/OCCUPIED`.
+Không lấy được bốn góc được ghi là `UNVERIFIABLE`, vì hàng thật che mã cũng tạo
+ra hiện tượng này. Chỉ sai lệch `CHANGED` đã được xác nhận nhiều lần mới chặn
+bằng chứng âm từ view đó: còn camera khác thì tiếp tục dùng camera khác, không
+còn view tin cậy thì báo `FAULT`, tuyệt đối không suy diễn thành `OCCUPIED`.
+Tổng quan hiển thị cảnh báo ngay trên camera khi hình học đạt `SUSPECT` hoặc
+`CHANGED`; `UNVERIFIABLE` không tạo cảnh báo dịch chuyển vì có thể chỉ là hàng
+đang che mã.
+
+Benchmark tổng hợp 1920×1080, cùng một ROI và 200 vòng trên máy phát triển cho
+kết quả tham khảo: detector chuẩn khoảng 4,4 ms/frame, matcher gồm crop ROI +
+chuyển grayscale khoảng 0,66 ms/frame (nhanh hơn khoảng 6,7 lần, visibility
+100%). Chạy lại trên máy triển
+khai bằng:
+
+```powershell
+& .\.venv\Scripts\python.exe .\scripts\benchmark_partial_matcher.py --iterations 200
+```
 
 ### Tối ưu tự động
 
 `performance_mode = "auto"` giữ capture/preview ở chất lượng camera và chỉ điều
 chỉnh workload detector. Bộ điều khiển dựa trên tải pixel × diện tích ROI × FPS,
 latency thực đo, hysteresis và cạnh tag nhỏ nhất.
+
+Trên WebUI, chức năng này mang tên **Tự động tối ưu hiệu năng**. Nó không quét
+ROI và không quyết định cách commissioning mã; tắt nó chỉ mở các thông số độ
+phân giải, FPS, luồng CPU và mức giảm tải để kỹ sư đặt tay.
 
 - `detector_max_width`: giới hạn chiều rộng ảnh đưa vào detector, không giảm độ
   phân giải video nguồn/preview.
@@ -231,7 +301,8 @@ giấy phép BSD-2-Clause.
 
 Hai schema cấu hình kho:
 
-- Schema v1: grid legacy; mọi camera bật được gán full-frame.
+- Schema v1: grid legacy, chưa có dữ liệu gán camera đáng tin cậy. Khi chuyển
+  sang schema v2, các vị trí bắt đầu ở trạng thái chưa gán thay vì tự gán mọi camera.
 - Schema v2: `[[slots]]` và `[[slots.views]]` mô tả rõ quan hệ
   slot–camera–ROI. Registry kiểm tra trùng slot ID, vị trí, tag ID và camera view.
 
@@ -246,6 +317,13 @@ Hai schema cấu hình kho:
 | `#/integration` | Thiết lập MQTT. |
 
 WebUI có tiếng Việt/Anh; theme và chế độ xem camera lưu trong browser.
+Mọi thao tác cần xác nhận dùng modal AUBOT ở giữa màn hình, hỗ trợ
+phím `Esc` và mặc định focus vào **Hủy** để tránh thao tác nhầm.
+
+Khi xóa camera, WebUI gửi cùng một giao dịch gồm danh sách camera mới
+và danh sách slot đã gỡ các `views` thuộc camera bị xóa. Slot, Tag ID
+và ROI của những camera khác được giữ nguyên; registry không bao giờ
+nhận cấu hình có view tham chiếu một camera không còn tồn tại.
 
 ### Hai lớp xác thực
 
@@ -310,14 +388,27 @@ roi_height = 1.0
 Các trạng thái camera có thể xuất hiện: `disabled`, `starting`, `online`,
 `error`, `reconnecting`, `stale`, `processing_stale`, `frozen`, `stopped`.
 
+Hai trạng thái slot dễ nhầm khi commissioning:
+
+- `PENDING_VERIFICATION` / **Chờ xác nhận mã**: ROI tham chiếu thủ công đã
+  lưu nhưng chưa được camera nhìn thấy đúng mã thật và hình học sạch.
+  View này chưa được phép bỏ phiếu `EMPTY` hay `OCCUPIED`.
+- `UNKNOWN` / **Chưa xác định**: chưa có bằng chứng hợp lệ, ví dụ
+  slot chưa gán camera, camera duy nhất đang tắt, hoặc runtime chưa có
+  quan sát đầu tiên. Cả hai trạng thái đều không được mã hóa thành
+  `OCCUPIED`.
+
 ## MQTT contract cho FMS
 
 MQTT là đầu ra chính thức, một chiều; chương trình không nhận lệnh điều khiển từ
-broker. Mỗi chu kỳ tạo một snapshot rồi publish đồng thời hai topic:
+broker. Chương trình kiểm tra thay đổi theo `interval_s`; `status/json` và
+`status/bits` được gửi đồng thời khi trạng thái thay đổi hoặc đến chu kỳ
+`heartbeat_s` (mặc định 10 giây). `alerts/json` chỉ gửi theo sự kiện:
 
 ```text
 warehouse/vision/{company_id}/{site_id}/{warehouse_id}/status/json
 warehouse/vision/{company_id}/{site_id}/{warehouse_id}/status/bits
+warehouse/vision/{company_id}/{site_id}/{warehouse_id}/alerts/json
 ```
 
 Ví dụ:
@@ -325,12 +416,14 @@ Ví dụ:
 ```text
 warehouse/vision/aubot/ha-noi/kho-vp/status/json
 warehouse/vision/aubot/ha-noi/kho-vp/status/bits
+warehouse/vision/aubot/ha-noi/kho-vp/alerts/json
 ```
 
-Subscribe mọi kho và cả hai payload:
+Subscribe mọi trạng thái kho hoặc mọi cảnh báo:
 
 ```text
 warehouse/vision/+/+/+/status/+
+warehouse/vision/+/+/+/alerts/json
 ```
 
 `company_id`, `site_id`, `warehouse_id` chỉ dùng chữ thường, số, `_`, `-`, tối
@@ -352,10 +445,12 @@ Payload JSON `WAREHOUSE_STATUS_V1`:
   "order": "left_to_right_top_to_bottom",
   "state_bits": "00011011",
   "states": ["EMPTY", "OCCUPIED", "UNKNOWN", "FAULT"],
+  "diagnostic_states": ["EMPTY", "OCCUPIED", "UNKNOWN", "FAULT"],
   "occupied_count": 1,
   "empty_count": 1,
   "unknown_count": 1,
   "fault_count": 1,
+  "misaligned_count": 0,
   "sequence": 125,
   "layout_version": "87b865b9cd93",
   "generated_at": "2026-08-12T10:20:30Z"
@@ -374,6 +469,18 @@ Mỗi ô chiếm đúng 2 bit theo thứ tự row-major:
 Topic `/bits` chỉ chứa chuỗi `state_bits`, không separator/newline, độ dài bằng
 `slot_count × 2`. Không dùng contract `occupied_bits`/`valid_bits` cũ vì dễ hiểu
 nhầm `UNKNOWN` hoặc `FAULT` thành ô trống. Khuyến nghị QoS 1 và retain bật.
+
+Topic `/alerts/json` dùng contract `WAREHOUSE_ALERTS_V1`, chứa cảnh báo
+`CAMERA_UNAVAILABLE`, `SLOT_GEOMETRY_SUSPECT`, `SLOT_MISALIGNED` và
+`SLOT_COMMISSIONING_PENDING` cùng `camera_id`, `slot_id`, vị trí tuần tự, Tag ID
+và nguyên nhân. Topic này chỉ gửi một lần khi khởi động, khi cảnh báo xuất hiện,
+thay đổi hoặc được khắc phục; thay đổi timestamp và số đo nhỏ giữa các frame
+không làm gửi lại. Khi hết cảnh báo, publisher gửi đúng một payload
+`overall_status = "OK"`, `alerts = []` và `resolved_alerts` chỉ rõ camera/ô/Tag
+ID vừa phục hồi. Nên bật retain để broker giữ trạng thái cảnh báo mới nhất.
+`diagnostic_states` có thể
+ghi `MISALIGNED`; `states/state_bits` vẫn giữ bốn trạng thái occupancy tương
+thích FMS hiện có.
 
 ## API nội bộ
 
@@ -399,6 +506,8 @@ POST:
 - `/api/config`
 - `/api/integration` — cần camera-admin
 - `/api/cameras/{id}/scan` — cần camera-admin
+- `/api/cameras/{id}/manual-reference` — tạo tham chiếu chờ xác nhận
+  từ ROI bốn góc, cần camera-admin
 
 HTTP áp `no-store`, `nosniff`, `X-Frame-Options: DENY`; JSON request tối đa 1 MB.
 
@@ -442,7 +551,7 @@ Test thật phải dùng đúng camera, độ phân giải và topology mạng p
 .\scripts\build_native_detector.ps1
 ```
 
-Script cần Zig (mặc định `.tools\zig-0.16.0-clean\zig.exe`) hoặc truyền `-Zig`.
+Script cần Zig (mặc định `.tools\zig-0.16.0\zig.exe`) hoặc truyền `-Zig`.
 
 ### Đóng gói portable không ZIP
 

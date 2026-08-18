@@ -104,12 +104,15 @@ class SlotStateEngine:
         *,
         healthy_camera_ids: tuple[str, ...],
         now: float | None = None,
+        eligible_slot_ids: frozenset[str] | None = None,
     ) -> tuple[SlotTransition, ...]:
         """Apply unsafe camera state and return only stable-state transitions."""
         current_time = time.monotonic() if now is None else now
         transitions: list[SlotTransition] = []
         with self._lock:
             for slot, _view in self.registry.views_for_camera(camera_id):
+                if eligible_slot_ids is not None and slot.slot_id not in eligible_slot_ids:
+                    continue
                 # A reconnect can recreate a worker and restart its frame
                 # sequence at one. Discard its previous evidence so the first
                 # post-reconnect frame is never rejected as an old frame.
@@ -120,13 +123,6 @@ class SlotStateEngine:
                     for identity in self._applied_evidence_ids[slot.slot_id]
                     if identity[0] != camera_id
                 }
-                relevant = tuple(
-                    view.camera_id for view in slot.views if view.camera_id in healthy_camera_ids
-                )
-                if relevant:
-                    # A health event is not a successful observation cycle.  Do
-                    # not replay old evidence or infer a missing tag from it.
-                    continue
                 previous = self._states.get(slot.slot_id)
                 current = self._fsms[slot.slot_id].apply(
                     (), healthy_camera_ids=(), now=current_time
@@ -135,6 +131,59 @@ class SlotStateEngine:
                 if previous is None or previous.stable_state != current.stable_state:
                     transitions.append(SlotTransition(previous, current))
         return tuple(transitions)
+
+    def incomplete_camera_quorum(self, slot_id: str, *, now: float) -> SlotState:
+        """Hold FAULT while any required camera is unavailable.
+
+        A negative frame from a surviving camera cannot prove occupancy when
+        another configured view has disconnected. Positive evidence is still
+        accepted through :meth:`record` and may safely recover the slot to
+        EMPTY.
+        """
+        with self._lock:
+            self._last_applied_signatures.pop(slot_id, None)
+            current = self._fsms[slot_id].apply(
+                (), healthy_camera_ids=(), now=now
+            )
+            self._states[slot_id] = current
+            return current
+
+    def view_unhealthy(
+        self,
+        slot_id: str,
+        camera_id: str,
+        *,
+        healthy_camera_ids: tuple[str, ...],
+        now: float,
+    ) -> SlotState:
+        """Invalidate one camera/slot view without inferring occupied.
+
+        Geometry drift belongs to a view, not necessarily the whole camera.
+        Removing its evidence prevents a displaced marker from starting the
+        missing-tag timer. Another healthy camera may still confirm EMPTY; if
+        no trustworthy view remains, the safe result is FAULT.
+        """
+        with self._lock:
+            slot = self.registry.by_id(slot_id)
+            self._evidence[slot_id].pop(camera_id, None)
+            self._last_applied_signatures.pop(slot_id, None)
+            self._applied_evidence_ids[slot_id] = {
+                identity
+                for identity in self._applied_evidence_ids[slot_id]
+                if identity[0] != camera_id
+            }
+            relevant = tuple(
+                view.camera_id
+                for view in slot.views
+                if view.camera_id in healthy_camera_ids and view.camera_id != camera_id
+            )
+            if relevant:
+                return self._current_or_snapshot(slot_id, now, relevant)
+            current = self._fsms[slot_id].apply(
+                (), healthy_camera_ids=(), now=now
+            )
+            self._states[slot_id] = current
+            return current
 
     def state(self, slot_id: str) -> SlotState | None:
         """Return the latest state, including UNKNOWN for unassigned slots."""
@@ -200,9 +249,7 @@ class SlotStateEngine:
         return tuple(
             item
             for item in evidence
-            if item.visible
-            and item.decision_margin is not None
-            and item.decision_margin >= self.policy.minimum_decision_margin
+            if item.qualified_visible(self.policy.minimum_decision_margin)
         )
 
     @staticmethod

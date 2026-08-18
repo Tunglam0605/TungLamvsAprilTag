@@ -86,6 +86,26 @@ def test_pages_use_only_external_assets_and_event_listeners() -> None:
     assert "autofocus" not in LOGIN_PAGE
 
 
+def test_destructive_confirmations_use_the_centered_branded_dialog() -> None:
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+    camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+
+    assert 'id="confirmationDialog" class="confirmation-dialog"' in PAGE
+    assert 'aria-labelledby="confirmationDialogTitle"' in PAGE
+    assert 'data-brand-logo src="/assets/company-logo.png"' in PAGE
+    assert "function confirmAction(" in app
+    assert 'confirmationDialog.addEventListener("cancel"' in app
+    assert "confirmationCancel.focus({preventScroll: true})" in app
+    assert "await this.confirmAction({" in camera_detail
+    assert "confirm(" not in camera_detail
+    assert "const remainingSlots = (config.slots || []).map(" in camera_detail
+    assert "view.camera_id !== this.cameraId" in camera_detail
+    assert "slots: remainingSlots" in camera_detail
+    assert ".confirmation-dialog::backdrop" in styles
+    assert '.confirmation-dialog[data-tone="primary"]' in styles
+
+
 def test_login_focus_does_not_scroll_the_centered_card() -> None:
     login_script = (ASSET_ROOT / "login.js").read_text(encoding="utf-8")
 
@@ -193,6 +213,67 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     )
 
 
+def test_slot_camera_assignments_are_many_to_many_and_visible_on_overview() -> None:
+    camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    # Migrating a legacy grid must not invent an all-camera assignment.
+    assert "views: []" in camera_detail
+    # Recommissioning one camera replaces only that camera's views and leaves
+    # views from every other camera untouched.
+    assert ".filter(view => view.camera_id !== cameraId)" in camera_detail
+    assert "views: [...slot.views, view]" in camera_detail
+    assert "applyRoiAssignments" in camera_detail
+    assert "draftRoiAssignments" in camera_detail
+    assert "roiWarehouseDuplicate" in camera_detail
+    assert "slot-camera-assignments" in warehouse
+    assert ".slot-camera-badge" in styles
+    assert 'slotNoCamera: "Chưa có camera"' in translations
+    assert 'slotNoCamera: "No camera assigned"' in translations
+    assert "const usedTagIds = new Set(" in warehouse
+    assert "generatedTagId(rowNumber, column)" in warehouse
+
+
+def test_manual_roi_can_be_commissioned_without_replacing_the_drawn_region() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    assert 'id="roiScanSelected"' in page
+    assert "async scanSelectedRoi()" in camera_detail
+    assert "JSON.stringify({roi: this.draftRois[index]})" in camera_detail
+    assert "this.draftScanDetections[index] = matching[0]" in camera_detail
+    assert "detection.tag_id === slot.tag_id" in camera_detail
+    assert "roiScanAssignFirst" in translations
+    assert "roiScanSelectedFound" in translations
+    assert 'id="roiManualReference"' in page
+    assert "async createManualReference()" in camera_detail
+    assert 'reference_status: reference.reference_status' in camera_detail
+    assert "PENDING_VERIFICATION" in camera_detail
+    assert "roiManualReferencePending" in translations
+    assert 'canvas.addEventListener("pointerdown", event =>' in camera_detail
+    assert "this.cornerPoints.length < 4" in camera_detail
+    assert "this.orderQuadCorners(this.cornerPoints)" in camera_detail
+    assert "manual_corners: corners" in camera_detail
+    assert "corners: this.draftRois[index].manual_corners" in camera_detail
+    assert "this.selectedRoiIndex = this.draftRois.length - 1" in camera_detail
+    assert "this.draftScanDetections.some(reference => reference !== null)" in camera_detail
+
+
+def test_overview_warns_about_confirmed_geometry_changes() -> None:
+    streams = (ASSET_ROOT / "camera-stream.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    assert "camera.geometry_status" in streams
+    assert "camera.geometry_alert_slots" in streams
+    assert 'geometryStatus === "CHANGED"' in streams
+    assert ".camera-geometry-alert.geometry-changed" in styles
+    assert "cameraGeometryChangedAlert" in translations
+
+
 def test_navigation_starts_with_overview_and_output_is_mqtt_only() -> None:
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
     integration = (ASSET_ROOT / "integration.js").read_text(encoding="utf-8")
@@ -210,9 +291,11 @@ def test_navigation_starts_with_overview_and_output_is_mqtt_only() -> None:
     assert 'id="integrationFormat"' not in page
     assert 'id="integrationMqttJsonTopic"' in page
     assert 'id="integrationMqttBitsTopic"' in page
+    assert 'id="integrationMqttAlertsTopic"' in page
     assert "integrationApi" not in integration
     assert "payload_format" not in integration
-    assert "warehouse/vision/${company}/${site}/${warehouse}/status" in integration
+    assert "warehouse/vision/${company}/${site}/${warehouse}" in integration
+    assert "`${base}/alerts/json`" in integration
 
 
 def test_detection_overlay_uses_three_hamming_quality_levels() -> None:
@@ -232,6 +315,26 @@ def test_detection_overlay_uses_three_hamming_quality_levels() -> None:
     assert "stroke-dasharray: 3 2;" in styles
 
 
+def test_bit_match_debug_prioritizes_decision_and_avoids_wide_table() -> None:
+    camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    overlay = (ASSET_ROOT / "detection-overlay.js").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    assert "matcherQualityScore" in camera_detail
+    assert "matcherReadablePercent" in camera_detail
+    assert "confidence_percent ?? detection.tag_visibility_percent" in camera_detail
+    assert "matcher-primary-metrics" in camera_detail
+    assert "matcher-technical-details" in camera_detail
+    assert "this.openMatcherDetails = new Set()" in camera_detail
+    assert "details.open = this.openMatcherDetails.has(detailsKey)" in camera_detail
+    assert 'details.addEventListener("toggle"' in camera_detail
+    assert 'list.className = "matcher-debug-list"' in camera_detail
+    assert "điểm chất lượng mẫu" in overlay
+    assert 'matcherQualityScore: "Điểm chất lượng mẫu"' in translations
+    assert 'matcherRequiredBits: "Điều kiện nhìn thấy: ít nhất {count} bit khớp"' in translations
+    assert 'matcherReadablePercent: "Phần mã đọc được"' in translations
+
+
 def test_webui_contract_supports_fault_and_processing_stale() -> None:
     app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
@@ -241,9 +344,10 @@ def test_webui_contract_supports_fault_and_processing_stale() -> None:
     directory = (ASSET_ROOT / "camera-directory.js").read_text(encoding="utf-8")
 
     assert (
-        'const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "candidate"]'
+        'const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "misaligned", "candidate"]'
         in warehouse
     )
+    assert 'MISALIGNED: "misaligned"' in warehouse
     assert "FAULT: \"fault\"" in warehouse
     assert "processing_stale" in streams
     assert 'from "./detection-overlay.js"' in streams

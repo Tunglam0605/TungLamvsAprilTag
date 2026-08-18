@@ -40,6 +40,32 @@ def _missing_observation(camera_id: str, now: float) -> SlotObservation:
     return SlotObservation("A01", 4, camera_id, False, None, None, now, now, int(now), 0.0)
 
 
+def test_bit_match_visibility_does_not_require_apriltag_decision_margin() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(_registry(), policy)
+    observation = SlotObservation(
+        "A01",
+        4,
+        "cam-a",
+        True,
+        None,
+        None,
+        1.0,
+        1.0,
+        1,
+        0.0,
+        visibility_score=0.73,
+    )
+
+    state = engine.record(observation, healthy_camera_ids=("cam-a",))
+
+    assert state.stable_state == "EMPTY"
+
+
 def test_registry_rejects_duplicate_positions_unknown_camera_and_invalid_roi() -> None:
     with pytest.raises(ValueError, match="positions"):
         SlotRegistry(
@@ -71,6 +97,29 @@ def test_slot_view_requires_expected_tag_inside_its_own_roi() -> None:
     view = _registry().by_id("A01").views[0]
     assert view.contains(64, 48, 320, 240)
     assert not view.contains(300, 200, 320, 240)
+
+
+def test_registry_allows_zero_one_or_multiple_cameras_per_slot() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig("A01", 1, 1, 4, views=()),
+            SlotConfig("A02", 1, 2, 5, views=(SlotCameraView("cam-a"),)),
+            SlotConfig(
+                "A03",
+                1,
+                3,
+                6,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-b")),
+            ),
+        ],
+        camera_ids=("cam-a", "cam-b", "cam-c"),
+        rows=1,
+        columns=3,
+    )
+
+    assert not registry.by_id("A01").monitored
+    assert [view.camera_id for view in registry.by_id("A02").views] == ["cam-a"]
+    assert [view.camera_id for view in registry.by_id("A03").views] == ["cam-a", "cam-b"]
 
 
 def test_fsm_debounces_visible_missing_fault_and_recovery() -> None:
@@ -423,6 +472,30 @@ def test_camera_fault_returns_slot_transition() -> None:
     assert engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=3.0) == ()
 
 
+def test_geometry_invalid_view_becomes_fault_never_occupied() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        occupied_confirm_s=1.0,
+    )
+    engine = SlotStateEngine(_registry(), policy)
+    assert engine.record(
+        _observation(True, 1.0), healthy_camera_ids=("cam-a",)
+    ).stable_state == "EMPTY"
+
+    state = engine.view_unhealthy(
+        "A01",
+        "cam-a",
+        healthy_camera_ids=("cam-a",),
+        now=5.0,
+    )
+
+    assert state.stable_state == "FAULT"
+    assert state.stable_state != "OCCUPIED"
+    assert state.reason == "all_cameras_unhealthy"
+
+
 def test_reconnected_camera_sequence_can_restore_visible_tag() -> None:
     registry = SlotRegistry(
         [
@@ -449,15 +522,12 @@ def test_reconnected_camera_sequence_can_restore_visible_tag() -> None:
     visible = lambda camera, sequence, now: SlotObservation(  # noqa: E731
         "A01", 4, camera, True, 80.0, 20.0, now, now, sequence, 0.0
     )
-    missing = lambda sequence, now: SlotObservation(  # noqa: E731
-        "A01", 4, "cam-a", False, None, None, now, now, sequence, 0.0
-    )
-
     first = engine.record(visible("cam-vp", 50, 0.0), healthy_camera_ids=("cam-a", "cam-vp"))
     assert first.stable_state == "EMPTY"
-    engine.camera_unhealthy("cam-vp", healthy_camera_ids=("cam-a",), now=0.1)
-    engine.record(missing(1, 1.0), healthy_camera_ids=("cam-a",))
-    assert engine.record(missing(2, 2.1), healthy_camera_ids=("cam-a",)).stable_state == "OCCUPIED"
+    unhealthy = engine.camera_unhealthy("cam-vp", healthy_camera_ids=("cam-a",), now=0.1)
+    assert unhealthy[-1].current.stable_state == "FAULT"
+    assert engine.incomplete_camera_quorum("A01", now=1.0).stable_state == "FAULT"
+    assert engine.incomplete_camera_quorum("A01", now=2.1).stable_state == "FAULT"
 
     recovered = engine.record(visible("cam-vp", 1, 2.2), healthy_camera_ids=("cam-a", "cam-vp"))
 

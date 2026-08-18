@@ -14,7 +14,315 @@ from tunglam_apriltag.camera import health as camera_health
 from tunglam_apriltag.camera import manager as monitoring
 from tunglam_apriltag.camera.health import FrameHealth, runtime_state
 from tunglam_apriltag.camera.models import CameraSnapshot, CameraWorkerHealth
+from tunglam_apriltag.detection.geometry_guard import GeometryGuard
+from tunglam_apriltag.detection.partial_tag_matcher import TagVisibilityResult
+from tunglam_apriltag.detection.tag_reference import get_expected_pattern
 from tunglam_apriltag.models import TagDetection
+
+
+def test_bit_match_worker_processes_slot_views_without_apriltag_detector() -> None:
+    emitted = []
+
+    class FakeMatcher:
+        normalized_corners = np.asarray(
+            [[0.1, 0.3], [0.3, 0.3], [0.3, 0.1], [0.1, 0.1]], dtype=np.float32
+        )
+
+        def match(self, _frame: np.ndarray) -> TagVisibilityResult:
+            return TagVisibilityResult(
+                expected_tag_id=4,
+                total_bits=41,
+                readable_bits=32,
+                matched_bits=31,
+                mismatched_bits=1,
+                unknown_bits=9,
+                coverage_ratio=32 / 41,
+                match_ratio=31 / 32,
+                visibility_score=0.71,
+                visible=True,
+                matcher_latency_ms=0.2,
+            )
+
+    camera = dataclasses.replace(_config().cameras[0], detector_mode="bit_match")
+    target = monitoring._BitMatchTarget("A01", 4, FakeMatcher())
+    worker = monitoring.CameraWorker(
+        camera,
+        None,
+        bit_match_targets=(target,),
+        visibility_cycle_callback=lambda *_args: emitted.append(_args),
+    )
+
+    snapshot = worker._process_one_frame(
+        None,
+        np.zeros((100, 200, 3), dtype=np.uint8),
+        1.0,
+        1,
+        15.0,
+        1.0,
+        connection_generation=0,
+    )
+
+    assert snapshot is not None
+    assert snapshot.detected[0]["slot_id"] == "A01"
+    assert snapshot.detected[0]["tag_visibility_percent"] == 71.0
+    assert snapshot.detected[0]["confidence_percent"] == 71.0
+    assert snapshot.detected[0]["readable_percent"] == pytest.approx(78.0)
+    assert emitted[0][1][0].result.visible
+    assert worker.performance()["detection_mode"] == "bit_match"
+
+
+def test_bit_match_without_reference_keeps_explicit_runtime_mode() -> None:
+    config = _config()
+    camera = dataclasses.replace(config.cameras[0], detector_mode="bit_match")
+    config = dataclasses.replace(config, cameras=(camera,))
+
+    targets = monitoring._bit_match_targets(config, camera)
+    worker = monitoring.CameraWorker(camera, None, bit_match_targets=targets)
+
+    assert targets == ()
+    assert worker.performance()["detection_mode"] == "bit_match"
+
+
+def test_geometry_alarm_never_changes_visible_bit_evidence() -> None:
+    emitted = []
+
+    class FakeMatcher:
+        normalized_corners = np.asarray(
+            [[0.1, 0.3], [0.3, 0.3], [0.3, 0.1], [0.1, 0.1]], dtype=np.float32
+        )
+        aligned_normalized_corners = tuple(tuple(point) for point in normalized_corners)
+
+        def match(self, _frame: np.ndarray) -> TagVisibilityResult:
+            return TagVisibilityResult(
+                expected_tag_id=4,
+                total_bits=36,
+                readable_bits=30,
+                matched_bits=24,
+                mismatched_bits=1,
+                unknown_bits=6,
+                coverage_ratio=30 / 36,
+                match_ratio=24 / 30,
+                visibility_score=0.7,
+                visible=True,
+                matcher_latency_ms=0.2,
+            )
+
+    class FakeGeometryDetector:
+        def detect(self, packet):
+            return [
+                TagDetection(
+                    family="tagStandard41h12",
+                    tag_id=4,
+                    corners_px=np.asarray(
+                        [[80, 30], [120, 30], [120, 10], [80, 10]], dtype=np.float64
+                    ),
+                    center_px=np.asarray([100, 20], dtype=np.float64),
+                    hamming=0,
+                    decision_margin=80.0,
+                    captured_at_s=packet.captured_at_s,
+                )
+            ]
+
+    camera = dataclasses.replace(_config().cameras[0], detector_mode="bit_match")
+    guard = GeometryGuard(
+        ((0.1, 0.3), (0.3, 0.3), (0.3, 0.1), (0.1, 0.1)),
+        (0.0, 0.0, 1.0, 1.0),
+    )
+    worker = monitoring.CameraWorker(
+        camera,
+        None,
+        bit_match_targets=(monitoring._BitMatchTarget("A01", 4, FakeMatcher(), guard),),
+        visibility_cycle_callback=lambda *_args: emitted.append(_args),
+    )
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+
+    snapshots = [
+        worker._process_one_frame(
+            FakeGeometryDetector(),
+            frame,
+            float(sequence),
+            sequence,
+            15.0,
+            float(sequence) * 1.1,
+            connection_generation=0,
+        )
+        for sequence in range(1, 4)
+    ]
+
+    assert snapshots[-1].detected[0]["geometry"]["status"] == "CHANGED"
+    assert snapshots[-1].detected[0]["visible"] is True
+    assert all(event[1][0].result.visible for event in emitted)
+
+
+def test_geometry_detector_failure_is_diagnostic_only() -> None:
+    class FakeMatcher:
+        normalized_corners = np.asarray(
+            [[0.1, 0.3], [0.3, 0.3], [0.3, 0.1], [0.1, 0.1]], dtype=np.float32
+        )
+
+        def match(self, _frame: np.ndarray) -> TagVisibilityResult:
+            return TagVisibilityResult(
+                4, 36, 30, 24, 1, 6, 30 / 36, 24 / 30, 0.7, True, 0.2
+            )
+
+    class FailingDetector:
+        def detect(self, _packet):
+            raise RuntimeError("diagnostic failure")
+
+    camera = dataclasses.replace(_config().cameras[0], detector_mode="bit_match")
+    guard = GeometryGuard(
+        ((0.1, 0.3), (0.3, 0.3), (0.3, 0.1), (0.1, 0.1)),
+        (0.0, 0.0, 1.0, 1.0),
+    )
+    worker = monitoring.CameraWorker(
+        camera,
+        None,
+        bit_match_targets=(monitoring._BitMatchTarget("A01", 4, FakeMatcher(), guard),),
+    )
+
+    snapshot = worker._process_one_frame(
+        FailingDetector(),
+        np.zeros((100, 200, 3), dtype=np.uint8),
+        1.0,
+        1,
+        15.0,
+        1.0,
+        connection_generation=0,
+    )
+
+    assert snapshot is not None
+    assert snapshot.detected[0]["visible"] is True
+    assert snapshot.detected[0]["geometry"]["observed_status"] == "UNVERIFIABLE"
+    assert snapshot.consecutive_processing_failures == 0
+
+
+def test_pending_manual_target_activates_only_after_stable_clean_geometry() -> None:
+    emitted = []
+
+    class FakeMatcher:
+        normalized_corners = np.asarray(
+            [[0.1, 0.3], [0.3, 0.3], [0.3, 0.1], [0.1, 0.1]], dtype=np.float32
+        )
+
+        def match(self, _frame: np.ndarray) -> TagVisibilityResult:
+            return TagVisibilityResult(
+                4, 41, 41, 41, 0, 0, 1.0, 1.0, 1.0, True, 0.1
+            )
+
+    class CleanGeometryDetector:
+        def detect(self, packet):
+            return [
+                TagDetection(
+                    family="tagStandard41h12",
+                    tag_id=4,
+                    corners_px=np.asarray(
+                        [[20, 30], [60, 30], [60, 10], [20, 10]], dtype=np.float64
+                    ),
+                    center_px=np.asarray([40, 20], dtype=np.float64),
+                    hamming=0,
+                    decision_margin=90.0,
+                    captured_at_s=packet.captured_at_s,
+                )
+            ]
+
+    camera = dataclasses.replace(_config().cameras[0], detector_mode="bit_match")
+    guard = GeometryGuard(
+        ((0.1, 0.3), (0.3, 0.3), (0.3, 0.1), (0.1, 0.1)),
+        (0.0, 0.0, 1.0, 1.0),
+    )
+    target = monitoring._BitMatchTarget(
+        "A01",
+        4,
+        FakeMatcher(),
+        guard,
+        "manual",
+        "PENDING_VERIFICATION",
+    )
+    worker = monitoring.CameraWorker(
+        camera,
+        None,
+        bit_match_targets=(target,),
+        visibility_cycle_callback=lambda *_args: emitted.append(_args),
+    )
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+
+    for sequence in range(1, 6):
+        worker._process_one_frame(
+            CleanGeometryDetector(),
+            frame,
+            float(sequence),
+            sequence,
+            15.0,
+            float(sequence) * 1.1,
+            connection_generation=0,
+        )
+
+    assert emitted[0][1][0].commissioning_status == "PENDING_VERIFICATION"
+    assert emitted[-1][1][0].commissioning_status == "RUNTIME_VERIFIED"
+    assert emitted[-1][1][0].occupancy_eligible
+
+
+def test_bit_match_uses_commissioned_views_and_skips_incomplete_assignments() -> None:
+    pattern = get_expected_pattern("tagStandard41h12", 4)
+    config = monitoring.monitoring_config_from_mapping(
+        {
+            "schema_version": 2,
+            "warehouse": {
+                "family": "tagStandard41h12",
+                "rows": 1,
+                "columns": 2,
+                "start_tag_id": 4,
+            },
+            "cameras": [
+                {
+                    "id": "gate-a",
+                    "source": "rtsp://example.invalid/stream1",
+                    "detector_mode": "bit_match",
+                }
+            ],
+            "slots": [
+                {
+                    "id": "A01",
+                    "row": 1,
+                    "column": 1,
+                    "tag_id": 4,
+                    "views": [
+                        {
+                            "camera_id": "gate-a",
+                            "roi_x": 0.1,
+                            "roi_y": 0.1,
+                            "roi_width": 0.2,
+                            "roi_height": 0.2,
+                            "reference_version": 1,
+                            "reference_family": "tagStandard41h12",
+                            "reference_tag_id": 4,
+                            "reference_expected_bits": pattern.expected_bits,
+                            "reference_corners": [
+                                [0.12, 0.28],
+                                [0.28, 0.28],
+                                [0.28, 0.12],
+                                [0.12, 0.12],
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "id": "A02",
+                    "row": 1,
+                    "column": 2,
+                    "tag_id": 5,
+                    "views": [{"camera_id": "gate-a"}],
+                },
+            ],
+        }
+    )
+    camera = config.cameras[0]
+
+    targets = monitoring._bit_match_targets(config, camera)
+    worker = monitoring.CameraWorker(camera, None, bit_match_targets=targets)
+
+    assert [target.slot_id for target in targets] == ["A01"]
+    assert worker.performance()["detection_mode"] == "bit_match"
 
 
 def _config() -> monitoring.MonitoringConfig:
@@ -754,7 +1062,15 @@ class _LifecycleWorker:
         self.joined = False
         self.preview_clients = 0
         self._snapshot = snapshot or CameraSnapshot(None, (), None, 0.0, "starting", None)
-        self._health = health or CameraWorkerHealth(True, True, False, 0, None, time.monotonic())
+        initial_reconnect_count = int(__.get("initial_reconnect_count", 0))
+        self._health = health or CameraWorkerHealth(
+            True,
+            True,
+            False,
+            initial_reconnect_count,
+            None,
+            time.monotonic(),
+        )
 
     def start(self) -> None:
         self.started = True
@@ -813,6 +1129,7 @@ def test_starting_worker_restarts_after_grace_timeout(
 
     assert worker.stopped
     assert manager._workers["gate-a"] is not worker
+    assert manager._workers["gate-a"].health().reconnect_count == 1
 
 
 def test_health_transition_is_emitted_without_status_poll(

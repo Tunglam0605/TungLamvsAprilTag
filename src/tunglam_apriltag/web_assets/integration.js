@@ -1,7 +1,7 @@
 /**
  * Trang cấu hình đầu ra MQTT của hệ thống Vision.
  *
- * UI tạo hai topic cùng contract (`status/json` và `status/bits`). Mật khẩu
+ * UI tạo ba topic (`status/json`, `status/bits` và `alerts/json`). Mật khẩu
  * broker không được điền ngược từ server; giá trị trống khi lưu có semantics
  * giữ nguyên bí mật hiện có ở backend.
  */
@@ -13,6 +13,7 @@ export class OutputIntegration {
     this.form = document.getElementById("integrationForm");
     this.enabled = document.getElementById("integrationEnabled");
     this.interval = document.getElementById("integrationInterval");
+    this.heartbeat = document.getElementById("integrationHeartbeat");
     this.companyId = document.getElementById("integrationCompanyId");
     this.siteId = document.getElementById("integrationSiteId");
     this.warehouseId = document.getElementById("integrationWarehouseId");
@@ -21,6 +22,7 @@ export class OutputIntegration {
     this.mqttPort = document.getElementById("integrationMqttPort");
     this.mqttJsonTopic = document.getElementById("integrationMqttJsonTopic");
     this.mqttBitsTopic = document.getElementById("integrationMqttBitsTopic");
+    this.mqttAlertsTopic = document.getElementById("integrationMqttAlertsTopic");
     this.mqttUsername = document.getElementById("integrationMqttUsername");
     this.mqttPassword = document.getElementById("integrationMqttPassword");
     this.mqttQos = document.getElementById("integrationMqttQos");
@@ -61,6 +63,7 @@ export class OutputIntegration {
     const mqtt = config.mqtt || {};
     this.enabled.checked = config.enabled === true;
     this.interval.value = String(config.interval_s ?? 1.0);
+    this.heartbeat.value = String(config.heartbeat_s ?? 10.0);
     this.companyId.value = config.company_id || "";
     this.siteId.value = config.site_id || "";
     this.warehouseId.value = config.warehouse_id || "";
@@ -90,9 +93,10 @@ export class OutputIntegration {
     const company = this.companyId.value.trim() || "{company_id}";
     const site = this.siteId.value.trim() || "{site_id}";
     const warehouse = this.warehouseId.value.trim() || "{warehouse_id}";
-    const base = `warehouse/vision/${company}/${site}/${warehouse}/status`;
-    this.mqttJsonTopic.textContent = `${base}/json`;
-    this.mqttBitsTopic.textContent = `${base}/bits`;
+    const base = `warehouse/vision/${company}/${site}/${warehouse}`;
+    this.mqttJsonTopic.textContent = `${base}/status/json`;
+    this.mqttBitsTopic.textContent = `${base}/status/bits`;
+    this.mqttAlertsTopic.textContent = `${base}/alerts/json`;
   }
 
   async save(event) {
@@ -104,6 +108,7 @@ export class OutputIntegration {
         integration: {
           enabled: this.enabled.checked,
           interval_s: Number(this.interval.value),
+          heartbeat_s: Number(this.heartbeat.value),
           company_id: this.companyId.value.trim(),
           site_id: this.siteId.value.trim(),
           warehouse_id: this.warehouseId.value.trim(),

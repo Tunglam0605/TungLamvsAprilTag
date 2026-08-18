@@ -31,6 +31,54 @@ const i18n = new I18n();
 const text = (key, values) => i18n.text(key, values);
 let toastTimer = null;
 let refreshing = false;
+const confirmationDialog = document.getElementById("confirmationDialog");
+const confirmationTitle = document.getElementById("confirmationDialogTitle");
+const confirmationMessage = document.getElementById("confirmationDialogMessage");
+const confirmationCancel = document.getElementById("confirmationDialogCancel");
+const confirmationAccept = document.getElementById("confirmationDialogAccept");
+let pendingConfirmation = null;
+let confirmationReturnFocus = null;
+
+function settleConfirmation(accepted) {
+  if (!pendingConfirmation) return;
+  const resolve = pendingConfirmation;
+  const returnFocus = confirmationReturnFocus;
+  pendingConfirmation = null;
+  confirmationReturnFocus = null;
+  if (confirmationDialog.open) confirmationDialog.close();
+  resolve(accepted);
+  if (returnFocus instanceof HTMLElement && returnFocus.isConnected) {
+    returnFocus.focus({preventScroll: true});
+  }
+}
+
+/** Show a branded, keyboard-accessible replacement for the browser confirm box. */
+function confirmAction({title, message, confirmLabel, tone = "danger"}) {
+  if (pendingConfirmation) settleConfirmation(false);
+  confirmationTitle.textContent = title;
+  confirmationMessage.textContent = message;
+  confirmationCancel.textContent = text("cancelAction");
+  confirmationAccept.textContent = confirmLabel;
+  confirmationDialog.dataset.tone = tone;
+  confirmationAccept.className = `button confirmation-dialog-accept ${tone}`;
+  confirmationReturnFocus = document.activeElement;
+  const result = new Promise(resolve => {
+    pendingConfirmation = resolve;
+  });
+  confirmationDialog.showModal();
+  requestAnimationFrame(() => confirmationCancel.focus({preventScroll: true}));
+  return result;
+}
+
+confirmationCancel.addEventListener("click", () => settleConfirmation(false));
+confirmationAccept.addEventListener("click", () => settleConfirmation(true));
+confirmationDialog.addEventListener("cancel", event => {
+  event.preventDefault();
+  settleConfirmation(false);
+});
+confirmationDialog.addEventListener("click", event => {
+  if (event.target === confirmationDialog) settleConfirmation(false);
+});
 
 function toast(message) {
   const element = document.getElementById("toast");
@@ -110,6 +158,7 @@ const detail = new CameraDetail({
   fetchImage,
   text,
   toast,
+  confirmAction,
   streams,
   refreshStatus,
   navigate,

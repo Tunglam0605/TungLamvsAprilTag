@@ -5,7 +5,7 @@
  * bị giới hạn đồng thời bởi dung lượng family, ID bắt đầu và giới hạn an toàn
  * của lưới WebUI.
  */
-const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "candidate"];
+const STATE_CLASSES = ["empty", "occupied", "unknown", "fault", "misaligned", "candidate"];
 const FALLBACK_FAMILY = {
   name: "tagStandard41h12",
   id_count: 2115,
@@ -216,6 +216,7 @@ export class WarehouseView {
           state,
           warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
         );
+        this.renderCameraAssignments(cell, rowIndex + 1, columnIndex + 1);
         cell.tabIndex = 0;
         cell.role = "button";
         cell.addEventListener("click", () => this.showSlotDetail(rowIndex + 1, columnIndex + 1));
@@ -228,6 +229,38 @@ export class WarehouseView {
       });
     });
     this.overviewGrid.replaceChildren(table, this.slotDetail);
+  }
+
+  renderCameraAssignments(cell, row, column) {
+    const config = this.getConfig();
+    const slot = (config.slots || []).find(item => item.row === row && item.column === column);
+    const cameraLabels = new Map(
+      (config.cameras || []).map(camera => [camera.id, camera.label || camera.id]),
+    );
+    const cameraIds = [...new Set((slot?.views || []).map(view => view.camera_id))];
+    const assignments = document.createElement("span");
+    assignments.className = "slot-camera-assignments";
+    if (!cameraIds.length) {
+      const unassigned = document.createElement("span");
+      unassigned.className = "slot-camera-unassigned";
+      unassigned.textContent = this.text("slotNoCamera");
+      assignments.append(unassigned);
+    } else {
+      cameraIds.forEach(cameraId => {
+        const badge = document.createElement("span");
+        badge.className = "slot-camera-badge";
+        badge.textContent = cameraLabels.get(cameraId) || cameraId;
+        badge.title = cameraId;
+        assignments.append(badge);
+      });
+    }
+    assignments.setAttribute(
+      "aria-label",
+      cameraIds.length
+        ? this.text("slotObservedBy", {cameras: cameraIds.join(", ")})
+        : this.text("slotNoCamera"),
+    );
+    cell.append(assignments);
   }
 
   updateStates(warehouseStatus) {
@@ -255,6 +288,33 @@ export class WarehouseView {
     );
     const start = this.numberValue(this.start, this.text("warehouseStart"), 0, family.maximum_id);
     this.validateWarehouseRange(rows, columns, start, family);
+    const usedTagIds = new Set(
+      Object.values(overrides)
+        .map(Number)
+        .filter(value => Number.isInteger(value) && value >= 0),
+    );
+    const missingPositions = [];
+    for (let row = 1; row <= rows; row += 1) {
+      for (let column = 1; column <= columns; column += 1) {
+        if (!Object.hasOwn(overrides, `${row}:${column}`)) missingPositions.push([row, column]);
+      }
+    }
+    const sequentialFill = missingPositions.some(([row, column]) => (
+      usedTagIds.has(this.defaultId(row, column, columns, start))
+    ));
+    let nextAvailableTagId = start;
+    const generatedTagId = (row, column) => {
+      const preferred = this.defaultId(row, column, columns, start);
+      if (!sequentialFill && !usedTagIds.has(preferred)) {
+        usedTagIds.add(preferred);
+        return preferred;
+      }
+      while (usedTagIds.has(nextAvailableTagId)) nextAvailableTagId += 1;
+      const selected = nextAvailableTagId;
+      usedTagIds.add(selected);
+      nextAvailableTagId += 1;
+      return selected;
+    };
 
     const table = document.createElement("table");
     table.className = "warehouse-table";
@@ -298,9 +358,7 @@ export class WarehouseView {
         input.dataset.warehouseCell = "";
         input.dataset.row = String(rowNumber);
         input.dataset.column = String(column);
-        input.value = String(
-          overrides[key] ?? this.defaultId(rowNumber, column, columns, start),
-        );
+        input.value = String(overrides[key] ?? generatedTagId(rowNumber, column));
         input.setAttribute(
           "aria-label",
           `${this.text("row")} ${rowNumber}, ${this.text("column")} ${column}`,
@@ -417,6 +475,8 @@ export class WarehouseView {
       EMPTY: "empty",
       OCCUPIED: "occupied",
       FAULT: "fault",
+      MISALIGNED: "misaligned",
+      PENDING_VERIFICATION: "pendingVerification",
       EMPTY_CANDIDATE: "emptyCandidate",
       OCCUPIED_CANDIDATE: "occupiedCandidate",
       UNKNOWN: "unknown",

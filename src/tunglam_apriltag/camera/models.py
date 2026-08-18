@@ -70,6 +70,9 @@ class CameraConfig:
     performance_mode: str = "auto"
     detector_initial_width: int = 1280
     minimum_working_tag_edge_px: float = 14.0
+    detector_mode: str = "apriltag"
+    bit_match_visible_threshold: float = 0.5
+    bit_match_minimum_matched_bits: int = 18
 
     def accepts(self, tag_id: int) -> bool:
         """All camera workers forward every detected AprilTag to slot routing."""

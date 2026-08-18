@@ -211,7 +211,8 @@
                 <span><strong data-i18n="integrationEnabled">Enable MQTT publishing</strong></span>
               </label>
               <div class="field-grid integration-core-fields">
-                <div class="field"><label for="integrationInterval" data-i18n="integrationInterval">Publish interval (seconds)</label><input id="integrationInterval" type="number" min="0.2" max="3600" step="0.1" required></div>
+                <div class="field"><label for="integrationInterval" data-i18n="integrationInterval">Change check interval (seconds)</label><input id="integrationInterval" type="number" min="0.2" max="3600" step="0.1" required></div>
+                <div class="field"><label for="integrationHeartbeat" data-i18n="integrationHeartbeat">Heartbeat interval (seconds)</label><input id="integrationHeartbeat" type="number" min="1" max="3600" step="1" required></div>
               </div>
             </div>
 
@@ -226,6 +227,7 @@
                 <div class="field"><label for="integrationWarehouseName" data-i18n="integrationWarehouseName">Warehouse name</label><output id="integrationWarehouseName" class="mqtt-topic-preview">Kho chính</output></div>
                 <div class="field field-span-two"><label for="integrationMqttJsonTopic" data-i18n="integrationMqttJsonTopic">JSON status topic</label><output id="integrationMqttJsonTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/status/json</output></div>
                 <div class="field field-span-two"><label for="integrationMqttBitsTopic" data-i18n="integrationMqttBitsTopic">2-bit status topic</label><output id="integrationMqttBitsTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/status/bits</output></div>
+                <div class="field field-span-two"><label for="integrationMqttAlertsTopic" data-i18n="integrationMqttAlertsTopic">Alert topic</label><output id="integrationMqttAlertsTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/alerts/json</output></div>
                 <div class="field"><label for="integrationMqttUsername" data-i18n="integrationMqttUsername">Username</label><input id="integrationMqttUsername" maxlength="256" autocomplete="username"></div>
                 <div class="field"><label for="integrationMqttPassword" data-i18n="integrationMqttPassword">Password</label><input id="integrationMqttPassword" type="password" maxlength="512" autocomplete="new-password" placeholder="Write-only password"></div>
                 <div class="field"><label for="integrationMqttQos" data-i18n="integrationMqttQos">QoS</label><select id="integrationMqttQos"><option value="0" data-i18n="integrationMqttQos0">0 - Fast, no acknowledgement</option><option value="1" data-i18n="integrationMqttQos1">1 - Acknowledged delivery</option></select></div>
@@ -263,10 +265,23 @@
               </section>
 
               <section class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">
-                <h4 id="cameraPerformanceTitle">Luồng và hiệu năng</h4>
+                <h4 id="cameraPerformanceTitle" data-i18n="cameraPerformanceTitle">Nguồn hình ảnh và tối ưu xử lý</h4>
+                <div class="field-grid two-columns">
+                  <div class="field">
+                    <label for="cameraDetectorMode">Chế độ nhận diện runtime</label>
+                    <select id="cameraDetectorMode">
+                      <option value="apriltag">AprilTag chuẩn</option>
+                      <option value="bit_match">So khớp bit theo ROI đã scan</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cameraBitMatchMinimumBits" data-i18n="bitMatchMinimumBits">Số bit khớp tối thiểu</label>
+                    <input id="cameraBitMatchMinimumBits" type="number" min="1" max="64" step="1" value="18" required>
+                  </div>
+                </div>
                 <label class="switch-row setup-mode-row" for="cameraAutomaticSetup">
                   <input id="cameraAutomaticSetup" type="checkbox" checked aria-controls="cameraManualSettings" aria-expanded="false">
-                  <span><strong data-i18n="automaticSetup">Thiết lập tự động</strong></span>
+                  <span><strong data-i18n="automaticSetup">Tự động tối ưu hiệu năng</strong></span>
                 </label>
                 <div id="cameraManualSettings" class="camera-manual-settings" hidden>
                   <p class="manual-settings-intro" data-i18n="manualSetupHint">Tắt tự động để tự chọn từng thông số. Chỉ nên dùng khi cần cố định cấu hình.</p>
@@ -300,16 +315,28 @@
 
               <section id="roiSettings" class="camera-editor-section roi-settings" aria-labelledby="roiTitle">
                 <div class="roi-heading">
-                  <span id="roiTitle" data-i18n="roiTitle">Vùng làm việc</span>
+                  <span id="roiTitle" data-i18n="roiTitle">Thiết lập vị trí quan sát</span>
                   <span id="roiDirty" class="dirty-chip" hidden data-i18n="roiDirty">Chưa lưu</span>
                 </div>
                 <div class="roi-actions">
-                  <button id="roiSetup" class="button secondary" type="button" data-i18n="roiSelect">Chọn vùng</button>
-                  <button id="roiFinish" class="button primary" type="button" hidden data-i18n="roiFinishSelection">Hoàn tất chọn</button>
-                  <button id="roiReset" class="button secondary" type="button" hidden data-i18n="roiReset">Toàn ảnh</button>
-                  <button id="roiScan" class="button secondary" type="button" hidden data-i18n="roiScan">Scan</button>
+                  <button id="roiScan" class="button primary" type="button" data-i18n="roiScan">Quét tự động</button>
+                  <button id="roiSetup" class="button secondary" type="button" data-i18n="roiSelect">Vẽ ROI 4 góc</button>
+                  <button id="roiFinish" class="button primary" type="button" hidden data-i18n="roiFinishSelection">Hoàn tất</button>
+                  <button id="roiReset" class="button secondary" type="button" hidden data-i18n="roiReset">Dùng toàn ảnh</button>
                   <button id="roiDelete" class="button secondary danger" type="button" hidden data-i18n="roiDelete">Xóa ROI</button>
                 </div>
+                <div id="roiAssignmentEditor" class="roi-assignment-editor" hidden>
+                  <div class="roi-assignment-field">
+                    <label for="roiSlotAssignment" data-i18n="roiWarehousePosition">Gán ROI vào vị trí kho</label>
+                    <select id="roiSlotAssignment"></select>
+                  </div>
+                  <div class="roi-commission-actions">
+                    <button id="roiScanSelected" class="button primary roi-commission-button" type="button" data-i18n="roiScanSelected">Xác nhận mã trong ROI</button>
+                    <button id="roiManualReference" class="button secondary roi-commission-button" type="button" data-i18n="roiManualReference">Tạo tham chiếu từ 4 góc</button>
+                  </div>
+                  <p id="roiAssignmentHint" class="field-hint" data-i18n="roiWarehousePositionHint">Một vị trí chỉ được gán cho một ROI trên camera này; camera khác vẫn có thể cùng quan sát vị trí đó.</p>
+                </div>
+                <p class="field-hint roi-method-hint" data-i18n="roiMethodHint">Quét tự động khi camera nhìn thấy mã. Nếu mã đang bị hàng che, vẽ sát vị trí dự kiến của mã rồi tạo tham chiếu thủ công.</p>
               </section>
 
               <section class="camera-editor-section camera-options-section" aria-labelledby="cameraOptionsTitle">
@@ -352,6 +379,27 @@
       </main>
     </div>
   </div>
+
+  <dialog id="confirmationDialog" class="confirmation-dialog" aria-labelledby="confirmationDialogTitle" aria-describedby="confirmationDialogMessage">
+    <div class="confirmation-dialog-card">
+      <div class="confirmation-dialog-brand">
+        <img data-brand-logo src="/assets/company-logo.png" alt="AUBOT">
+      </div>
+      <div class="confirmation-dialog-content">
+        <span class="confirmation-dialog-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>
+        </span>
+        <div>
+          <h2 id="confirmationDialogTitle"></h2>
+          <p id="confirmationDialogMessage"></p>
+        </div>
+      </div>
+      <div class="confirmation-dialog-actions">
+        <button id="confirmationDialogCancel" class="button secondary" type="button"></button>
+        <button id="confirmationDialogAccept" class="button confirmation-dialog-accept" type="button"></button>
+      </div>
+    </div>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="/assets/app.js"></script>

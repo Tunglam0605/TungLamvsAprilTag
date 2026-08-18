@@ -33,6 +33,7 @@ def test_mqtt_config_round_trips_and_redacts_password(tmp_path: pathlib.Path) ->
             "integration": {
                 "enabled": True,
                 "interval_s": 2.5,
+                "heartbeat_s": 15,
                 "company_id": "aubot",
                 "site_id": "ha-noi",
                 "warehouse_id": "kho-vp",
@@ -59,6 +60,7 @@ def test_mqtt_config_round_trips_and_redacts_password(tmp_path: pathlib.Path) ->
     assert safe["company_id"] == "aubot"
     assert safe["site_id"] == "ha-noi"
     assert safe["warehouse_id"] == "kho-vp"
+    assert safe["heartbeat_s"] == 15
     assert "project_id" not in safe
     assert "payload_format" not in safe
     assert safe["mqtt"]["password"] == ""
@@ -113,6 +115,10 @@ def test_topic_uses_stable_company_site_warehouse_ids_and_payload_kind() -> None
         mqtt_topic_for("aubot", "ha-noi", "kho-vp", "bits")
         == "warehouse/vision/aubot/ha-noi/kho-vp/status/bits"
     )
+    assert (
+        mqtt_topic_for("aubot", "ha-noi", "kho-vp", "alerts")
+        == "warehouse/vision/aubot/ha-noi/kho-vp/alerts/json"
+    )
     with pytest.raises(ValueError, match="company_id"):
         mqtt_topic_for("AUBOT", "ha-noi", "kho-vp", "json")
     with pytest.raises(ValueError, match="site_id"):
@@ -151,6 +157,7 @@ def test_warehouse_display_name_change_preserves_id_and_mqtt_topics(
     expected_topics = {
         "json": "warehouse/vision/aubot/ha-noi/kho-vp/status/json",
         "bits": "warehouse/vision/aubot/ha-noi/kho-vp/status/bits",
+        "alerts": "warehouse/vision/aubot/ha-noi/kho-vp/alerts/json",
     }
     try:
         assert app.integration_config()["integration"]["mqtt"]["topics"] == expected_topics
@@ -225,6 +232,80 @@ def test_fms_payload_uses_row_major_bits_and_mqtt_identity(
             b"10101010",
             "text/plain; charset=utf-8",
         )
+    finally:
+        app.close()
+
+
+def test_alert_payload_names_camera_slot_and_exposes_misaligned_diagnostic_state(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(
+            {
+                "warehouse": {
+                    "name": "Kho VP",
+                    "rows": 1,
+                    "columns": 1,
+                    "start_tag_id": 5,
+                },
+                "integration": {
+                    "enabled": False,
+                    "company_id": "aubot",
+                    "site_id": "ha-noi",
+                    "warehouse_id": "kho-vp",
+                },
+            }
+        ),
+    )
+    app = WebUiApplication(config_path, "webui-token")
+    cameras = [
+        {
+            "id": "camera-vp",
+            "label": "Camera VP",
+            "enabled": True,
+            "state": "online",
+            "geometry_alerts": [
+                {
+                    "slot_id": "R01C01",
+                    "tag_id": 5,
+                    "status": "CHANGED",
+                    "reason": "center_shift",
+                    "center_shift_percent": 31.0,
+                    "rotation_delta_deg": 2.0,
+                    "scale_percent": 101.0,
+                    "roi_coverage_percent": 100.0,
+                }
+            ],
+        }
+    ]
+    try:
+        monkeypatch.setattr(app.manager, "status", lambda: cameras)
+        status = app.fms_output_status(cameras)
+        alert_status = app.fms_alert_status(cameras, sequence=status["sequence"])
+        web_status = app.status()
+        slot_detail = app.slot("R01C01")
+
+        assert status["states"] == ["UNKNOWN"]
+        assert status["diagnostic_states"] == ["MISALIGNED"]
+        assert status["misaligned_count"] == 1
+        assert alert_status["schema"] == "WAREHOUSE_ALERTS_V1"
+        assert alert_status["overall_status"] == "ALERT"
+        assert alert_status["misaligned_slot_count"] == 1
+        alert = alert_status["alerts"][0]
+        assert alert["type"] == "SLOT_MISALIGNED"
+        assert alert["diagnostic_state"] == "MISALIGNED"
+        assert alert["camera_id"] == "camera-vp"
+        assert alert["slot_id"] == "R01C01"
+        assert alert["slot_position"] == 1
+        assert alert["tag_id"] == 5
+        assert web_status["warehouse"]["matrix"] == [["MISALIGNED"]]
+        assert web_status["warehouse"]["summary"]["misaligned"] == 1
+        assert slot_detail is not None
+        assert slot_detail["state"] == "MISALIGNED"
+        assert slot_detail["occupancy_state"] == "UNKNOWN"
     finally:
         app.close()
 
@@ -360,6 +441,7 @@ def test_internal_integration_route_saves_only_mqtt_settings(
         assert integration["mqtt"]["topics"] == {
             "json": "warehouse/vision/aubot/ha-noi/kho-vp/status/json",
             "bits": "warehouse/vision/aubot/ha-noi/kho-vp/status/bits",
+            "alerts": "warehouse/vision/aubot/ha-noi/kho-vp/alerts/json",
         }
 
         stale_output = Request(f"{base_url}/api/v1/fms/occupancy-bits")
@@ -391,7 +473,7 @@ def test_output_publisher_sends_matching_json_and_bits_in_one_mqtt_cycle() -> No
                 connect_header, _connect_body = _read_packet(client)
                 assert connect_header == 0x10
                 client.sendall(b"\x20\x02\x00\x00")
-                for _ in range(2):
+                for _ in range(3):
                     publish_header, publish_body = _read_packet(client)
                     topic_size = int.from_bytes(publish_body[:2], "big")
                     topic_end = 2 + topic_size
@@ -429,7 +511,7 @@ def test_output_publisher_sends_matching_json_and_bits_in_one_mqtt_cycle() -> No
             mqtt_qos=1,
             mqtt_retain=True,
         ),
-        lambda: (encoded_payload, b"00011011"),
+        lambda: (encoded_payload, b"00011011", b'{"alerts":[]}'),
         lambda kind: mqtt_topic_for("aubot", "ha-noi", "kho-vp", kind),
     )
     try:
@@ -438,7 +520,7 @@ def test_output_publisher_sends_matching_json_and_bits_in_one_mqtt_cycle() -> No
         assert time.monotonic() - started_at < 0.1
         assert received_event.wait(3.0)
         assert errors == []
-        assert len(received) == 2
+        assert len(received) == 3
         by_topic = {topic: (header, payload) for header, topic, payload in received}
         json_header, json_payload = by_topic[
             "warehouse/vision/aubot/ha-noi/kho-vp/status/json"
@@ -446,22 +528,185 @@ def test_output_publisher_sends_matching_json_and_bits_in_one_mqtt_cycle() -> No
         bits_header, bits_payload = by_topic[
             "warehouse/vision/aubot/ha-noi/kho-vp/status/bits"
         ]
-        assert json_header & 0x01 == bits_header & 0x01 == 1  # retain
+        alerts_header, alerts_payload = by_topic[
+            "warehouse/vision/aubot/ha-noi/kho-vp/alerts/json"
+        ]
+        assert json_header & 0x01 == bits_header & 0x01 == alerts_header & 0x01 == 1
         assert (json_header >> 1) & 0x03 == 1  # QoS 1
         assert (bits_header >> 1) & 0x03 == 1  # QoS 1
+        assert (alerts_header >> 1) & 0x03 == 1  # QoS 1
         decoded_json = json.loads(json_payload)
         assert decoded_json == mqtt_payload
         assert bits_payload.decode("ascii") == decoded_json["state_bits"]
+        assert json.loads(alerts_payload) == {"alerts": []}
         deadline = time.monotonic() + 1.0
         while publisher.status()["published_cycles"] < 1 and time.monotonic() < deadline:
             time.sleep(0.01)
         status = publisher.status()
         assert status["published_cycles"] >= 1
-        assert status["published_messages"] >= 2
+        assert status["published_messages"] >= 3
     finally:
         publisher.close()
         listener.close()
         thread.join(timeout=2)
+
+
+def test_output_publisher_emits_alerts_only_on_change_and_reports_recovery() -> None:
+    """Periodic status must not turn one continuing alert into MQTT spam."""
+
+    state: dict[str, list[dict[str, object]]] = {"alerts": []}
+    published: list[tuple[str, bytes]] = []
+
+    def payloads() -> tuple[bytes, bytes, bytes]:
+        alerts = state["alerts"]
+        alert_payload = {
+            "schema": "WAREHOUSE_ALERTS_V1",
+            "overall_status": "ALERT" if alerts else "OK",
+            "active_alert_count": len(alerts),
+            "alerts": alerts,
+            "resolved_alert_count": 0,
+            "resolved_alerts": [],
+            # These change every cycle and must not retrigger an event.
+            "sequence": time.monotonic_ns(),
+            "generated_at": str(time.time_ns()),
+        }
+        return b"{}", b"00", json.dumps(alert_payload).encode("utf-8")
+
+    publisher = OutputPublisher(
+        OutputIntegrationConfig(enabled=True, interval_s=0.02, mqtt_host="unused"),
+        payloads,
+        lambda kind: kind,
+    )
+    publisher._publish_mqtt = (  # type: ignore[method-assign]
+        lambda _config, topic, payload: published.append((topic, payload))
+    )
+
+    def wait_for_alert_messages(count: int) -> None:
+        deadline = time.monotonic() + 2.0
+        while sum(topic == "alerts" for topic, _ in published) < count:
+            if time.monotonic() >= deadline:
+                pytest.fail(f"Timed out waiting for {count} alert messages")
+            time.sleep(0.01)
+
+    try:
+        publisher.start()
+        wait_for_alert_messages(1)  # Initial OK snapshot.
+        time.sleep(0.08)
+        assert sum(topic == "alerts" for topic, _ in published) == 1
+
+        state["alerts"] = [
+            {
+                "type": "SLOT_MISALIGNED",
+                "severity": "CRITICAL",
+                "status": "ACTIVE",
+                "camera_id": "camera-vp",
+                "slot_id": "R01C01",
+                "slot_position": 1,
+                "tag_id": 5,
+                "reason": "center_shift",
+                "center_shift_percent": 21.3,
+                "message_code": "CHECK_CAMERA_OR_TAG_POSITION",
+            }
+        ]
+        wait_for_alert_messages(2)
+        # Live measurements fluctuate but the same event remains active.
+        state["alerts"][0]["center_shift_percent"] = 22.1
+        time.sleep(0.08)
+        assert sum(topic == "alerts" for topic, _ in published) == 2
+
+        state["alerts"] = []
+        wait_for_alert_messages(3)
+        recovery = json.loads([body for topic, body in published if topic == "alerts"][-1])
+        assert recovery["overall_status"] == "OK"
+        assert recovery["alerts"] == []
+        assert recovery["resolved_alert_count"] == 1
+        assert recovery["resolved_alerts"][0] == {
+            "type": "SLOT_MISALIGNED",
+            "camera_id": "camera-vp",
+            "slot_id": "R01C01",
+            "slot_position": 1,
+            "tag_id": 5,
+            "reason": "center_shift",
+            "status": "RESOLVED",
+            "previous_severity": "CRITICAL",
+            "message_code": "ALERT_RESOLVED",
+            "message": "Cảnh báo đã được khắc phục.",
+            "resolved_at": recovery["generated_at"],
+        }
+        time.sleep(0.08)
+        assert sum(topic == "alerts" for topic, _ in published) == 3
+    finally:
+        publisher.close()
+
+
+def test_output_publisher_sends_status_on_change_and_heartbeat_only() -> None:
+    """Fast change polling must not repeatedly publish an unchanged snapshot."""
+
+    state = {"states": ["EMPTY"], "bits": "00"}
+    published: list[tuple[str, bytes]] = []
+
+    def payloads() -> tuple[bytes, bytes, bytes]:
+        status = {
+            "schema": "WAREHOUSE_STATUS_V1",
+            "states": state["states"],
+            "state_bits": state["bits"],
+            "sequence": time.monotonic_ns(),
+            "generated_at": str(time.time_ns()),
+        }
+        alerts = {
+            "schema": "WAREHOUSE_ALERTS_V1",
+            "overall_status": "OK",
+            "alerts": [],
+            "sequence": status["sequence"],
+            "generated_at": status["generated_at"],
+        }
+        return (
+            json.dumps(status).encode(),
+            state["bits"].encode(),
+            json.dumps(alerts).encode(),
+        )
+
+    publisher = OutputPublisher(
+        OutputIntegrationConfig(
+            enabled=True,
+            interval_s=0.02,
+            heartbeat_s=0.15,
+            mqtt_host="unused",
+        ),
+        payloads,
+        lambda kind: kind,
+    )
+    publisher._publish_mqtt = (  # type: ignore[method-assign]
+        lambda _config, topic, payload: published.append((topic, payload))
+    )
+
+    def count(topic: str) -> int:
+        return sum(item_topic == topic for item_topic, _ in published)
+
+    def wait_for(topic: str, expected: int) -> None:
+        deadline = time.monotonic() + 2.0
+        while count(topic) < expected:
+            if time.monotonic() >= deadline:
+                pytest.fail(f"Timed out waiting for {expected} {topic} messages")
+            time.sleep(0.005)
+
+    try:
+        publisher.start()
+        wait_for("json", 1)
+        time.sleep(0.07)
+        assert count("json") == count("bits") == 1
+
+        state["states"] = ["OCCUPIED"]
+        state["bits"] = "01"
+        wait_for("json", 2)
+        assert count("bits") == 2
+
+        # No further change: one heartbeat republishes both representations.
+        wait_for("json", 3)
+        assert count("bits") == 3
+        assert count("alerts") == 1
+    finally:
+        publisher.close()
 
 
 def _read_packet(sock: socket.socket) -> tuple[int, bytes]:

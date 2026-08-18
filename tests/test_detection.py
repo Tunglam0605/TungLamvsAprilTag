@@ -6,6 +6,8 @@ Uses synthetic or fixture images; does NOT require a real camera.
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -484,9 +486,13 @@ class TestCameraSimulated:
         class FakeOutput:
             def __init__(self, payload: bytes) -> None:
                 self._payload = payload
+                self._read = False
 
             def read(self, size: int) -> bytes:
                 assert size == len(self._payload)
+                if self._read:
+                    return b""
+                self._read = True
                 return self._payload
 
         class FakeProcess:
@@ -507,6 +513,65 @@ class TestCameraSimulated:
         assert not frame.flags.owndata
         assert not frame.flags.writeable
         assert captured_at_s is not None
+
+    def test_ffmpeg_read_watchdog_terminates_a_stalled_pipe(self) -> None:
+        """A live FFmpeg process with no bytes must return control for reconnect."""
+        released = threading.Event()
+
+        class BlockingOutput:
+            closed = False
+
+            def read(self, _size: int) -> bytes:
+                released.wait(timeout=2.0)
+                return b""
+
+            def close(self) -> None:
+                self.closed = True
+                released.set()
+
+        class StalledProcess:
+            def __init__(self) -> None:
+                self.stdout = BlockingOutput()
+                self.finished = False
+                self.terminated = 0
+                self.killed = 0
+
+            def poll(self) -> int | None:
+                return 0 if self.finished else None
+
+            def terminate(self) -> None:
+                self.terminated += 1
+
+            def wait(self, timeout: float) -> None:
+                if not self.finished:
+                    raise subprocess.TimeoutExpired("ffmpeg", timeout)
+
+            def kill(self) -> None:
+                self.killed += 1
+                self.finished = True
+                released.set()
+
+        process = StalledProcess()
+        camera = FfmpegRtspSource(
+            "rtsp://stalled.example.invalid/stream",
+            width=2,
+            height=2,
+            fps=5,
+            read_timeout_s=0.05,
+        )
+        camera._closed = False  # noqa: SLF001 - controlled lifecycle test
+        camera._process = process  # noqa: SLF001 - controlled process lifecycle test
+
+        started = time.monotonic()
+        frame, captured_at_s = camera.read()
+
+        assert frame is None
+        assert captured_at_s is None
+        assert time.monotonic() - started < 0.5
+        assert process.terminated == 1
+        assert process.killed == 1
+        assert process.stdout.closed
+        assert camera._process is None  # noqa: SLF001
 
     def test_ffmpeg_rtsp_uses_stream_resolution_when_requested_size_is_higher(
         self, monkeypatch: pytest.MonkeyPatch

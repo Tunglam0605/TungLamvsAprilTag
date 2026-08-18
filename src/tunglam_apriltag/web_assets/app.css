@@ -293,6 +293,88 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .button.danger { border-color: color-mix(in srgb, var(--danger) 62%, var(--border)); background: transparent; color: var(--danger); }
 .button.danger:hover:not(:disabled) { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .full-width { width: 100%; }
+
+.confirmation-dialog {
+  width: min(440px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 28px 80px rgba(2, 6, 23, .48);
+  overflow: hidden;
+}
+.confirmation-dialog::backdrop {
+  background: rgba(2, 6, 23, .68);
+  backdrop-filter: blur(4px);
+}
+.confirmation-dialog[open] { animation: confirmation-in .2s ease-out; }
+@keyframes confirmation-in {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+}
+.confirmation-dialog-card { padding: 0 24px 24px; }
+.confirmation-dialog-brand {
+  display: flex;
+  min-height: 72px;
+  align-items: center;
+  border-bottom: 1px solid var(--border-soft);
+}
+.confirmation-dialog-brand img {
+  display: block;
+  width: 132px;
+  height: 38px;
+  object-fit: contain;
+  object-position: left center;
+}
+:root[data-theme="light"] .confirmation-dialog-brand img {
+  background: transparent;
+  mix-blend-mode: multiply;
+}
+.confirmation-dialog-content {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding: 24px 0;
+}
+.confirmation-dialog-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+.confirmation-dialog[data-tone="primary"] .confirmation-dialog-icon {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.confirmation-dialog-icon svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+.confirmation-dialog h2 { margin: 1px 0 7px; font-size: 19px; line-height: 1.3; }
+.confirmation-dialog p { margin: 0; color: var(--muted); line-height: 1.55; }
+.confirmation-dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.confirmation-dialog-actions .button { min-height: 46px; }
+.confirmation-dialog-accept.danger {
+  border-color: var(--danger-strong);
+  background: var(--danger-strong);
+  color: #fff;
+}
+.confirmation-dialog-accept.danger:hover:not(:disabled) {
+  border-color: var(--danger-strong);
+  background: color-mix(in srgb, var(--danger-strong) 88%, #000);
+}
 /* Compatibility for a page bundle loaded before the duplicate back control was removed. */
 #cameraBackButton { display: none; }
 
@@ -613,6 +695,107 @@ body.camera-wall-expanded { overflow: hidden; }
 .camera-debug-table .camera-debug-hamming.is-clean { color: var(--accent); }
 .camera-debug-table .camera-debug-hamming.is-corrected { color: var(--warning); }
 .camera-debug-table .camera-debug-hamming.is-warning { color: var(--danger); }
+.camera-debug-table .geometry-status { font-weight: 800; white-space: nowrap; }
+.camera-debug-table .geometry-ok { color: var(--accent); }
+.camera-debug-table .geometry-suspect { color: var(--warning); }
+.camera-debug-table .geometry-changed { color: var(--danger); }
+.camera-debug-table .geometry-unverifiable,
+.camera-debug-table .geometry-unverified { color: var(--muted); }
+.matcher-debug-list { display: grid; gap: 12px; min-width: 0; }
+.matcher-debug-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-soft) 72%, transparent);
+}
+.matcher-debug-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.matcher-debug-heading h4 { margin: 0; color: var(--text); font-size: 14px; }
+.matcher-decision {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+}
+.matcher-decision.is-visible { color: var(--accent); }
+.matcher-decision.is-hidden { color: var(--danger); }
+.matcher-primary-metrics,
+.matcher-technical-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(130px, 1fr));
+  margin: 0;
+}
+.matcher-primary-metrics { border-bottom: 1px solid var(--border-soft); }
+.matcher-metric { min-width: 0; padding: 11px 14px; }
+.matcher-metric dt {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .025em;
+  text-transform: uppercase;
+}
+.matcher-metric dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font: 800 14px/1.25 "Fira Code", Consolas, monospace;
+}
+.matcher-metric small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.matcher-metric.is-good dd,
+.matcher-metric.geometry-ok dd { color: var(--accent); }
+.matcher-metric.is-warning dd,
+.matcher-metric.geometry-suspect dd { color: var(--warning); }
+.matcher-metric.geometry-changed dd { color: var(--danger); }
+.matcher-debug-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border-soft);
+}
+.matcher-metric-group { min-width: 0; padding: 12px 14px; background: var(--surface-soft); }
+.matcher-metric-group h5 { margin: 0 0 8px; color: var(--text); font-size: 12px; }
+.matcher-metric-group dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(110px, 1fr));
+  margin: 0;
+}
+.matcher-metric-group .matcher-metric { padding: 7px 0; }
+.matcher-technical-details { border-top: 1px solid var(--border-soft); }
+.matcher-technical-details summary {
+  min-height: 44px;
+  padding: 13px 14px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+.matcher-technical-details[open] summary { color: var(--text); }
+.matcher-technical-grid { border-top: 1px solid var(--border-soft); }
+@media (max-width: 760px) {
+  .matcher-primary-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .matcher-debug-groups { grid-template-columns: 1fr; }
+  .matcher-technical-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 430px) {
+  .matcher-debug-heading { align-items: flex-start; flex-direction: column; }
+  .matcher-primary-metrics,
+  .matcher-metric-group dl { grid-template-columns: 1fr; }
+}
 .camera-detail-layout.creating-camera {
   grid-template-columns: minmax(0, 860px);
   justify-content: center;
@@ -693,10 +876,18 @@ body.camera-wall-expanded { overflow: hidden; }
 }
 .camera-manual-settings .field { margin-bottom: 10px; }
 
-.roi-settings { margin: 0; padding-bottom: 12px; }
-.roi-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
-.roi-actions { display: flex; gap: 8px; }
-.roi-actions .button { flex: 1; min-height: 44px; padding: 7px 10px; font-size: 12px; }
+.roi-settings { min-width: 0; margin: 0; padding-bottom: 12px; }
+.roi-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.roi-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.roi-actions .button { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font-size: 12px; line-height: 1.25; white-space: normal; }
+.roi-assignment-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; margin-top: 12px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-soft); }
+.roi-assignment-editor[hidden] { display: none; }
+.roi-assignment-field { display: grid; gap: 7px; min-width: 0; }
+.roi-assignment-editor label { color: var(--text); font-size: 12px; font-weight: 800; line-height: 1.35; }
+.roi-assignment-editor select { display: block; width: 100%; min-width: 0; max-width: 100%; min-height: 44px; }
+.roi-commission-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.roi-assignment-editor .roi-commission-button { width: 100%; min-width: 0; min-height: 44px; white-space: normal; }
+.roi-assignment-editor .field-hint { margin: 0; padding-top: 10px; border-top: 1px solid var(--border-soft); font-size: 11px; line-height: 1.5; }
 .dirty-chip {
   padding: 2px 7px;
   border: 1px solid var(--warning);
@@ -942,10 +1133,16 @@ body.camera-wall-expanded { overflow: hidden; }
 .cell-state-content, .warehouse-state-content { display: inline-grid; min-width: 8ch; place-items: center; gap: 3px; }
 .cell-state { font-size: 8px; }
 .empty-duration { min-width: 8ch; color: currentColor; font: 700 11px/1.2 "Fira Code", Consolas, monospace; letter-spacing: 0; opacity: .85; white-space: nowrap; }
-.warehouse-status-table td { height: 70px; font-size: 12px; font-weight: 800; }
+.warehouse-status-table td { height: 82px; font-size: 12px; font-weight: 800; }
+.slot-camera-assignments { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; margin-top: 7px; }
+.slot-camera-badge, .slot-camera-unassigned { max-width: 100%; overflow: hidden; padding: 2px 6px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 999px; font: 700 9px/1.25 "Fira Code", Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.slot-camera-badge { color: var(--text); background: rgba(148, 163, 184, .12); }
+.slot-camera-unassigned { color: var(--muted); border-style: dashed; background: transparent; }
 .warehouse-table td.empty, .warehouse-status-table td.empty { border-color: var(--accent); background: rgba(16, 185, 129, .14); color: #34d399; box-shadow: var(--glow-shadow-soft); }
 .warehouse-table td.occupied, .warehouse-status-table td.occupied { border-color: #f97316; background: rgba(249, 115, 22, .12); color: #fb923c; }
 .warehouse-table td.fault, .warehouse-status-table td.fault { border-color: #ef4444; background: rgba(239, 68, 68, .14); color: #fca5a5; }
+.warehouse-table td.misaligned, .warehouse-status-table td.misaligned { border-color: #f97316; background: rgba(249, 115, 22, .2); color: #fdba74; box-shadow: inset 0 0 0 1px rgba(249, 115, 22, .35); }
+.warehouse-table td.pending-verification, .warehouse-status-table td.pending-verification { border-color: #eab308; background: rgba(234, 179, 8, .16); color: #fde047; box-shadow: inset 0 0 0 1px rgba(234, 179, 8, .28); }
 .warehouse-table td.candidate, .warehouse-status-table td.candidate { border-color: #eab308; background: rgba(234, 179, 8, .12); color: #fde047; }
 .warehouse-table td.unknown, .warehouse-status-table td.unknown { color: var(--muted); }
 .slot-detail { margin-top: 12px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; color: var(--muted); font-size: 13px; }
@@ -954,6 +1151,32 @@ body.camera-wall-expanded { overflow: hidden; }
   width: min(100%, 1120px);
   margin-inline: auto;
 }
+.camera-geometry-alert {
+  padding: 9px 12px;
+  border-block: 1px solid color-mix(in srgb, var(--warning) 55%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  color: var(--warning);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.4;
+}
+.camera-geometry-alert[hidden] { display: none; }
+.camera-geometry-alert.geometry-changed {
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: var(--danger);
+}
+.detection-overlay polygon.geometry-measured {
+  fill: none;
+  stroke-dasharray: 10 7;
+  stroke-width: 4;
+  vector-effect: non-scaling-stroke;
+}
+.detection-overlay polygon.geometry-ok { stroke: var(--accent); }
+.detection-overlay polygon.geometry-suspect { stroke: var(--warning); }
+.detection-overlay polygon.geometry-changed { stroke: var(--danger); }
+.detection-overlay polygon.geometry-unverifiable,
+.detection-overlay polygon.geometry-unverified { stroke: var(--muted); }
 .integration-form {
   width: 100%;
   max-width: none;
@@ -1234,6 +1457,11 @@ body.camera-wall-expanded { overflow: hidden; }
   .warehouse-table,
   .warehouse-status-table { min-width: 560px; }
   .toast { right: 16px; bottom: 82px; }
+  .confirmation-dialog { width: min(420px, calc(100vw - 24px)); }
+  .confirmation-dialog-card { padding: 0 18px 18px; }
+  .confirmation-dialog-brand { min-height: 64px; }
+  .confirmation-dialog-content { grid-template-columns: 42px minmax(0, 1fr); gap: 12px; padding: 20px 0; }
+  .confirmation-dialog-icon { width: 42px; height: 42px; }
   body { font-size: 16px; }
 }
 

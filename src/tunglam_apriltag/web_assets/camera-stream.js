@@ -103,6 +103,9 @@ export class CameraStreams {
 
     const frame = document.createElement("div");
     frame.className = "camera-frame";
+    const geometryAlert = document.createElement("div");
+    geometryAlert.className = "camera-geometry-alert";
+    geometryAlert.hidden = true;
     const footer = document.createElement("footer");
     footer.className = "camera-footer";
     const metadata = document.createElement("div");
@@ -115,7 +118,7 @@ export class CameraStreams {
     const actions = document.createElement("div");
     actions.className = "camera-actions";
     footer.append(metadata, actions);
-    card.append(header, frame, footer);
+    card.append(header, geometryAlert, frame, footer);
     return card;
   }
 
@@ -127,6 +130,16 @@ export class CameraStreams {
     status.textContent = this.stateLabel(camera.state);
     status.className = `status-label ${this.stateClass(camera.state)}`;
     card.classList.toggle("is-online", camera.state === "online");
+    const geometryAlert = card.querySelector(".camera-geometry-alert");
+    const geometryStatus = String(camera.geometry_status || "NOT_APPLICABLE");
+    const geometrySlots = Array.isArray(camera.geometry_alert_slots)
+      ? camera.geometry_alert_slots.join(", ")
+      : "";
+    geometryAlert.hidden = !["SUSPECT", "CHANGED"].includes(geometryStatus);
+    geometryAlert.className = `camera-geometry-alert geometry-${geometryStatus.toLowerCase()}`;
+    geometryAlert.textContent = geometryStatus === "CHANGED"
+      ? this.text("cameraGeometryChangedAlert", {slots: geometrySlots})
+      : this.text("cameraGeometrySuspectAlert", {slots: geometrySlots});
     const fps = Number(camera.fps || configured.fps).toFixed(1);
     const automatic = configured.resolution_mode !== "manual";
     const actualWidth = Number(camera.source_width || 0);

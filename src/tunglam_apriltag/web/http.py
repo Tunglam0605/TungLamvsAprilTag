@@ -400,14 +400,39 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, application.save_integration(payload))
                     return
                 camera_prefix = "/api/cameras/"
+                manual_reference_suffix = "/manual-reference"
+                if path.startswith(camera_prefix) and path.endswith(
+                    manual_reference_suffix
+                ):
+                    if not self._require_camera_authorized():
+                        return
+                    camera_id = unquote(
+                        path[len(camera_prefix) : -len(manual_reference_suffix)]
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        application.manual_camera_reference(
+                            camera_id,
+                            str(payload.get("slot_id") or ""),
+                            payload.get("tag_bounds"),
+                        ),
+                    )
+                    return
                 scan_suffix = "/scan"
                 if path.startswith(camera_prefix) and path.endswith(scan_suffix):
                     if not self._require_camera_authorized():
                         return
                     camera_id = unquote(path[len(camera_prefix) : -len(scan_suffix)])
+                    roi = payload.get("roi")
                     self._send_json(
                         HTTPStatus.OK,
-                        {"detections": application.scan_camera(camera_id)},
+                        {
+                            "detections": (
+                                application.scan_camera(camera_id, roi)
+                                if roi is not None
+                                else application.scan_camera(camera_id)
+                            )
+                        },
                     )
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

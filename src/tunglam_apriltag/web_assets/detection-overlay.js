@@ -11,6 +11,29 @@ export function detectionQuality(hammingValue) {
   return {className: "quality-warning", hamming};
 }
 
+function evidenceQuality(detection) {
+  if (detection.tag_visibility_percent === undefined) {
+    const quality = detectionQuality(detection.hamming);
+    return {
+      className: quality.className,
+      description: `ID ${detection.id}, Hamming ${quality.hamming}`,
+    };
+  }
+  const confidence = Math.max(0, Math.min(
+    100,
+    Number(detection.confidence_percent ?? detection.tag_visibility_percent) || 0,
+  ));
+  const className = !detection.visible
+    ? "quality-warning"
+    : confidence >= 75
+      ? "quality-clean"
+      : "quality-corrected";
+  return {
+    className,
+    description: `ID ${detection.id}, điểm chất lượng mẫu ${confidence.toFixed(1)}%`,
+  };
+}
+
 /** Thay lớp SVG hiện tại bằng lớp phủ mới từ payload debug của camera. */
 export function renderDetectionOverlay(frame, debugData) {
   if (!frame) return;
@@ -45,15 +68,29 @@ export function renderDetectionOverlay(frame, debugData) {
   overlay.style.top = `${imageBounds.top - frameBounds.top}px`;
   detections.forEach(detection => {
     if (!Array.isArray(detection.corners_px) || detection.corners_px.length !== 4) return;
-    const quality = detectionQuality(detection.hamming);
+    const quality = evidenceQuality(detection);
     const polygon = document.createElementNS(namespace, "polygon");
     polygon.classList.add(quality.className);
     polygon.setAttribute("points", detection.corners_px.map(point => point.join(",")).join(" "));
-    polygon.setAttribute("aria-label", `ID ${detection.id}, Hamming ${quality.hamming}`);
+    polygon.setAttribute("aria-label", quality.description);
     const title = document.createElementNS(namespace, "title");
-    title.textContent = `ID ${detection.id}, Hamming ${quality.hamming}`;
+    title.textContent = quality.description;
     polygon.append(title);
     overlay.append(polygon);
+    const measuredCorners = detection.geometry?.current_corners;
+    if (Array.isArray(measuredCorners) && measuredCorners.length === 4) {
+      const measured = document.createElementNS(namespace, "polygon");
+      const geometryStatus = String(detection.geometry.status || "UNVERIFIED").toLowerCase();
+      measured.classList.add("geometry-measured", `geometry-${geometryStatus}`);
+      measured.setAttribute(
+        "points",
+        measuredCorners
+          .map(point => `${Number(point[0]) * width},${Number(point[1]) * height}`)
+          .join(" "),
+      );
+      measured.setAttribute("aria-label", `Geometry ${detection.geometry.status}`);
+      overlay.append(measured);
+    }
     const xCoordinates = detection.corners_px.map(point => Number(point[0]));
     const yCoordinates = detection.corners_px.map(point => Number(point[1]));
     const left = Math.min(...xCoordinates);

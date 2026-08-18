@@ -29,6 +29,7 @@ from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.factory import make_camera_source
 from tunglam_apriltag.camera.health import FrameHealth, runtime_state
 from tunglam_apriltag.camera.models import (
+    FULL_FRAME_ROI,
     CameraConfig,
     CameraSnapshot,
     CameraWorkerHealth,
@@ -41,6 +42,12 @@ from tunglam_apriltag.detection.families import (
     tag_family_catalog,
     tag_family_info,
 )
+from tunglam_apriltag.detection.geometry_guard import GeometryAssessment, GeometryGuard
+from tunglam_apriltag.detection.partial_tag_matcher import (
+    PartialTagMatcher,
+    SlotVisibilityEvidence,
+)
+from tunglam_apriltag.detection.tag_reference import get_expected_pattern
 from tunglam_apriltag.models import FramePacket, TagDetection
 from tunglam_apriltag.output import (
     OutputIntegrationConfig,
@@ -73,6 +80,7 @@ CAMERA_RESOLUTION_PRESETS = (
 CAMERA_FPS_PRESETS = (5, 10, 15)
 AUTOMATIC_RESOLUTION = CAMERA_RESOLUTION_PRESETS[-1]
 CAMERA_PERFORMANCE_MODES = ("auto", "manual")
+CAMERA_DETECTOR_MODES = ("apriltag", "bit_match")
 DEFAULT_DETECTOR_INITIAL_WIDTH = 1280
 DEFAULT_MINIMUM_WORKING_TAG_EDGE_PX = 14.0
 
@@ -285,6 +293,9 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 "performance_mode": camera.performance_mode,
                 "detector_max_width": camera.detector_max_width,
                 "minimum_working_tag_edge_px": camera.minimum_working_tag_edge_px,
+                "detector_mode": camera.detector_mode,
+                "bit_match_visible_threshold": camera.bit_match_visible_threshold,
+                "bit_match_minimum_matched_bits": camera.bit_match_minimum_matched_bits,
                 "roi": {
                     "x": camera.roi_x,
                     "y": camera.roi_y,
@@ -318,6 +329,21 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                         "roi_width": view.roi_width,
                         "roi_height": view.roi_height,
                         "priority": view.priority,
+                        "reference_version": view.reference_version,
+                        "reference_family": view.reference_family,
+                        "reference_tag_id": view.reference_tag_id,
+                        "reference_expected_bits": view.reference_expected_bits,
+                        "reference_corners": [list(corner) for corner in view.reference_corners],
+                        "reference_source": (
+                            view.commissioning_source
+                            if view.has_bit_match_reference
+                            else None
+                        ),
+                        "reference_status": (
+                            view.commissioning_status
+                            if view.has_bit_match_reference
+                            else None
+                        ),
                     }
                     for view in slot.views
                 ],
@@ -388,6 +414,25 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
     )
     if performance_mode not in CAMERA_PERFORMANCE_MODES:
         raise ValueError("camera.performance_mode must be 'auto' or 'manual'")
+    detector_mode = _string(
+        value.get("detector_mode", "apriltag"),
+        "camera.detector_mode",
+        max_length=16,
+    )
+    if detector_mode not in CAMERA_DETECTOR_MODES:
+        raise ValueError("camera.detector_mode must be 'apriltag' or 'bit_match'")
+    bit_match_visible_threshold = _number(
+        value.get("bit_match_visible_threshold", 0.5),
+        "camera.bit_match_visible_threshold",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    bit_match_minimum_matched_bits = _integer(
+        value.get("bit_match_minimum_matched_bits", 18),
+        "camera.bit_match_minimum_matched_bits",
+        minimum=1,
+        maximum=64,
+    )
     detector_initial_width = _integer(
         value.get(
             "detector_initial_width",
@@ -467,6 +512,9 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         performance_mode=performance_mode,
         detector_initial_width=detector_initial_width,
         minimum_working_tag_edge_px=minimum_working_tag_edge_px,
+        detector_mode=detector_mode,
+        bit_match_visible_threshold=bit_match_visible_threshold,
+        bit_match_minimum_matched_bits=bit_match_minimum_matched_bits,
     )
 
 
@@ -616,8 +664,72 @@ def _slots_from_mapping(
                     priority=_integer(
                         view.get("priority", 0), "slot.view.priority", minimum=0, maximum=1000
                     ),
+                    reference_version=(
+                        None
+                        if view.get("reference_version") is None
+                        else _integer(
+                            view.get("reference_version"),
+                            "slot.view.reference_version",
+                            minimum=1,
+                            maximum=1,
+                        )
+                    ),
+                    reference_family=(
+                        None
+                        if view.get("reference_family") in (None, "")
+                        else _string(
+                            view.get("reference_family"),
+                            "slot.view.reference_family",
+                            max_length=64,
+                        )
+                    ),
+                    reference_tag_id=(
+                        None
+                        if view.get("reference_tag_id") is None
+                        else _integer(
+                            view.get("reference_tag_id"),
+                            "slot.view.reference_tag_id",
+                            minimum=0,
+                            maximum=maximum_tag_id,
+                        )
+                    ),
+                    reference_expected_bits=(
+                        None
+                        if view.get("reference_expected_bits") in (None, "")
+                        else _string(
+                            view.get("reference_expected_bits"),
+                            "slot.view.reference_expected_bits",
+                            max_length=64,
+                        )
+                    ),
+                    reference_corners=_reference_corners_from_mapping(
+                        view.get("reference_corners", [])
+                    ),
+                    reference_source=(
+                        None
+                        if view.get("reference_source") in (None, "")
+                        else _string(
+                            view.get("reference_source"),
+                            "slot.view.reference_source",
+                            max_length=16,
+                        )
+                    ),
+                    reference_status=(
+                        None
+                        if view.get("reference_status") in (None, "")
+                        else _string(
+                            view.get("reference_status"),
+                            "slot.view.reference_status",
+                            max_length=32,
+                        )
+                    ),
                 )
             )
+            if (
+                views[-1].reference_family is not None
+                and views[-1].reference_family != family
+            ):
+                raise ValueError("slot view reference family must match warehouse family")
         slots.append(
             SlotConfig(
                 slot_id=_string(item.get("id"), "slot.id", max_length=80),
@@ -665,6 +777,25 @@ def _boolean(value: Any, name: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{name} must be true or false")
     return value
+
+
+def _reference_corners_from_mapping(value: Any) -> tuple[tuple[float, float], ...]:
+    """Parse four normalized full-frame reference corners, or an empty reference."""
+    if value in (None, []):
+        return ()
+    if not isinstance(value, list) or len(value) != 4:
+        raise ValueError("slot.view.reference_corners must contain four points")
+    corners: list[tuple[float, float]] = []
+    for point in value:
+        if not isinstance(point, list) or len(point) != 2:
+            raise ValueError("slot.view.reference_corners points must be [x, y]")
+        corners.append(
+            (
+                _number(point[0], "slot.view.reference_corners.x", minimum=0.0, maximum=1.0),
+                _number(point[1], "slot.view.reference_corners.y", minimum=0.0, maximum=1.0),
+            )
+        )
+    return tuple(corners)
 
 
 def _toml_text(config: MonitoringConfig) -> str:
@@ -735,6 +866,10 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"performance_mode = {_toml_string(camera.performance_mode)}",
                 f"detector_max_width = {camera.detector_max_width}",
                 f"minimum_working_tag_edge_px = {camera.minimum_working_tag_edge_px}",
+                f"detector_mode = {_toml_string(camera.detector_mode)}",
+                f"bit_match_visible_threshold = {camera.bit_match_visible_threshold}",
+                "bit_match_minimum_matched_bits = "
+                f"{camera.bit_match_minimum_matched_bits}",
                 f"roi_x = {camera.roi_x}",
                 f"roi_y = {camera.roi_y}",
                 f"roi_width = {camera.roi_width}",
@@ -777,6 +912,22 @@ def _toml_text(config: MonitoringConfig) -> str:
                     f"priority = {view.priority}",
                 ]
             )
+            if view.has_bit_match_reference:
+                corners = ", ".join(
+                    f"[{x}, {y}]" for x, y in view.reference_corners
+                )
+                lines.extend(
+                    [
+                        f"reference_version = {view.reference_version}",
+                        f"reference_family = {_toml_string(view.reference_family or '')}",
+                        f"reference_tag_id = {view.reference_tag_id}",
+                        "reference_expected_bits = "
+                        f"{_toml_string(view.reference_expected_bits or '')}",
+                        f"reference_corners = [{corners}]",
+                        f"reference_source = {_toml_string(view.commissioning_source)}",
+                        f"reference_status = {_toml_string(view.commissioning_status)}",
+                    ]
+                )
     return "\n".join(lines) + "\n"
 
 
@@ -798,6 +949,28 @@ class _PreviewFrame:
     frame_height: int
 
 
+@dataclasses.dataclass
+class _BitMatchTarget:
+    """One cached matcher bound to a camera's configured slot view."""
+
+    slot_id: str
+    tag_id: int
+    matcher: PartialTagMatcher
+    geometry_guard: GeometryGuard | None = None
+    reference_source: str = "scan"
+    reference_status: str = "ACTIVE"
+
+    @property
+    def occupancy_eligible(self) -> bool:
+        """Return whether this view has passed commissioning verification."""
+        return self.reference_status in {"ACTIVE", "RUNTIME_VERIFIED"}
+
+    def accept_runtime_verification(self, assessment: GeometryAssessment) -> None:
+        """Activate a pending manual reference only after stable clean geometry."""
+        if self.reference_status == "PENDING_VERIFICATION" and assessment.status == "OK":
+            self.reference_status = "RUNTIME_VERIFIED"
+
+
 class CameraWorker:
     """Read and process one camera independently, always preferring the newest frame."""
 
@@ -814,26 +987,41 @@ class CameraWorker:
         frozen_difference_threshold: float = 2.0,
         frozen_detection_enabled: bool = True,
         read_timeout_s: float = 5.0,
+        initial_reconnect_count: int = 0,
         effective_detector_threads: int | None = None,
+        bit_match_targets: tuple[_BitMatchTarget, ...] = (),
+        visibility_cycle_callback: (
+            Callable[[CameraConfig, tuple[SlotVisibilityEvidence, ...], float, int], None]
+            | None
+        ) = None,
     ) -> None:
         """Create the three-thread pipeline for one immutable camera config."""
         self.config = config
         self._presence_callback = presence_callback
         self._cycle_callback = cycle_callback
+        self._visibility_cycle_callback = visibility_cycle_callback
+        self._bit_match_targets = bit_match_targets
+        # The configured detector mode is authoritative.  A bit-match camera
+        # may legitimately have zero commissioned slot views while a warehouse
+        # is being installed; silently switching it back to AprilTag makes the
+        # runtime disagree with the operator's explicit selection.
+        self._effective_detection_mode = config.detector_mode
         self._reconnect_delay_s = max(0.0, reconnect_delay_s)
         self._processing_failure_limit = max(1, processing_failure_limit)
         self._processing_retry_delay_s = max(0.0, processing_retry_delay_s)
         self._read_timeout_s = max(0.1, read_timeout_s)
-        automatic_performance = config.performance_mode == "auto"
+        automatic_performance = (
+            config.performance_mode == "auto" and self._effective_detection_mode == "apriltag"
+        )
         initial_decimate = (
             _initial_auto_quad_decimate(config, config.width)
             if automatic_performance
-            else config.quad_decimate
+            else (1.0 if self._effective_detection_mode == "bit_match" else config.quad_decimate)
         )
         initial_threads = max(
             1,
             (
-                config.threads
+                (1 if self._effective_detection_mode == "bit_match" else config.threads)
                 if not automatic_performance or effective_detector_threads is None
                 else effective_detector_threads
             ),
@@ -846,6 +1034,15 @@ class CameraWorker:
         initial_roi_height = max(1, round(config.height * config.roi_height))
         initial_detector_width = max(1, round(initial_roi_width / initial_decimate))
         initial_detector_height = max(1, round(initial_roi_height / initial_decimate))
+        if self._effective_detection_mode == "bit_match":
+            initial_detector_width = max(
+                (
+                    int(getattr(target.matcher, "canonical_size", 128))
+                    for target in bit_match_targets
+                ),
+                default=128,
+            )
+            initial_detector_height = initial_detector_width
         self._detector_thread_budget: int | None = None
         self._derived_detector_thread_budget: int | None = None
         self._allocated_detector_threads: int | None = None
@@ -857,7 +1054,7 @@ class CameraWorker:
         self._last_processing_error: str | None = None
         self._last_processed_frame_at: float | None = None
         self._started_at: float | None = None
-        self._reconnect_count = 0
+        self._reconnect_count = max(0, initial_reconnect_count)
         self._restart_requested = threading.Event()
         self._frame_health = FrameHealth(
             frozen_difference_threshold,
@@ -886,15 +1083,28 @@ class CameraWorker:
         self._detector_latency_ms: float | None = None
         self._pipeline_latency_ms: float | None = None
         self._jpeg_latency_ms: float | None = None
+        self._geometry_verifier_latency_ms: float | None = None
+        self._last_geometry_verification_at: float | None = None
+        self._next_geometry_verification_at = 0.0
         self._decode_backend: str | None = None
         self._decode_fallback_reason: str | None = None
         self._detector_backend: str | None = None
         self._effective_detector_width = initial_detector_width
         self._effective_detector_height = initial_detector_height
         self._detector_scale = 1.0 / initial_decimate
-        self._adaptive_state = "warming" if automatic_performance else "manual"
+        self._adaptive_state = (
+            "bit_match"
+            if self._effective_detection_mode == "bit_match"
+            else "warming"
+            if automatic_performance
+            else "manual"
+        )
         self._adaptive_reason = (
-            "awaiting_manager_plan" if automatic_performance else "manual_override"
+            "commissioned_reference"
+            if self._effective_detection_mode == "bit_match"
+            else "awaiting_manager_plan"
+            if automatic_performance
+            else "manual_override"
         )
         self._generation_lock = threading.RLock()
         self._frame_ready = threading.Condition()
@@ -1019,6 +1229,7 @@ class CameraWorker:
                 measured_at,
             )
             return {
+                "detection_mode": self._effective_detection_mode,
                 "capture_fps": round(capture_fps, 1),
                 "processing_fps": round(processing_fps, 1),
                 "detector_latency_ms": self._rounded_latency(self._detector_latency_ms),
@@ -1026,6 +1237,10 @@ class CameraWorker:
                 "jpeg_latency_ms": (
                     self._rounded_latency(self._jpeg_latency_ms) if preview_clients > 0 else None
                 ),
+                "geometry_verifier_latency_ms": self._rounded_latency(
+                    self._geometry_verifier_latency_ms
+                ),
+                "last_geometry_verification_at": self._last_geometry_verification_at,
                 "captured_frames": self._captured_frames,
                 "processed_frames": self._processed_frames,
                 "skipped_frames": self._skipped_frames,
@@ -1464,13 +1679,33 @@ class CameraWorker:
         detector_settings = self._detector_configuration()
         detector: object | None = None
         try:
-            try:
-                detector = self._create_detector(detector_settings)
-                self._record_detector_runtime(detector, detector_settings)
-            except Exception as exc:
-                self._handle_processing_error(exc)
-                self._restart_requested.set()
-                return
+            if self._effective_detection_mode == "apriltag":
+                try:
+                    detector = self._create_detector(detector_settings)
+                    self._record_detector_runtime(detector, detector_settings)
+                except Exception as exc:
+                    self._handle_processing_error(exc)
+                    self._restart_requested.set()
+                    return
+            else:
+                with self._performance_lock:
+                    self._detector_backend = "partial-bit-match"
+                if any(target.geometry_guard is not None for target in self._bit_match_targets):
+                    try:
+                        # Diagnostic-only detector: it measures actual corners
+                        # once per second and never emits occupancy evidence.
+                        detector = AprilTagDetector(
+                            family=self.config.family,
+                            threads=1,
+                            quad_decimate=2.0,
+                            refine_edges=True,
+                            minimum_decision_margin=self.config.minimum_decision_margin,
+                        )
+                    except Exception:
+                        LOGGER.exception(
+                            "Camera %s geometry verifier is unavailable",
+                            self.config.camera_id,
+                        )
             while not self._stop_event.is_set():
                 frame_data = self._next_frame(last_sequence)
                 if frame_data is None:
@@ -1493,7 +1728,10 @@ class CameraWorker:
                 pipeline_started = time.perf_counter()
                 try:
                     requested_settings = self._detector_configuration()
-                    if requested_settings != detector_settings:
+                    if (
+                        self._effective_detection_mode == "apriltag"
+                        and requested_settings != detector_settings
+                    ):
                         replacement = self._create_detector(requested_settings)
                         previous = detector
                         detector = replacement
@@ -1569,7 +1807,7 @@ class CameraWorker:
 
     def _process_one_frame(
         self,
-        detector: AprilTagDetector,
+        detector: AprilTagDetector | None,
         frame: np.ndarray,
         captured_at_s: float,
         sequence: int,
@@ -1583,6 +1821,19 @@ class CameraWorker:
             with self._generation_lock:
                 connection_generation = self._connection_generation
         processed_at = time.time()
+        if self._effective_detection_mode == "bit_match":
+            return self._process_bit_match_frame(
+                detector,
+                frame,
+                captured_at_s,
+                processed_at,
+                sequence,
+                fps,
+                monotonic_now,
+                connection_generation,
+            )
+        if detector is None:
+            raise RuntimeError("AprilTag detector is unavailable")
         detector_rois = self.config.detector_rois()
         multi_roi = len(detector_rois) > 1
         combined_detections: list[TagDetection] = []
@@ -1682,6 +1933,159 @@ class CameraWorker:
                     debug_detections,
                 )
             return snapshot
+
+    def _process_bit_match_frame(
+        self,
+        geometry_detector: AprilTagDetector | None,
+        frame: np.ndarray,
+        captured_at_s: float,
+        processed_at: float,
+        sequence: int,
+        fps: float,
+        monotonic_now: float,
+        connection_generation: int,
+    ) -> CameraSnapshot | None:
+        """Evaluate bit evidence and isolated low-rate geometry diagnostics."""
+        started = time.perf_counter()
+        self._verify_bit_match_geometry(
+            geometry_detector,
+            frame,
+            captured_at_s,
+            sequence,
+            monotonic_now,
+        )
+        evidence = tuple(
+            SlotVisibilityEvidence(
+                target.slot_id,
+                target.tag_id,
+                target.matcher.match(frame),
+                tuple(
+                    tuple(float(value) for value in point)
+                    for point in getattr(
+                        target.matcher,
+                        "aligned_normalized_corners",
+                        target.matcher.normalized_corners,
+                    )
+                ),
+                (
+                    target.geometry_guard.snapshot()
+                    if target.geometry_guard is not None
+                    else None
+                ),
+                target.reference_status,
+            )
+            for target in self._bit_match_targets
+        )
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        self._record_stage_latencies(latency_ms, None)
+        preview_requested = self._has_preview_clients()
+        summaries = tuple(_bit_match_summary(item) for item in evidence)
+        debug = tuple(_bit_match_debug_summary(item, frame.shape) for item in evidence)
+        with self._generation_lock:
+            if connection_generation != self._connection_generation:
+                return None
+            if self._visibility_cycle_callback is not None:
+                self._visibility_cycle_callback(
+                    self.config,
+                    evidence,
+                    monotonic_now,
+                    sequence,
+                )
+            if connection_generation != self._connection_generation:
+                return None
+            snapshot = self._update_snapshot_for_generation(
+                connection_generation,
+                detected=summaries,
+                fps=fps,
+                state="online",
+                error=None,
+                last_content_change_at=self._frame_health.last_content_change_at,
+                last_processed_frame_at=processed_at,
+                consecutive_processing_failures=0,
+                source_width=frame.shape[1],
+                source_height=frame.shape[0],
+            )
+            if snapshot is None:
+                return None
+            if preview_requested:
+                self._queue_preview_for_generation(
+                    connection_generation,
+                    frame,
+                    debug,
+                )
+            return snapshot
+
+    def _verify_bit_match_geometry(
+        self,
+        detector: AprilTagDetector | None,
+        frame: np.ndarray,
+        captured_at_s: float,
+        sequence: int,
+        monotonic_now: float,
+    ) -> None:
+        """Measure corners once per second without feeding the occupancy engine."""
+        targets = tuple(
+            target for target in self._bit_match_targets if target.geometry_guard is not None
+        )
+        if not targets or monotonic_now < self._next_geometry_verification_at:
+            return
+        self._next_geometry_verification_at = monotonic_now + 1.0
+        self._last_geometry_verification_at = time.time()
+        if detector is None:
+            for target in targets:
+                target.geometry_guard.observe_missing()
+            return
+        started = time.perf_counter()
+        try:
+            detections = detector.detect(
+                FramePacket(
+                    frame_bgr=frame,
+                    captured_at_s=captured_at_s,
+                    sequence=sequence,
+                )
+            )
+            detections_by_id: dict[int, list[TagDetection]] = {}
+            for detection in detections:
+                # Geometry alarms require a clean ID decode. A corrected ID is
+                # useful for presence but unsafe as a calibration reference.
+                if detection.hamming == 0:
+                    detections_by_id.setdefault(detection.tag_id, []).append(detection)
+            height, width = frame.shape[:2]
+            frame_scale = np.asarray([width, height], dtype=np.float64)
+            for target in targets:
+                guard = target.geometry_guard
+                candidates = detections_by_id.get(target.tag_id, ())
+                if not candidates:
+                    guard.observe_missing()
+                    continue
+                baseline_center = np.mean(guard.reference_corners * frame_scale, axis=0)
+                selected = min(
+                    candidates,
+                    key=lambda item: float(np.linalg.norm(item.center_px - baseline_center)),
+                )
+                assessment = guard.observe(
+                    selected.corners_px,
+                    frame.shape,
+                    decision_margin=selected.decision_margin,
+                    hamming=selected.hamming,
+                )
+                target.accept_runtime_verification(assessment)
+        except Exception:
+            # Fail open for the warehouse state: verifier failure cannot stop
+            # bit matching and cannot create a missing-tag observation.
+            LOGGER.exception(
+                "Camera %s geometry verification failed",
+                self.config.camera_id,
+            )
+            for target in targets:
+                target.geometry_guard.observe_missing()
+        finally:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            with self._performance_lock:
+                self._geometry_verifier_latency_ms = self._ewma(
+                    self._geometry_verifier_latency_ms,
+                    latency_ms,
+                )
 
     def _handle_processing_error(
         self,
@@ -1784,6 +2188,159 @@ def _detection_summary(detection: TagDetection) -> dict[str, Any]:
         "id": detection.tag_id,
         "margin": round(float(detection.decision_margin), 1),
     }
+
+
+def _bit_match_summary(evidence: SlotVisibilityEvidence) -> dict[str, Any]:
+    """Return compact matcher telemetry for status and overview consumers."""
+    result = evidence.result
+    return {
+        "id": evidence.tag_id,
+        "slot_id": evidence.slot_id,
+        "visible": result.visible,
+        "commissioning_status": evidence.commissioning_status,
+        "occupancy_eligible": evidence.occupancy_eligible,
+        "confidence_percent": round(result.tag_visibility_percent, 1),
+        "readable_percent": round(result.coverage_ratio * 100.0, 1),
+        # Compatibility alias retained for older WebUI/package builds.
+        "tag_visibility_percent": round(result.tag_visibility_percent, 1),
+        "total_bits": result.total_bits,
+        "readable_bits": result.readable_bits,
+        "matched_bits": result.matched_bits,
+        "required_matched_bits": result.required_matched_bits,
+        "unknown_bits": result.unknown_bits,
+        "matcher_latency_ms": round(result.matcher_latency_ms, 3),
+        "alignment_offset_x_px": round(result.alignment_offset_x_px, 1),
+        "alignment_offset_y_px": round(result.alignment_offset_y_px, 1),
+        "alignment_searched": result.alignment_searched,
+        "geometry": _geometry_summary(evidence.geometry),
+    }
+
+
+def _bit_match_debug_summary(
+    evidence: SlotVisibilityEvidence, frame_shape: tuple[int, ...]
+) -> dict[str, Any]:
+    """Expose persisted, truthful reference geometry with matcher diagnostics."""
+    result = evidence.result
+    height, width = frame_shape[:2]
+    corners_px = [
+        [round(x * width, 1), round(y * height, 1)]
+        for x, y in evidence.reference_corners
+    ]
+    return {
+        "id": evidence.tag_id,
+        "slot_id": evidence.slot_id,
+        "visible": result.visible,
+        "commissioning_status": evidence.commissioning_status,
+        "occupancy_eligible": evidence.occupancy_eligible,
+        "confidence_percent": round(result.tag_visibility_percent, 1),
+        "readable_percent": round(result.coverage_ratio * 100.0, 1),
+        # Compatibility alias retained for older WebUI/package builds.
+        "tag_visibility_percent": round(result.tag_visibility_percent, 1),
+        "total_bits": result.total_bits,
+        "coverage_ratio": round(result.coverage_ratio, 4),
+        "match_ratio": round(result.match_ratio, 4),
+        "contrast_quality": round(result.contrast_quality, 4),
+        "sharpness_quality": round(result.sharpness_quality, 4),
+        "readable_bits": result.readable_bits,
+        "matched_bits": result.matched_bits,
+        "required_matched_bits": result.required_matched_bits,
+        "mismatched_bits": result.mismatched_bits,
+        "unknown_bits": result.unknown_bits,
+        "matcher_latency_ms": round(result.matcher_latency_ms, 3),
+        "alignment_offset_x_px": round(result.alignment_offset_x_px, 1),
+        "alignment_offset_y_px": round(result.alignment_offset_y_px, 1),
+        "alignment_searched": result.alignment_searched,
+        "geometry": _geometry_summary(evidence.geometry),
+        "corners_px": corners_px,
+        "frame_width": width,
+        "frame_height": height,
+    }
+
+
+def _geometry_summary(assessment: GeometryAssessment | None) -> dict[str, Any] | None:
+    """Return diagnostics that remain explicitly separate from occupancy."""
+    if assessment is None:
+        return None
+    return {
+        "status": assessment.status,
+        "observed_status": assessment.observed_status,
+        "last_verified_status": assessment.last_verified_status,
+        "reason": assessment.reason,
+        "verified": assessment.verified,
+        "center_shift_percent": (
+            round(assessment.center_shift_ratio * 100.0, 1)
+            if assessment.center_shift_ratio is not None
+            else None
+        ),
+        "rotation_delta_deg": (
+            round(assessment.rotation_delta_deg, 1)
+            if assessment.rotation_delta_deg is not None
+            else None
+        ),
+        "scale_percent": (
+            round(assessment.scale_ratio * 100.0, 1)
+            if assessment.scale_ratio is not None
+            else None
+        ),
+        "corner_residual_percent": (
+            round(assessment.corner_residual_ratio * 100.0, 1)
+            if assessment.corner_residual_ratio is not None
+            else None
+        ),
+        "roi_coverage_percent": (
+            round(assessment.roi_coverage_ratio * 100.0, 1)
+            if assessment.roi_coverage_ratio is not None
+            else None
+        ),
+        "decision_margin": assessment.decision_margin,
+        "hamming": assessment.hamming,
+        "consecutive_samples": assessment.consecutive_samples,
+        "blocks_missing_evidence": assessment.blocks_missing_evidence,
+        "current_corners": [list(point) for point in assessment.current_corners],
+    }
+
+
+def _camera_geometry_status(
+    detections: tuple[dict[str, Any], ...],
+) -> dict[str, Any]:
+    """Aggregate slot geometry without turning diagnostics into occupancy."""
+    priority = {
+        "OK": 0,
+        "UNVERIFIED": 1,
+        "UNVERIFIABLE": 2,
+        "SUSPECT": 3,
+        "CHANGED": 4,
+    }
+    worst = "NOT_APPLICABLE"
+    worst_priority = -1
+    alert_slots: list[str] = []
+    alerts: list[dict[str, Any]] = []
+    for detection in detections:
+        geometry = detection.get("geometry")
+        if not isinstance(geometry, dict):
+            continue
+        status = str(geometry.get("status") or "UNVERIFIED")
+        status_priority = priority.get(status, 1)
+        if status_priority > worst_priority:
+            worst = status
+            worst_priority = status_priority
+        if status in {"SUSPECT", "CHANGED"}:
+            slot_id = str(detection.get("slot_id") or "")
+            if slot_id and slot_id not in alert_slots:
+                alert_slots.append(slot_id)
+            alerts.append(
+                {
+                    "slot_id": slot_id,
+                    "tag_id": detection.get("id"),
+                    "status": status,
+                    "reason": geometry.get("reason"),
+                    "center_shift_percent": geometry.get("center_shift_percent"),
+                    "rotation_delta_deg": geometry.get("rotation_delta_deg"),
+                    "scale_percent": geometry.get("scale_percent"),
+                    "roi_coverage_percent": geometry.get("roi_coverage_percent"),
+                }
+            )
+    return {"status": worst, "slots": alert_slots, "alerts": alerts}
 
 
 def _debug_detection_summary(
@@ -1893,6 +2450,97 @@ def _detector_thread_allocations(config: MonitoringConfig) -> dict[str, int]:
     return {decision.camera_id: decision.threads for decision in plan.decisions}
 
 
+def _bit_match_targets(
+    config: MonitoringConfig, camera: CameraConfig
+) -> tuple[_BitMatchTarget, ...]:
+    """Build matchers for commissioned views without changing the selected mode.
+
+    Slot-to-camera assignment is many-to-many.  Views without a commissioned
+    reference remain unobserved by this camera until setup is completed; other
+    complete views continue to run in bit-match mode.
+    """
+    if camera.detector_mode != "bit_match":
+        return ()
+    assigned = tuple(
+        (slot, view)
+        for slot in config.slots
+        if slot.enabled
+        for view in slot.views
+        if view.camera_id == camera.camera_id
+    )
+    commissioned = tuple(
+        (slot, view) for slot, view in assigned if view.has_bit_match_reference
+    )
+    if len(commissioned) != len(assigned):
+        LOGGER.warning(
+            "Camera %s is using bit_match with %d/%d commissioned slot references",
+            camera.camera_id,
+            len(commissioned),
+            len(assigned),
+        )
+    targets: list[_BitMatchTarget] = []
+    for slot, view in commissioned:
+        try:
+            pattern = get_expected_pattern(view.reference_family or camera.family, slot.tag_id)
+            if (
+                view.reference_family != camera.family
+                or view.reference_tag_id != slot.tag_id
+                or view.reference_expected_bits != pattern.expected_bits
+            ):
+                raise ValueError(f"stale matcher reference for slot {slot.slot_id}")
+            targets.append(
+                _BitMatchTarget(
+                    slot.slot_id,
+                    slot.tag_id,
+                    PartialTagMatcher(
+                        pattern,
+                        view.reference_corners,
+                        normalized_roi=(
+                            view.roi_x,
+                            view.roi_y,
+                            view.roi_width,
+                            view.roi_height,
+                        ),
+                        visible_threshold=camera.bit_match_visible_threshold,
+                        minimum_matched_bits=camera.bit_match_minimum_matched_bits,
+                    ),
+                    GeometryGuard(
+                        view.reference_corners,
+                        (
+                            view.roi_x,
+                            view.roi_y,
+                            view.roi_width,
+                            view.roi_height,
+                        ),
+                    ),
+                    view.commissioning_source,
+                    view.commissioning_status,
+                )
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            LOGGER.warning(
+                "Camera %s ignored invalid bit_match reference for slot %s (%s)",
+                camera.camera_id,
+                slot.slot_id,
+                exc,
+            )
+    return tuple(targets)
+
+
+def _camera_slot_view_signature(
+    config: MonitoringConfig,
+    camera_id: str,
+) -> tuple[tuple[str, int, SlotCameraView], ...]:
+    """Return only slot-view data that can change one camera's bit matcher."""
+    return tuple(
+        (slot.slot_id, slot.tag_id, view)
+        for slot in config.slots
+        if slot.enabled
+        for view in slot.views
+        if view.camera_id == camera_id
+    )
+
+
 class CameraMonitorManager:
     """Own active camera workers and apply configuration changes independently."""
 
@@ -1905,6 +2553,10 @@ class CameraMonitorManager:
         health_transition_callback: (
             Callable[[str, str | None, str, str | None, float], None] | None
         ) = None,
+        visibility_cycle_callback: (
+            Callable[[CameraConfig, tuple[SlotVisibilityEvidence, ...], float, int], None]
+            | None
+        ) = None,
     ) -> None:
         """Initialize worker ownership, supervision and adaptive planning."""
         self._lock = threading.RLock()
@@ -1912,6 +2564,7 @@ class CameraMonitorManager:
         self._presence_callback = presence_callback
         self._cycle_callback = cycle_callback
         self._health_transition_callback = health_transition_callback
+        self._visibility_cycle_callback = visibility_cycle_callback
         self._health_states: dict[str, str] = {}
         self._workers: dict[str, CameraWorker] = {}
         # Browser preview connections outlive a worker restart.  Keep their
@@ -1951,6 +2604,8 @@ class CameraMonitorManager:
                         frozen_detection_enabled=self._config.camera_frozen_after_s > 0.0,
                         read_timeout_s=self._config.camera_read_timeout_s,
                         effective_detector_threads=detector_threads[camera.camera_id],
+                        bit_match_targets=_bit_match_targets(self._config, camera),
+                        visibility_cycle_callback=self._visibility_cycle_callback,
                     )
                     self._workers[camera.camera_id] = worker
                     created_workers.append(worker)
@@ -1971,8 +2626,6 @@ class CameraMonitorManager:
     def replace_config(self, config: MonitoringConfig) -> None:
         """Apply camera changes without interrupting unchanged workers."""
         with self._lock:
-            old_detector_threads = _detector_thread_allocations(self._config)
-            new_detector_threads = _detector_thread_allocations(config)
             enabled_cameras = {
                 camera.camera_id: camera for camera in config.cameras if camera.enabled
             }
@@ -1994,8 +2647,11 @@ class CameraMonitorManager:
                     not worker_settings_changed
                     and camera_id in enabled_cameras
                     and worker.config == enabled_cameras[camera_id]
-                    and old_detector_threads.get(camera_id)
-                    == new_detector_threads.get(camera_id)
+                    and not (
+                        enabled_cameras[camera_id].detector_mode == "bit_match"
+                        and _camera_slot_view_signature(config, camera_id)
+                        != _camera_slot_view_signature(self._config, camera_id)
+                    )
                 )
             }
             workers_to_stop = tuple(
@@ -2047,6 +2703,20 @@ class CameraMonitorManager:
             workers = dict(self._workers)
         result = []
         for camera_id, camera_config in config_by_id.items():
+            assigned_views = tuple(
+                view
+                for slot in monitoring_config.slots
+                if slot.enabled
+                for view in slot.views
+                if view.camera_id == camera_id
+            )
+            commissioned_views = sum(
+                view.has_bit_match_reference for view in assigned_views
+            )
+            pending_views = sum(
+                view.commissioning_status == "PENDING_VERIFICATION"
+                for view in assigned_views
+            )
             worker = workers.get(camera_id)
             snapshot = (
                 worker.snapshot()
@@ -2062,6 +2732,7 @@ class CameraMonitorManager:
             )
             health = self._worker_health(worker)
             performance = self._worker_performance(worker, camera_config)
+            geometry = _camera_geometry_status(snapshot.detected)
             result.append(
                 {
                     "id": camera_config.camera_id,
@@ -2069,6 +2740,11 @@ class CameraMonitorManager:
                     "zone": camera_config.zone,
                     "enabled": camera_config.enabled,
                     "tag_ids": list(camera_config.tag_ids),
+                    "configured_detection_mode": camera_config.detector_mode,
+                    "assigned_slot_count": len(assigned_views),
+                    "commissioned_slot_count": commissioned_views,
+                    "pending_verification_slot_count": pending_views,
+                    "uncommissioned_slot_count": len(assigned_views) - commissioned_views,
                     "state": self._runtime_state(snapshot, health, monitoring_config),
                     "error": snapshot.error,
                     "fps": round(snapshot.fps, 1),
@@ -2090,6 +2766,9 @@ class CameraMonitorManager:
                     ),
                     **performance,
                     "detections": list(snapshot.detected),
+                    "geometry_status": geometry["status"],
+                    "geometry_alert_slots": geometry["slots"],
+                    "geometry_alerts": geometry["alerts"],
                     "overlay": {
                         "frame_width": snapshot.frame_width,
                         "frame_height": snapshot.frame_height,
@@ -2128,6 +2807,8 @@ class CameraMonitorManager:
                 continue
             snapshot = snapshot_for_worker()
             performance = performance_for_worker()
+            if performance.get("detection_mode", "apriltag") != "apriltag":
+                continue
             profiles.append(
                 CameraPerformanceProfile(
                     camera_id=camera_id,
@@ -2152,6 +2833,7 @@ class CameraMonitorManager:
                 )
             )
         if not profiles:
+            self._last_performance_plan_at = time.monotonic()
             return
         try:
             plan = self._performance_controller.plan(profiles)
@@ -2231,6 +2913,8 @@ class CameraMonitorManager:
 
     def _restart_worker(self, camera_id: str, old_worker: CameraWorker) -> None:
         """Replace one unhealthy worker while preserving preview subscriptions."""
+        old_health = self._worker_health(old_worker)
+        reconnect_count = (old_health.reconnect_count if old_health is not None else 0) + 1
         with self._lock:
             if self._workers.get(camera_id) is not old_worker:
                 return
@@ -2256,7 +2940,10 @@ class CameraMonitorManager:
                 frozen_difference_threshold=config.camera_frozen_difference_threshold,
                 frozen_detection_enabled=config.camera_frozen_after_s > 0.0,
                 read_timeout_s=config.camera_read_timeout_s,
+                initial_reconnect_count=reconnect_count,
                 effective_detector_threads=_detector_thread_allocations(config)[camera_id],
+                bit_match_targets=_bit_match_targets(config, camera),
+                visibility_cycle_callback=self._visibility_cycle_callback,
             )
             # A stream handler can disconnect while the old worker is stopping.
             # Read the manager-owned count only when attaching the replacement.
@@ -2278,6 +2965,7 @@ class CameraMonitorManager:
         if callable(get_performance):
             return get_performance()
         return {
+            "detection_mode": config.detector_mode,
             "capture_fps": 0.0,
             "processing_fps": 0.0,
             "detector_latency_ms": None,
@@ -2316,12 +3004,17 @@ class CameraMonitorManager:
             worker = self._workers.get(camera_id)
         return worker.snapshot() if worker is not None else None
 
-    def scan_camera(self, camera_id: str) -> list[dict[str, Any]]:
-        """One-shot full-frame scan: return tag centres/corners for ROI setup.
+    def scan_camera(
+        self,
+        camera_id: str,
+        roi: ROIRegion | None = None,
+    ) -> list[dict[str, Any]]:
+        """One-shot scan: return full-frame tag geometry for ROI setup.
 
         Opens a temporary FFmpeg source at the camera's configured resolution,
         reads a fresh frame, and runs the detector at full quality (decimate
-        1.0) so the WebUI can propose tight detector ROIs around each tag.
+        1.0).  A selected ROI is cropped before detection so a manually drawn
+        region can be commissioned without replacing the user's rectangle.
         """
         with self._lock:
             camera = next(
@@ -2355,22 +3048,40 @@ class CameraMonitorManager:
                     frame, _at = source.read()
                     if frame is None:
                         continue
-                    packed = FramePacket(frame, time.monotonic(), 0)
-                    detections = detector.detect(packed)
                     height, width = frame.shape[:2]
-                    return [
-                        {
-                            "tag_id": det.tag_id,
-                            "center": [
-                                float(det.center_px[0]) / max(1, width),
-                                float(det.center_px[1]) / max(1, height),
-                            ],
-                            "width": width,
-                            "height": height,
-                            "margin": round(float(det.decision_margin), 1),
-                        }
-                        for det in detections
+                    region = roi or FULL_FRAME_ROI
+                    x0, y0, x1, y1 = region.bounds(frame.shape)
+                    patch = frame[y0:y1, x0:x1]
+                    packed = FramePacket(patch, time.monotonic(), 0)
+                    detections = [
+                        _translate_detection(detection, x0, y0)
+                        for detection in detector.detect(packed)
                     ]
+                    output: list[dict[str, Any]] = []
+                    for det in detections:
+                        pattern = get_expected_pattern(camera.family, det.tag_id)
+                        output.append(
+                            {
+                                "tag_id": det.tag_id,
+                                "family": camera.family,
+                                "center": [
+                                    float(det.center_px[0]) / max(1, width),
+                                    float(det.center_px[1]) / max(1, height),
+                                ],
+                                "corners": [
+                                    [float(x) / max(1, width), float(y) / max(1, height)]
+                                    for x, y in det.corners_px.tolist()
+                                ],
+                                "expected_bits": pattern.expected_bits,
+                                "total_bits": pattern.total_bits,
+                                "total_width": pattern.total_width,
+                                "width_at_border": pattern.width_at_border,
+                                "width": width,
+                                "height": height,
+                                "margin": round(float(det.decision_margin), 1),
+                            }
+                        )
+                    return output
             return []
         finally:
             _close_detector(detector)

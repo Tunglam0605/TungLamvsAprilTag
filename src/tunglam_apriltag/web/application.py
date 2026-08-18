@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import threading
 import time
 from pathlib import Path
@@ -20,6 +21,9 @@ from tunglam_apriltag.camera.manager import (
     monitoring_config_to_mapping,
     save_monitoring_config,
 )
+from tunglam_apriltag.camera.models import ROIRegion
+from tunglam_apriltag.detection.partial_tag_matcher import SlotVisibilityEvidence
+from tunglam_apriltag.detection.tag_reference import get_expected_pattern
 from tunglam_apriltag.models import TagDetection
 from tunglam_apriltag.output import (
     OutputPublisher,
@@ -37,6 +41,58 @@ from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
     """Return the warehouse grid IDs accepted by the legacy presence index."""
     return config.warehouse.tag_ids()
+
+
+def _ordered_manual_corners(value: object) -> list[list[float]]:
+    """Validate and order an operator quad as BL, BR, TR, TL for AprilTag."""
+
+    if not isinstance(value, list) or len(value) != 4:
+        raise ValueError("Tag boundary corners must contain four [x, y] points")
+    points: list[tuple[float, float]] = []
+    for raw_point in value:
+        if not isinstance(raw_point, list) or len(raw_point) != 2:
+            raise ValueError("Tag boundary corners must contain four [x, y] points")
+        try:
+            point = (float(raw_point[0]), float(raw_point[1]))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Tag boundary corner coordinates must be numbers") from exc
+        if not all(math.isfinite(coordinate) and 0.0 <= coordinate <= 1.0 for coordinate in point):
+            raise ValueError("Tag boundary corners must stay inside the source frame")
+        points.append(point)
+    if len(set(points)) != 4:
+        raise ValueError("Tag boundary corners must be four distinct points")
+
+    center_x = sum(point[0] for point in points) / 4.0
+    center_y = sum(point[1] for point in points) / 4.0
+    around = sorted(points, key=lambda point: math.atan2(point[1] - center_y, point[0] - center_x))
+    bottom_left_index = max(
+        range(4),
+        key=lambda index: around[index][1] - around[index][0],
+    )
+    ordered = [around[(bottom_left_index - offset) % 4] for offset in range(4)]
+    crosses = []
+    for index in range(4):
+        first = ordered[index]
+        second = ordered[(index + 1) % 4]
+        third = ordered[(index + 2) % 4]
+        crosses.append(
+            (second[0] - first[0]) * (third[1] - second[1])
+            - (second[1] - first[1]) * (third[0] - second[0])
+        )
+    if any(abs(cross) < 1e-7 for cross in crosses) or not (
+        all(cross > 0 for cross in crosses) or all(cross < 0 for cross in crosses)
+    ):
+        raise ValueError("Tag boundary corners must form a convex quadrilateral")
+    area = abs(
+        sum(
+            ordered[index][0] * ordered[(index + 1) % 4][1]
+            - ordered[(index + 1) % 4][0] * ordered[index][1]
+            for index in range(4)
+        )
+    ) / 2.0
+    if area < 0.0001:
+        raise ValueError("Tag boundary quadrilateral is too small")
+    return [[x, y] for x, y in ordered]
 
 
 def _slot_registry(config: MonitoringConfig) -> SlotRegistry:
@@ -90,11 +146,19 @@ class WebUiApplication:
             camera.camera_id: "starting" if camera.enabled else "disabled"
             for camera in config.cameras
         }
+        self._camera_detector_modes = {
+            camera.camera_id: camera.detector_mode for camera in config.cameras
+        }
+        self._runtime_verified_views: set[tuple[str, str]] = set()
+        # A configured assignment becomes an observation voter only after this
+        # camera has proved it can actually see the slot's expected Tag ID.
+        self._runtime_seen_views: set[tuple[str, str]] = set()
         self.manager = CameraMonitorManager(
             config,
             presence_callback=self._record_presence,
             cycle_callback=self._record_cycle,
             health_transition_callback=self._record_health_transition,
+            visibility_cycle_callback=self._record_visibility_cycle,
         )
         self._output_sequence_lock = threading.Lock()
         self._output_sequence = 0
@@ -196,7 +260,7 @@ class WebUiApplication:
         integration["warehouse_name"] = self.manager.config.warehouse.name
         try:
             integration["mqtt"]["topics"] = {
-                kind: self._output_topic(kind) for kind in ("json", "bits")
+                kind: self._output_topic(kind) for kind in ("json", "bits", "alerts")
             }
         except ValueError:
             integration["mqtt"]["topics"] = {}
@@ -225,7 +289,10 @@ class WebUiApplication:
         self._output_publisher.update_config(candidate)
         return self.integration_config()
 
-    def fms_output_status(self) -> dict[str, Any]:
+    def fms_output_status(
+        self,
+        cameras: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """Return the MQTT v2, row-major, two-bit state contract for FMS."""
         with self._warehouse_runtime_lock:
             runtime = self._warehouse_runtime
@@ -248,6 +315,18 @@ class WebUiApplication:
             # on evidence that has not completed the confirmation policy.
             states.append(raw_state if raw_state in state_code_by_name else "UNKNOWN")
         state_bits = "".join(state_code_by_name[state] for state in states)
+        if cameras is None:
+            cameras = self.manager.status()
+        misaligned_slots = _misaligned_slot_ids(cameras)
+        pending_slots = self._pending_commissioning_slot_ids()
+        diagnostic_states = [
+            "MISALIGNED"
+            if slot.slot_id in misaligned_slots
+            else "PENDING_VERIFICATION"
+            if slot.slot_id in pending_slots
+            else state
+            for slot, state in zip(runtime.registry.slots, states)
+        ]
         with self._output_sequence_lock:
             self._output_sequence += 1
             sequence = self._output_sequence
@@ -267,30 +346,166 @@ class WebUiApplication:
             "order": "left_to_right_top_to_bottom",
             "state_bits": state_bits,
             "states": states,
+            "diagnostic_states": diagnostic_states,
             "occupied_count": states.count("OCCUPIED"),
             "empty_count": states.count("EMPTY"),
             "unknown_count": states.count("UNKNOWN"),
             "fault_count": states.count("FAULT"),
+            "misaligned_count": diagnostic_states.count("MISALIGNED"),
+            "pending_verification_count": diagnostic_states.count(
+                "PENDING_VERIFICATION"
+            ),
             "sequence": sequence,
             "layout_version": layout_version,
             "generated_at": _utc(),
         }
 
-    def _output_payloads(self) -> tuple[bytes, bytes]:
-        """Encode one snapshot for both MQTT topics without advancing it twice."""
+    def fms_alert_status(
+        self,
+        cameras: list[dict[str, Any]] | None = None,
+        *,
+        sequence: int | None = None,
+    ) -> dict[str, Any]:
+        """Return retained machine-readable camera and slot diagnostics."""
+        if cameras is None:
+            cameras = self.manager.status()
+        with self._warehouse_runtime_lock:
+            registry = self._warehouse_runtime.registry
+        slot_by_id = {slot.slot_id: slot for slot in registry.slots}
+        position_by_id = {
+            slot.slot_id: index for index, slot in enumerate(registry.slots, start=1)
+        }
+        alerts: list[dict[str, Any]] = []
+        camera_problem_details = {
+            "error": ("CAMERA_RUNTIME_ERROR", "Camera gặp lỗi xử lý."),
+            "stale": ("CAMERA_VIDEO_STALE", "Camera không còn cung cấp khung hình mới."),
+            "frozen": ("CAMERA_VIDEO_FROZEN", "Hình ảnh camera đang bị đứng."),
+            "processing_stale": (
+                "CAMERA_PROCESSING_STALE",
+                "Luồng xử lý nhận diện của camera không còn cập nhật.",
+            ),
+            "stopped": ("CAMERA_STOPPED", "Camera đã dừng ngoài dự kiến."),
+            "offline": ("CAMERA_OFFLINE", "Không kết nối được camera."),
+        }
+        for camera in cameras:
+            camera_id = str(camera.get("id") or "")
+            camera_label = str(camera.get("label") or camera_id)
+            state = str(camera.get("state") or "offline")
+            if camera.get("enabled") and state in {
+                "error",
+                "stale",
+                "frozen",
+                "processing_stale",
+                "stopped",
+                "offline",
+            }:
+                message_code, message = camera_problem_details[state]
+                alerts.append(
+                    {
+                        "type": "CAMERA_UNAVAILABLE",
+                        "severity": "CRITICAL",
+                        "status": "ACTIVE",
+                        "camera_id": camera_id,
+                        "camera_label": camera_label,
+                        "camera_state": state.upper(),
+                        "reason": state.upper(),
+                        "message_code": message_code,
+                        "message": message,
+                    }
+                )
+            for geometry in camera.get("geometry_alerts", []):
+                if not isinstance(geometry, dict):
+                    continue
+                geometry_status = str(geometry.get("status") or "SUSPECT")
+                slot_id = str(geometry.get("slot_id") or "")
+                slot = slot_by_id.get(slot_id)
+                alert_type = (
+                    "SLOT_MISALIGNED"
+                    if geometry_status == "CHANGED"
+                    else "SLOT_GEOMETRY_SUSPECT"
+                )
+                alerts.append(
+                    {
+                        "type": alert_type,
+                        "severity": "CRITICAL" if geometry_status == "CHANGED" else "WARNING",
+                        "status": "ACTIVE",
+                        "diagnostic_state": (
+                            "MISALIGNED" if geometry_status == "CHANGED" else "SUSPECT"
+                        ),
+                        "camera_id": camera_id,
+                        "camera_label": camera_label,
+                        "slot_id": slot_id,
+                        "slot_position": position_by_id.get(slot_id),
+                        "tag_id": slot.tag_id if slot is not None else geometry.get("tag_id"),
+                        "reason": geometry.get("reason"),
+                        "center_shift_percent": geometry.get("center_shift_percent"),
+                        "rotation_delta_deg": geometry.get("rotation_delta_deg"),
+                        "scale_percent": geometry.get("scale_percent"),
+                        "roi_coverage_percent": geometry.get("roi_coverage_percent"),
+                        "message_code": "CHECK_CAMERA_OR_TAG_POSITION",
+                        "message": "Cần kiểm tra vị trí camera hoặc mã tại ô kho.",
+                    }
+                )
+        for slot_id in sorted(self._pending_commissioning_slot_ids()):
+            slot = slot_by_id.get(slot_id)
+            alerts.append(
+                {
+                    "type": "SLOT_COMMISSIONING_PENDING",
+                    "severity": "WARNING",
+                    "status": "ACTIVE",
+                    "diagnostic_state": "PENDING_VERIFICATION",
+                    "slot_id": slot_id,
+                    "slot_position": position_by_id.get(slot_id),
+                    "tag_id": slot.tag_id if slot is not None else None,
+                    "camera_ids": (
+                        [view.camera_id for view in slot.views] if slot is not None else []
+                    ),
+                    "message_code": "WAIT_FOR_TAG_VERIFICATION",
+                    "message": "Tham chiếu thủ công đang chờ camera xác nhận mã thật.",
+                }
+            )
+        return {
+            "schema": "WAREHOUSE_ALERTS_V1",
+            "source_type": "vision",
+            "company_id": self.manager.config.integration.company_id,
+            "site_id": self.manager.config.integration.site_id,
+            "warehouse_id": self.manager.config.integration.warehouse_id,
+            "warehouse_name": self.manager.config.warehouse.name,
+            "overall_status": "ALERT" if alerts else "OK",
+            "active_alert_count": len(alerts),
+            "misaligned_slot_count": sum(
+                alert["type"] == "SLOT_MISALIGNED" for alert in alerts
+            ),
+            "alerts": alerts,
+            # The publisher fills these only on an alert-to-recovery
+            # transition. Keeping the fields in every snapshot makes the
+            # WAREHOUSE_ALERTS_V1 shape predictable for FMS consumers.
+            "resolved_alert_count": 0,
+            "resolved_alerts": [],
+            "sequence": sequence,
+            "generated_at": _utc(),
+        }
 
-        status = self.fms_output_status()
+    def _output_payloads(self) -> tuple[bytes, bytes, bytes]:
+        """Encode status and alerts once for all MQTT topics in one cycle."""
+
+        cameras = self.manager.status()
+        status = self.fms_output_status(cameras)
+        alerts = self.fms_alert_status(cameras, sequence=status["sequence"])
         return (
             json.dumps(status, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
             status["state_bits"].encode("ascii"),
+            json.dumps(alerts, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
         )
 
     def _output_payload(self, data_format: str) -> tuple[bytes, str]:
         """Compatibility adapter for internal diagnostics and older callers."""
 
-        json_payload, bits_payload = self._output_payloads()
+        json_payload, bits_payload, alerts_payload = self._output_payloads()
         if data_format in {"bitstring", "bits"}:
             return bits_payload, "text/plain; charset=utf-8"
+        if data_format == "alerts":
+            return alerts_payload, "application/json; charset=utf-8"
         return json_payload, "application/json; charset=utf-8"
 
     def _output_topic(self, payload_kind: str) -> str:
@@ -317,6 +532,14 @@ class WebUiApplication:
             raise ValueError("Request must contain a cameras list")
         warehouse = payload.get("warehouse", current_mapping["warehouse"])
         slots = payload.get("slots", current_mapping["slots"])
+        # The warehouse editor sends only the warehouse layout. Schema-v2
+        # slots are authoritative when parsing, so retaining the old slot list
+        # would silently overwrite the newly entered rows, columns and tag IDs
+        # in the response. Rebuild the positional slot list here while keeping
+        # camera assignments for positions that still exist.
+        if "warehouse" in payload and "slots" not in payload:
+            slots = _slots_for_warehouse_layout(current_mapping["slots"], warehouse)
+        slots = _without_stale_references(slots, warehouse)
         schema_version = payload.get(
             "schema_version", 2 if slots else current.schema_version
         )
@@ -371,7 +594,15 @@ class WebUiApplication:
                 )
                 for camera in candidate.cameras
             }
-        if candidate.cameras == current.cameras:
+            self._runtime_verified_views.clear()
+            self._runtime_seen_views.clear()
+            self._camera_detector_modes = {
+                camera.camera_id: camera.detector_mode for camera in candidate.cameras
+            }
+        bit_match_slots_changed = candidate.slots != current.slots and any(
+            camera.detector_mode == "bit_match" for camera in candidate.cameras
+        )
+        if candidate.cameras == current.cameras and not bit_match_slots_changed:
             self.manager.update_config(candidate)
         else:
             self.manager.replace_config(candidate)
@@ -385,9 +616,111 @@ class WebUiApplication:
         """Return a one-shot full-source JPEG used by the ROI editor."""
         return self.manager.source_jpeg_for(camera_id)
 
-    def scan_camera(self, camera_id: str) -> list[dict[str, object]]:
-        """One-shot full-frame scan for detector ROI setup."""
-        return self.manager.scan_camera(camera_id)
+    def scan_camera(
+        self,
+        camera_id: str,
+        roi: dict[str, object] | None = None,
+    ) -> list[dict[str, object]]:
+        """One-shot scan for detector ROI setup or commissioning.
+
+        ``roi`` is optional for backwards compatibility.  When supplied, the
+        manager detects only inside that normalized rectangle but returns
+        corners in full-frame coordinates, ready to persist as a reference.
+        """
+        region = None
+        if roi is not None:
+            if not isinstance(roi, dict):
+                raise ValueError("ROI must be an object")
+            try:
+                region = ROIRegion(
+                    x=float(roi["x"]),
+                    y=float(roi["y"]),
+                    width=float(roi["width"]),
+                    height=float(roi["height"]),
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("ROI must contain valid x, y, width and height") from exc
+            if region.x + region.width > 1.0 or region.y + region.height > 1.0:
+                raise ValueError("ROI must stay inside the source frame")
+        return self.manager.scan_camera(camera_id, region)
+
+    def manual_camera_reference(
+        self,
+        camera_id: str,
+        slot_id: str,
+        tag_bounds: dict[str, object],
+    ) -> dict[str, object]:
+        """Build a safe pending reference from an operator-marked tag boundary.
+
+        The server owns the family codeword, so an operator never types bits or
+        a Tag ID.  Manual geometry remains pending until runtime independently
+        verifies the real tag; while pending it cannot create occupancy evidence.
+        """
+        config = self.manager.config
+        camera = next((item for item in config.cameras if item.camera_id == camera_id), None)
+        slot = next((item for item in config.slots if item.slot_id == slot_id), None)
+        if camera is None:
+            raise ValueError("Unknown camera")
+        if slot is None or not slot.enabled:
+            raise ValueError("Unknown or disabled warehouse slot")
+        if not isinstance(tag_bounds, dict):
+            raise ValueError("Tag boundary must be an object")
+        raw_corners = tag_bounds.get("corners")
+        if raw_corners is not None:
+            corners = _ordered_manual_corners(raw_corners)
+            xs = [point[0] for point in corners]
+            ys = [point[1] for point in corners]
+            boundary = ROIRegion(
+                x=min(xs),
+                y=min(ys),
+                width=max(xs) - min(xs),
+                height=max(ys) - min(ys),
+            )
+        else:
+            try:
+                boundary = ROIRegion(
+                    x=float(tag_bounds["x"]),
+                    y=float(tag_bounds["y"]),
+                    width=float(tag_bounds["width"]),
+                    height=float(tag_bounds["height"]),
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Tag boundary must contain four corners or valid x, y, width and height"
+                ) from exc
+            corners = [
+                [boundary.x, boundary.y + boundary.height],
+                [boundary.x + boundary.width, boundary.y + boundary.height],
+                [boundary.x + boundary.width, boundary.y],
+                [boundary.x, boundary.y],
+            ]
+        if boundary.x + boundary.width > 1.0 or boundary.y + boundary.height > 1.0:
+            raise ValueError("Tag boundary must stay inside the source frame")
+        pattern = get_expected_pattern(config.warehouse.family, slot.tag_id)
+        pad_factor = (
+            (pattern.total_width / max(1, pattern.width_at_border) - 1.0) / 2.0
+            + 0.15
+        )
+        pad_x = max(0.01, boundary.width * pad_factor)
+        pad_y = max(0.01, boundary.height * pad_factor)
+        roi_x = max(0.0, boundary.x - pad_x)
+        roi_y = max(0.0, boundary.y - pad_y)
+        roi = {
+            "x": roi_x,
+            "y": roi_y,
+            "width": min(1.0 - roi_x, boundary.width + 2.0 * pad_x),
+            "height": min(1.0 - roi_y, boundary.height + 2.0 * pad_y),
+        }
+        return {
+            "roi": roi,
+            "reference_version": 1,
+            "reference_family": config.warehouse.family,
+            "reference_tag_id": slot.tag_id,
+            "reference_expected_bits": pattern.expected_bits,
+            "reference_corners": corners,
+            "reference_source": "manual",
+            "reference_status": "PENDING_VERIFICATION",
+        }
 
     def snapshot_for(self, camera_id: str):
         """Return the latest immutable worker snapshot for one camera."""
@@ -419,6 +752,7 @@ class WebUiApplication:
                 snapshot.last_processed_frame_at if snapshot is not None else None
             ),
             "detections": list(snapshot.debug_detections) if snapshot is not None else [],
+            "detection_mode": runtime.get("detection_mode", camera.detector_mode),
             "performance_mode": runtime.get("performance_mode", camera.performance_mode),
             "decode_backend": runtime.get("decode_backend"),
             "decode_fallback_reason": runtime.get("decode_fallback_reason"),
@@ -526,7 +860,8 @@ class WebUiApplication:
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
         """Render stable slot states and EMPTY durations in row-major order."""
-        del cameras
+        misaligned_slots = _misaligned_slot_ids(cameras)
+        pending_slots = self._pending_commissioning_slot_ids()
         warehouse = self.manager.config.warehouse
         if not warehouse.configured:
             return {
@@ -543,6 +878,9 @@ class WebUiApplication:
             (slot.row, slot.column): runtime.engine.state(slot.slot_id)
             for slot in runtime.registry.slots
         }
+        slot_id_by_position = {
+            (slot.row, slot.column): slot.slot_id for slot in runtime.registry.slots
+        }
         now = time.monotonic()
         matrix = []
         state_age_s = []
@@ -551,11 +889,19 @@ class WebUiApplication:
             ages = []
             for column in range(1, warehouse.columns + 1):
                 slot_state = state_by_position.get((row, column))
-                states.append(slot_state.stable_state if slot_state is not None else "UNKNOWN")
+                slot_id = slot_id_by_position.get((row, column), "")
+                state_name = (
+                    "MISALIGNED"
+                    if slot_id in misaligned_slots
+                    else "PENDING_VERIFICATION"
+                    if slot_id in pending_slots
+                    else slot_state.stable_state if slot_state is not None else "UNKNOWN"
+                )
+                states.append(state_name)
                 ages.append(
                     max(0.0, now - slot_state.stable_changed_at)
                     if slot_state is not None
-                    and slot_state.stable_state == "EMPTY"
+                    and state_name == "EMPTY"
                     and slot_state.stable_changed_at > 0.0
                     else None
                 )
@@ -620,6 +966,24 @@ class WebUiApplication:
                         abs(matching.corners_px[1][1] - matching.corners_px[2][1]),
                     )
                 )
+            if (
+                matching is not None
+                and matching.decision_margin >= runtime.engine.policy.minimum_decision_margin
+            ):
+                with self._camera_runtime_lock:
+                    self._runtime_seen_views.add((camera.camera_id, slot.slot_id))
+            eligible_healthy = self._eligible_healthy_cameras(slot, healthy)
+            eligible_configured = self._eligible_configured_cameras(slot)
+            if camera.camera_id not in eligible_configured:
+                # An unproven assignment must not cast a negative vote merely
+                # because its ROI happens not to contain this tag.
+                continue
+            if matching is None and set(eligible_healthy) != set(eligible_configured):
+                runtime.engine.incomplete_camera_quorum(
+                    slot.slot_id,
+                    now=processed_at,
+                )
+                continue
             runtime.engine.record(
                 SlotObservation(
                     slot_id=slot.slot_id,
@@ -635,8 +999,146 @@ class WebUiApplication:
                     frame_sequence=sequence,
                     frame_age_ms=0.0,
                 ),
-                healthy_camera_ids=healthy,
+                healthy_camera_ids=eligible_healthy,
             )
+
+    def _record_visibility_cycle(
+        self,
+        camera: CameraConfig,
+        evidence: tuple[SlotVisibilityEvidence, ...],
+        processed_at: float,
+        sequence: int,
+    ) -> None:
+        """Feed already-associated partial-bit evidence into the existing slot engine."""
+        with self._camera_runtime_lock:
+            self._camera_runtime_states[camera.camera_id] = "online"
+            healthy = tuple(
+                camera_id
+                for camera_id, state in self._camera_runtime_states.items()
+                if state == "online"
+            )
+        with self._warehouse_runtime_lock:
+            runtime = self._warehouse_runtime
+        configured_slots = {slot.slot_id: slot for slot in runtime.registry.slots}
+        for item in evidence:
+            slot = configured_slots.get(item.slot_id)
+            if slot is None or slot.tag_id != item.tag_id:
+                continue
+            with self._camera_runtime_lock:
+                verification_key = (camera.camera_id, slot.slot_id)
+                if item.occupancy_eligible:
+                    self._runtime_verified_views.add(verification_key)
+                    if item.result.visible:
+                        self._runtime_seen_views.add(verification_key)
+                else:
+                    self._runtime_verified_views.discard(verification_key)
+                    # Saving an estimated manual reference while goods cover
+                    # the tag must not be interpreted as missing-tag evidence.
+                    continue
+                eligible_healthy = self._eligible_healthy_cameras(slot, healthy)
+            result = item.result
+            if not item.safe_for_missing_evidence:
+                # A separately decoded, clean four-corner observation proved
+                # that this tag/view moved. Feeding its bit-match miss into the
+                # occupancy timer could incorrectly report goods. Suppress the
+                # unsafe negative only; positive sightings remain authoritative.
+                runtime.engine.view_unhealthy(
+                    slot.slot_id,
+                    camera.camera_id,
+                    healthy_camera_ids=eligible_healthy,
+                    now=processed_at,
+                )
+                continue
+            eligible_configured = self._eligible_configured_cameras(slot)
+            if not result.visible and set(eligible_healthy) != set(eligible_configured):
+                runtime.engine.incomplete_camera_quorum(
+                    slot.slot_id,
+                    now=processed_at,
+                )
+                continue
+            runtime.engine.record(
+                SlotObservation(
+                    slot_id=slot.slot_id,
+                    tag_id=slot.tag_id,
+                    camera_id=camera.camera_id,
+                    visible=result.visible,
+                    decision_margin=None,
+                    pixel_size=None,
+                    captured_at=processed_at,
+                    processed_at=processed_at,
+                    frame_sequence=sequence,
+                    frame_age_ms=0.0,
+                    visibility_score=result.visibility_score,
+                ),
+                healthy_camera_ids=eligible_healthy,
+            )
+
+    def _eligible_healthy_cameras(
+        self,
+        slot: object,
+        healthy_camera_ids: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Exclude pending bit-match views only from this slot's fusion quorum."""
+        return tuple(
+            view.camera_id
+            for view in slot.views
+            if view.camera_id in healthy_camera_ids
+            and self._view_is_proven(slot, view)
+        )
+
+    def _view_is_proven(self, slot: object, view: object) -> bool:
+        """Return whether this camera has ever validly observed this slot tag."""
+        key = (view.camera_id, slot.slot_id)
+        if self._camera_detector_modes.get(view.camera_id) == "bit_match" and not (
+            view.commissioning_status == "ACTIVE"
+            or key in self._runtime_verified_views
+        ):
+            return False
+        return (
+            (
+                view.has_bit_match_reference
+                and view.commissioning_status == "ACTIVE"
+            )
+            or key in self._runtime_verified_views
+            or key in self._runtime_seen_views
+        )
+
+    def _eligible_configured_cameras(self, slot: object) -> tuple[str, ...]:
+        """Return enabled, commissioned views required for a negative vote."""
+        enabled = tuple(
+            camera.camera_id
+            for camera in self.manager.config.cameras
+            if camera.enabled
+        )
+        with self._camera_runtime_lock:
+            return self._eligible_healthy_cameras(slot, enabled)
+
+    def _pending_commissioning_slot_ids(self) -> set[str]:
+        """Return slots whose assigned views are all safely waiting verification."""
+        with self._warehouse_runtime_lock:
+            slots = self._warehouse_runtime.registry.slots
+        with self._camera_runtime_lock:
+            verified = set(self._runtime_verified_views)
+            camera_modes = dict(self._camera_detector_modes)
+        pending: set[str] = set()
+        for slot in slots:
+            if not slot.views:
+                continue
+            has_pending = False
+            has_ready = False
+            for view in slot.views:
+                if camera_modes.get(view.camera_id) != "bit_match":
+                    has_ready = True
+                elif view.commissioning_status == "ACTIVE" or (
+                    view.camera_id,
+                    slot.slot_id,
+                ) in verified:
+                    has_ready = True
+                elif view.commissioning_status == "PENDING_VERIFICATION":
+                    has_pending = True
+            if has_pending and not has_ready:
+                pending.add(slot.slot_id)
+        return pending
 
     def _record_health_transition(
         self,
@@ -655,10 +1157,28 @@ class WebUiApplication:
                 if state == "online"
             )
         if new_state != "online":
+            configured = next(
+                (
+                    camera
+                    for camera in self.manager.config.cameras
+                    if camera.camera_id == camera_id
+                ),
+                None,
+            )
+            if configured is not None and not configured.enabled:
+                return
             with self._warehouse_runtime_lock:
                 runtime = self._warehouse_runtime
+            eligible_slots = frozenset(
+                slot.slot_id
+                for slot, view in runtime.registry.views_for_camera(camera_id)
+                if self._view_is_proven(slot, view)
+            )
             runtime.engine.camera_unhealthy(
-                camera_id, healthy_camera_ids=healthy, now=occurred_at
+                camera_id,
+                healthy_camera_ids=healthy,
+                now=occurred_at,
+                eligible_slot_ids=eligible_slots,
             )
 
     def _slot_detail(
@@ -670,25 +1190,53 @@ class WebUiApplication:
                 runtime = self._warehouse_runtime
         slot = runtime.registry.by_id(slot_id)
         state = runtime.engine.state(slot_id)
+        misaligned = slot_id in _misaligned_slot_ids(self.manager.status())
+        pending = slot_id in self._pending_commissioning_slot_ids()
+        configured_cameras = list(dict.fromkeys(view.camera_id for view in slot.views))
         if state is None:
             return {
                 "slot_id": slot_id,
-                "state": "UNKNOWN",
+                "state": (
+                    "MISALIGNED"
+                    if misaligned
+                    else "PENDING_VERIFICATION" if pending else "UNKNOWN"
+                ),
+                "occupancy_state": "UNKNOWN",
                 "confidence": 0.0,
-                "reason": "camera_unassigned" if not slot.monitored else "startup_unconfirmed",
+                "reason": (
+                    "geometry_misaligned"
+                    if misaligned
+                    else "commissioning_pending"
+                    if pending
+                    else "camera_unassigned" if not slot.monitored else "startup_unconfirmed"
+                ),
                 "changed_at": None,
                 "last_observation_at": None,
-                "cameras": [view.camera_id for view in slot.views],
+                "cameras": configured_cameras,
+                "source_cameras": [],
             }
         return {
             "slot_id": slot_id,
-            "state": state.stable_state,
+            "state": (
+                "MISALIGNED"
+                if misaligned
+                else "PENDING_VERIFICATION" if pending else state.stable_state
+            ),
+            "occupancy_state": state.stable_state,
             "confidence": state.confidence,
-            "reason": state.reason,
+            "reason": (
+                "geometry_misaligned"
+                if misaligned
+                else "commissioning_pending" if pending else state.reason
+            ),
             "changed_at": state.changed_at,
             "stable_changed_at": state.stable_changed_at,
             "last_observation_at": state.last_observation_at,
-            "cameras": list(state.source_camera_ids),
+            # ``cameras`` is the stable configured many-to-many assignment.
+            # ``source_cameras`` identifies cameras that contributed to the
+            # current runtime decision and may temporarily be a subset.
+            "cameras": configured_cameras,
+            "source_cameras": list(state.source_camera_ids),
         }
 
 
@@ -700,8 +1248,163 @@ def _utc() -> str:
 
 def _summary(matrix: list[list[str]]) -> dict[str, int]:
     flat = [state for row in matrix for state in row]
-    return {state.lower(): flat.count(state) for state in ("EMPTY", "OCCUPIED", "UNKNOWN", "FAULT")}
+    return {
+        state.lower(): flat.count(state)
+        for state in (
+            "EMPTY",
+            "OCCUPIED",
+            "UNKNOWN",
+            "FAULT",
+            "MISALIGNED",
+            "PENDING_VERIFICATION",
+        )
+    }
+
+
+def _misaligned_slot_ids(cameras: list[dict[str, Any]]) -> set[str]:
+    """Return only slots with a confirmed geometry change, never mere absence."""
+    return {
+        str(alert.get("slot_id"))
+        for camera in cameras
+        for alert in camera.get("geometry_alerts", [])
+        if isinstance(alert, dict)
+        and alert.get("status") == "CHANGED"
+        and alert.get("slot_id")
+    }
 
 
 def _age_ms(timestamp: float | None, now: float) -> float | None:
     return None if timestamp is None else max(0.0, (now - timestamp) * 1000)
+
+
+def _without_stale_references(slots: Any, warehouse: Any) -> Any:
+    """Clear commissioned geometry when its family or expected slot ID changed."""
+    if not isinstance(slots, list) or not isinstance(warehouse, dict):
+        return slots
+    family = warehouse.get("family")
+    cleaned_slots: list[Any] = []
+    reference_keys = {
+        "reference_version",
+        "reference_family",
+        "reference_tag_id",
+        "reference_expected_bits",
+        "reference_corners",
+        "reference_source",
+        "reference_status",
+    }
+    for slot in slots:
+        if not isinstance(slot, dict):
+            cleaned_slots.append(slot)
+            continue
+        slot_copy = dict(slot)
+        views = []
+        for view in slot.get("views", []):
+            if not isinstance(view, dict):
+                views.append(view)
+                continue
+            view_copy = dict(view)
+            if (
+                view_copy.get("reference_family") not in (None, family)
+                or view_copy.get("reference_tag_id") not in (None, slot.get("tag_id"))
+            ):
+                for key in reference_keys:
+                    view_copy.pop(key, None)
+            views.append(view_copy)
+        slot_copy["views"] = views
+        cleaned_slots.append(slot_copy)
+    return cleaned_slots
+
+
+def _slots_for_warehouse_layout(slots: Any, warehouse: Any) -> Any:
+    """Reconcile schema-v2 slots with a warehouse-editor layout payload.
+
+    Camera assignments follow the physical Tag ID, not the former row/column.
+    Therefore moving an already scanned ID within the grid also moves all of
+    its camera ROI and matcher references. A genuinely new ID stays
+    unassigned, because copying another tag's geometry would be unsafe.
+    """
+    if not isinstance(slots, list) or not isinstance(warehouse, dict):
+        return slots
+    try:
+        rows = int(warehouse.get("rows", 0))
+        columns = int(warehouse.get("columns", 0))
+        start = int(warehouse.get("start_tag_id", 0))
+    except (TypeError, ValueError):
+        return slots
+    if rows <= 0 or columns <= 0:
+        return []
+    cells = warehouse.get("cells", [])
+    if not isinstance(cells, list):
+        return slots
+    overrides: dict[tuple[int, int], Any] = {}
+    for cell in cells:
+        if not isinstance(cell, dict):
+            return slots
+        try:
+            overrides[(int(cell["row"]), int(cell["column"]))] = cell["tag_id"]
+        except (KeyError, TypeError, ValueError):
+            return slots
+    existing_by_position = {
+        (slot.get("row"), slot.get("column")): slot
+        for slot in slots
+        if isinstance(slot, dict)
+    }
+    existing_by_tag_id = {
+        slot.get("tag_id"): slot
+        for slot in slots
+        if isinstance(slot, dict) and slot.get("tag_id") is not None
+    }
+    used_tag_ids = {
+        value
+        for value in overrides.values()
+        if isinstance(value, int) and not isinstance(value, bool)
+    }
+    missing_positions = [
+        (row, column)
+        for row in range(1, rows + 1)
+        for column in range(1, columns + 1)
+        if (row, column) not in overrides
+    ]
+    sequential_fill = any(
+        start + (row - 1) * columns + column - 1 in used_tag_ids
+        for row, column in missing_positions
+    )
+    next_available_tag_id = start
+
+    def generated_tag_id(row: int, column: int) -> int:
+        nonlocal next_available_tag_id
+        preferred = start + (row - 1) * columns + column - 1
+        if not sequential_fill and preferred not in used_tag_ids:
+            used_tag_ids.add(preferred)
+            return preferred
+        while next_available_tag_id in used_tag_ids:
+            next_available_tag_id += 1
+        selected = next_available_tag_id
+        used_tag_ids.add(selected)
+        next_available_tag_id += 1
+        return selected
+
+    reconciled: list[dict[str, Any]] = []
+    for row in range(1, rows + 1):
+        for column in range(1, columns + 1):
+            existing = existing_by_position.get((row, column), {})
+            position = (row, column)
+            tag_id = (
+                overrides[position]
+                if position in overrides
+                else generated_tag_id(row, column)
+            )
+            matching_tag = existing_by_tag_id.get(tag_id, {})
+            reconciled.append(
+                {
+                    "id": existing.get(
+                        "id", f"R{row:02d}C{column:02d}"
+                    ),
+                    "row": row,
+                    "column": column,
+                    "tag_id": tag_id,
+                    "enabled": existing.get("enabled", True),
+                    "views": matching_tag.get("views", []),
+                }
+            )
+    return reconciled

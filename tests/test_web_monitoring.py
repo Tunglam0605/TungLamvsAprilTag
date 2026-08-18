@@ -23,12 +23,324 @@ from tunglam_apriltag.camera.manager import (
     save_monitoring_config,
 )
 from tunglam_apriltag.camera.models import CameraSnapshot
+from tunglam_apriltag.detection.partial_tag_matcher import (
+    SlotVisibilityEvidence,
+    TagVisibilityResult,
+)
+from tunglam_apriltag.detection.tag_reference import get_expected_pattern
 from tunglam_apriltag.models import TagDetection
 from tunglam_apriltag.warehouse import slot_observer
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.web.assets import load_asset
 from tunglam_apriltag.webui import PAGE, WebUiApplication, make_handler
+
+
+def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
+    tmp_path: pathlib.Path,
+) -> None:
+    pattern = get_expected_pattern("tagStandard41h12", 17)
+    mapping = {
+        "schema_version": 2,
+        "warehouse": {
+            "family": "tagStandard41h12",
+            "rows": 1,
+            "columns": 1,
+            "start_tag_id": 17,
+        },
+        "cameras": [
+            {
+                **_camera_payload(),
+                "detector_mode": "bit_match",
+                "bit_match_visible_threshold": 0.57,
+                "bit_match_minimum_matched_bits": 18,
+            }
+        ],
+        "slots": [
+            {
+                "id": "A01",
+                "row": 1,
+                "column": 1,
+                "tag_id": 17,
+                "views": [
+                    {
+                        "camera_id": "gate-a",
+                        "roi_x": 0.1,
+                        "roi_y": 0.2,
+                        "roi_width": 0.3,
+                        "roi_height": 0.4,
+                        "reference_version": 1,
+                        "reference_family": "tagStandard41h12",
+                        "reference_tag_id": 17,
+                        "reference_expected_bits": pattern.expected_bits,
+                        "reference_corners": [
+                            [0.12, 0.5],
+                            [0.35, 0.5],
+                            [0.35, 0.25],
+                            [0.12, 0.25],
+                        ],
+                        "reference_source": "manual",
+                        "reference_status": "PENDING_VERIFICATION",
+                    }
+                ],
+            }
+        ],
+    }
+    configured = monitoring_config_from_mapping(mapping)
+    path = tmp_path / "monitoring.toml"
+
+    save_monitoring_config(path, configured)
+    restored = load_monitoring_config(path)
+
+    assert restored.cameras[0].detector_mode == "bit_match"
+    assert restored.cameras[0].bit_match_visible_threshold == pytest.approx(0.57)
+    assert restored.cameras[0].bit_match_minimum_matched_bits == 18
+    assert restored.slots[0].views[0].reference_expected_bits == pattern.expected_bits
+    assert restored.slots[0].views[0].reference_corners[2] == (0.35, 0.25)
+    assert restored.slots[0].views[0].commissioning_source == "manual"
+    assert restored.slots[0].views[0].commissioning_status == "PENDING_VERIFICATION"
+    assert monitoring_config_from_mapping({"cameras": [_camera_payload()]}).cameras[
+        0
+    ].detector_mode == "apriltag"
+
+
+def test_camera_scan_returns_normalized_corners_and_expected_pattern(monkeypatch) -> None:
+    detection = TagDetection(
+        family="tagStandard41h12",
+        tag_id=17,
+        corners_px=np.array([[20, 80], [80, 80], [80, 20], [20, 20]], dtype=float),
+        center_px=np.array([50, 50], dtype=float),
+        hamming=0,
+        decision_margin=90.0,
+        captured_at_s=1.0,
+    )
+
+    class FakeDetector:
+        def __init__(self, **_options) -> None:
+            self.closed = False
+
+        def detect(self, _frame) -> list[TagDetection]:
+            return [detection]
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeSource:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+        def read(self):
+            return np.zeros((100, 100, 3), dtype=np.uint8), 1.0
+
+    payload = _camera_payload()
+    payload["enabled"] = True
+    payload["family"] = "tagStandard41h12"
+    manager = CameraMonitorManager(monitoring_config_from_mapping({"cameras": [payload]}))
+    monkeypatch.setattr(monitoring, "AprilTagDetector", FakeDetector)
+    monkeypatch.setattr(monitoring, "make_camera_source", lambda *_args, **_kwargs: FakeSource())
+
+    result = manager.scan_camera("gate-a")
+
+    assert result[0]["tag_id"] == 17
+    assert result[0]["corners"] == [[0.2, 0.8], [0.8, 0.8], [0.8, 0.2], [0.2, 0.2]]
+    assert result[0]["expected_bits"] == get_expected_pattern(
+        "tagStandard41h12", 17
+    ).expected_bits
+    assert result[0]["total_width"] == 9
+    assert result[0]["width_at_border"] == 5
+
+
+def test_camera_scan_inside_manual_roi_returns_full_frame_geometry(monkeypatch) -> None:
+    """Commissioning crops detector work but persists full-frame coordinates."""
+    observed_shapes: list[tuple[int, ...]] = []
+    detection = TagDetection(
+        family="tagStandard41h12",
+        tag_id=5,
+        corners_px=np.array([[10, 40], [40, 40], [40, 10], [10, 10]], dtype=float),
+        center_px=np.array([25, 25], dtype=float),
+        hamming=0,
+        decision_margin=80.0,
+        captured_at_s=1.0,
+    )
+
+    class FakeDetector:
+        def __init__(self, **_options) -> None:
+            pass
+
+        def detect(self, packet) -> list[TagDetection]:
+            observed_shapes.append(packet.frame_bgr.shape)
+            return [detection]
+
+        def close(self) -> None:
+            pass
+
+    class FakeSource:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+        def read(self):
+            return np.zeros((100, 200, 3), dtype=np.uint8), 1.0
+
+    payload = _camera_payload()
+    payload.update(enabled=True, family="tagStandard41h12")
+    manager = CameraMonitorManager(monitoring_config_from_mapping({"cameras": [payload]}))
+    monkeypatch.setattr(monitoring, "AprilTagDetector", FakeDetector)
+    monkeypatch.setattr(monitoring, "make_camera_source", lambda *_args, **_kwargs: FakeSource())
+
+    result = manager.scan_camera("gate-a", monitoring.ROIRegion(0.25, 0.25, 0.5, 0.5))
+
+    assert observed_shapes == [(50, 100, 3)]
+    assert result[0]["center"] == [0.375, 0.5]
+    assert result[0]["corners"] == [
+        [0.3, 0.65],
+        [0.45, 0.65],
+        [0.45, 0.35],
+        [0.3, 0.35],
+    ]
+
+
+def test_manual_reference_uses_slot_identity_and_stays_pending(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(_slot_config()),
+    )
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    try:
+        result = application.manual_camera_reference(
+            "gate-a",
+            "A01",
+            {"x": 0.4, "y": 0.3, "width": 0.1, "height": 0.12},
+        )
+
+        assert result["reference_tag_id"] == 4
+        assert result["reference_expected_bits"] == get_expected_pattern(
+            "tagStandard41h12", 4
+        ).expected_bits
+        assert result["reference_source"] == "manual"
+        assert result["reference_status"] == "PENDING_VERIFICATION"
+        assert result["reference_corners"] == [
+            [0.4, 0.42],
+            [0.5, 0.42],
+            [0.5, 0.3],
+            [0.4, 0.3],
+        ]
+        assert result["roi"]["width"] > 0.1
+    finally:
+        application.close()
+
+
+def test_manual_reference_preserves_perspective_from_four_operator_corners(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(_slot_config()),
+    )
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    try:
+        # Deliberately unordered: the server owns AprilTag's BL, BR, TR, TL order.
+        result = application.manual_camera_reference(
+            "gate-a",
+            "A01",
+            {
+                "corners": [
+                    [0.52, 0.31],
+                    [0.39, 0.45],
+                    [0.54, 0.44],
+                    [0.40, 0.30],
+                ]
+            },
+        )
+
+        assert result["reference_corners"] == [
+            [0.39, 0.45],
+            [0.54, 0.44],
+            [0.52, 0.31],
+            [0.4, 0.3],
+        ]
+        assert result["reference_status"] == "PENDING_VERIFICATION"
+        assert result["roi"]["x"] < 0.39
+        assert result["roi"]["y"] < 0.30
+        assert result["roi"]["width"] > 0.15
+        assert result["roi"]["height"] > 0.15
+    finally:
+        application.close()
+
+
+def test_pending_manual_reference_cannot_vote_until_runtime_verified(
+    tmp_path: pathlib.Path,
+) -> None:
+    pattern = get_expected_pattern("tagStandard41h12", 4)
+    config = _slot_config()
+    config["cameras"][0]["detector_mode"] = "bit_match"
+    config["slots"][0]["views"][0].update(
+        {
+            "reference_version": 1,
+            "reference_family": "tagStandard41h12",
+            "reference_tag_id": 4,
+            "reference_expected_bits": pattern.expected_bits,
+            "reference_corners": [[0.4, 0.42], [0.5, 0.42], [0.5, 0.3], [0.4, 0.3]],
+            "reference_source": "manual",
+            "reference_status": "PENDING_VERIFICATION",
+        }
+    )
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    result = TagVisibilityResult(4, 41, 41, 41, 0, 0, 1.0, 1.0, 1.0, True, 0.1)
+    try:
+        application._record_visibility_cycle(
+            application.manager.config.cameras[0],
+            (
+                SlotVisibilityEvidence(
+                    "A01", 4, result, commissioning_status="PENDING_VERIFICATION"
+                ),
+            ),
+            1.0,
+            1,
+        )
+        assert application.slot("A01")["state"] == "PENDING_VERIFICATION"
+        assert application.slot("A01")["occupancy_state"] == "UNKNOWN"
+
+        for sequence in range(2, 5):
+            application._record_visibility_cycle(
+                application.manager.config.cameras[0],
+                (
+                    SlotVisibilityEvidence(
+                        "A01", 4, result, commissioning_status="RUNTIME_VERIFIED"
+                    ),
+                ),
+                float(sequence),
+                sequence,
+            )
+        assert application.slot("A01")["state"] == "EMPTY"
+    finally:
+        application.close()
+
+
+def test_camera_geometry_status_exposes_only_actionable_slots() -> None:
+    result = monitoring._camera_geometry_status(
+        (
+            {"slot_id": "R01C01", "geometry": {"status": "OK"}},
+            {"slot_id": "R01C02", "geometry": {"status": "UNVERIFIABLE"}},
+            {"slot_id": "R01C03", "geometry": {"status": "SUSPECT"}},
+            {"slot_id": "R01C04", "geometry": {"status": "CHANGED"}},
+        )
+    )
+
+    assert result["status"] == "CHANGED"
+    assert result["slots"] == ["R01C03", "R01C04"]
+    assert [alert["status"] for alert in result["alerts"]] == ["SUSPECT", "CHANGED"]
 
 
 def _camera_payload(camera_id: str = "gate-a") -> dict:
@@ -652,6 +964,60 @@ class TestMonitoringConfig:
         assert not old_gate_b.joined
         manager.close()
 
+    def test_enabling_or_disabling_one_camera_keeps_other_workers_running(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        created: list[object] = []
+
+        class FakeWorker:
+            def __init__(self, config: CameraConfig, *_: object, **__: object) -> None:
+                self.config = config
+                self.started = False
+                self.stopped = False
+                self.joined = False
+                created.append(self)
+
+            def add_preview_client(self, _delta: int) -> None:
+                pass
+
+            def start(self) -> None:
+                self.started = True
+
+            def stop(self) -> None:
+                self.stopped = True
+
+            def join(self) -> None:
+                self.joined = True
+
+        monkeypatch.setattr(monitoring, "CameraWorker", FakeWorker)
+        gate_a = _camera_payload("gate-a")
+        gate_b = _camera_payload("gate-b")
+        gate_a["enabled"] = gate_b["enabled"] = True
+        config = monitoring_config_from_mapping({"cameras": [gate_a, gate_b]})
+        manager = CameraMonitorManager(config)
+        manager.start()
+        old_gate_a = manager._workers["gate-a"]
+        uninterrupted_gate_b = manager._workers["gate-b"]
+
+        disabled_gate_a = {**gate_a, "enabled": False}
+        manager.replace_config(
+            monitoring_config_from_mapping({"cameras": [disabled_gate_a, gate_b]})
+        )
+
+        assert old_gate_a.stopped and old_gate_a.joined
+        assert "gate-a" not in manager._workers
+        assert manager._workers["gate-b"] is uninterrupted_gate_b
+        assert not uninterrupted_gate_b.stopped
+
+        manager.replace_config(config)
+
+        assert manager._workers["gate-b"] is uninterrupted_gate_b
+        assert not uninterrupted_gate_b.stopped
+        assert manager._workers["gate-a"] is not old_gate_a
+        assert manager._workers["gate-a"].started
+        manager.close()
+
     def test_worker_retries_when_initial_camera_open_fails(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1122,6 +1488,74 @@ class TestTagPresenceIndex:
 
 
 class TestWebUi:
+    def test_disconnected_assigned_camera_blocks_missing_votes_from_survivors(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        mapping = {
+            "schema_version": 2,
+            "warehouse": {"rows": 1, "columns": 1, "start_tag_id": 4},
+            "cameras": [
+                {**_camera_payload("gate-a"), "enabled": True},
+                {**_camera_payload("gate-b"), "enabled": True},
+            ],
+            "slots": [
+                {
+                    "id": "A01",
+                    "row": 1,
+                    "column": 1,
+                    "tag_id": 4,
+                    "views": [
+                        {"camera_id": "gate-a"},
+                        {"camera_id": "gate-b"},
+                    ],
+                }
+            ],
+        }
+        save_monitoring_config(config_path, monitoring_config_from_mapping(mapping))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        camera_a = application.manager.config.cameras[0]
+        camera_b = application.manager.config.cameras[1]
+        try:
+            visible = TagDetection(
+                family="tagStandard41h12",
+                tag_id=4,
+                corners_px=np.array([[10, 30], [30, 30], [30, 10], [10, 10]], dtype=float),
+                center_px=np.array([20, 20], dtype=float),
+                hamming=0,
+                decision_margin=80.0,
+                captured_at_s=1.0,
+            )
+            # Merely assigning gate-b does not make it a trusted observer.
+            application._camera_runtime_states.update(  # noqa: SLF001
+                {"gate-a": "online", "gate-b": "reconnecting"}
+            )
+            application._record_health_transition(  # noqa: SLF001
+                "gate-b", "online", "reconnecting", "stream ended", 0.0
+            )
+            assert application.slot("A01")["state"] == "UNKNOWN"
+
+            # After gate-b has seen the expected ID once while healthy, its
+            # later disconnect becomes relevant to this slot's safety quorum.
+            application._camera_runtime_states["gate-b"] = "online"  # noqa: SLF001
+            application._record_cycle(camera_b, [visible], 1.0, 1, 100, 100)  # noqa: SLF001
+            application._record_cycle(camera_b, [visible], 2.0, 2, 100, 100)  # noqa: SLF001
+            application._record_health_transition(  # noqa: SLF001
+                "gate-b", "online", "reconnecting", "stream ended", 3.0
+            )
+            for sequence in range(4, 9):
+                application._record_cycle(  # noqa: SLF001
+                    camera_a, [], float(sequence), sequence, 100, 100
+                )
+
+            assert application.slot("A01")["state"] == "FAULT"
+
+            application._record_cycle(camera_a, [visible], 9.0, 9, 100, 100)  # noqa: SLF001
+            application._record_cycle(camera_a, [visible], 10.0, 10, 100, 100)  # noqa: SLF001
+            assert application.slot("A01")["state"] == "EMPTY"
+        finally:
+            application.close()
+
     def test_mjpeg_stream_sends_each_jpeg_sequence_once(self) -> None:
         snapshots = [
             CameraSnapshot(
@@ -1195,6 +1629,7 @@ class TestWebUi:
     ) -> None:
         config_path = tmp_path / "monitoring.toml"
         payload = _slot_config()
+        payload["cameras"][0]["enabled"] = True
         payload["slots"][0]["views"][0].update(
             {"roi_x": 0.5, "roi_y": 0.0, "roi_width": 0.5, "roi_height": 1.0}
         )
@@ -1355,6 +1790,170 @@ class TestWebUi:
             assert saved["warehouse"]["family"] == "tag36h11"
             assert {camera["family"] for camera in saved["cameras"]} == {"tag36h11"}
             assert {camera.family for camera in application.manager.config.cameras} == {"tag36h11"}
+        finally:
+            application.close()
+
+    def test_saving_warehouse_layout_rebuilds_slots_and_preserves_existing_assignments(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        initial = _slot_config()
+        save_monitoring_config(config_path, monitoring_config_from_mapping(initial))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        try:
+            saved = application.save_cameras(
+                {
+                    "warehouse": {
+                        "name": "Kho mở rộng",
+                        "family": "tagStandard41h12",
+                        "rows": 1,
+                        "columns": 2,
+                        "start_tag_id": 4,
+                        "cells": [],
+                    }
+                }
+            )
+
+            assert saved["warehouse"]["name"] == "Kho mở rộng"
+            assert saved["warehouse"]["rows"] == 1
+            assert saved["warehouse"]["columns"] == 2
+            assert [slot["tag_id"] for slot in saved["slots"]] == [4, 5]
+            assert [
+                view["camera_id"] for view in saved["slots"][0]["views"]
+            ] == ["gate-a"]
+            assert saved["slots"][1]["id"] == "R01C02"
+
+            restored = load_monitoring_config(config_path)
+            assert restored.warehouse.name == "Kho mở rộng"
+            assert len(restored.slots) == 2
+        finally:
+            application.close()
+
+    def test_warehouse_expansion_assigns_unused_ids_when_old_overrides_conflict(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        initial = _slot_config()
+        initial["warehouse"] = {
+            "name": "Kho cũ",
+            "family": "tagStandard41h12",
+            "rows": 1,
+            "columns": 1,
+            "start_tag_id": 1,
+            "cells": [{"row": 1, "column": 1, "tag_id": 1}],
+        }
+        save_monitoring_config(config_path, monitoring_config_from_mapping(initial))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        try:
+            saved = application.save_cameras(
+                {
+                    "warehouse": {
+                        "name": "Kho mới",
+                        "family": "tagStandard41h12",
+                        "rows": 1,
+                        "columns": 2,
+                        "start_tag_id": 1,
+                        "cells": [{"row": 1, "column": 1, "tag_id": 1}],
+                    }
+                }
+            )
+
+            assert [slot["tag_id"] for slot in saved["slots"]] == [1, 2]
+        finally:
+            application.close()
+
+    def test_warehouse_edit_moves_scanned_camera_views_with_the_same_tag_id(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        pattern = get_expected_pattern("tagStandard41h12", 4)
+        mapping = {
+            "schema_version": 2,
+            "warehouse": {
+                "name": "Kho",
+                "family": "tagStandard41h12",
+                "rows": 1,
+                "columns": 2,
+                "start_tag_id": 4,
+            },
+            "cameras": [_camera_payload()],
+            "slots": [
+                {
+                    "id": "A01",
+                    "row": 1,
+                    "column": 1,
+                    "tag_id": 4,
+                    "views": [
+                        {
+                            "camera_id": "gate-a",
+                            "roi_x": 0.1,
+                            "roi_width": 0.2,
+                            "reference_version": 1,
+                            "reference_family": "tagStandard41h12",
+                            "reference_tag_id": 4,
+                            "reference_expected_bits": pattern.expected_bits,
+                            "reference_corners": [
+                                [0.1, 0.2],
+                                [0.2, 0.2],
+                                [0.2, 0.1],
+                                [0.1, 0.1],
+                            ],
+                            "reference_source": "scan",
+                            "reference_status": "ACTIVE",
+                        }
+                    ],
+                },
+                {
+                    "id": "A02",
+                    "row": 1,
+                    "column": 2,
+                    "tag_id": 5,
+                    "views": [
+                        {"camera_id": "gate-a", "roi_x": 0.6, "roi_width": 0.2}
+                    ],
+                },
+            ],
+        }
+        save_monitoring_config(config_path, monitoring_config_from_mapping(mapping))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        try:
+            swapped = application.save_cameras(
+                {
+                    "warehouse": {
+                        "name": "Kho",
+                        "family": "tagStandard41h12",
+                        "rows": 1,
+                        "columns": 2,
+                        "start_tag_id": 4,
+                        "cells": [
+                            {"row": 1, "column": 1, "tag_id": 5},
+                            {"row": 1, "column": 2, "tag_id": 4},
+                        ],
+                    }
+                }
+            )
+
+            assert [slot["tag_id"] for slot in swapped["slots"]] == [5, 4]
+            assert swapped["slots"][0]["views"][0]["roi_x"] == pytest.approx(0.6)
+            assert swapped["slots"][1]["views"][0]["roi_x"] == pytest.approx(0.1)
+            assert swapped["slots"][1]["views"][0]["reference_tag_id"] == 4
+            assert swapped["slots"][1]["views"][0]["reference_status"] == "ACTIVE"
+
+            changed = application.save_cameras(
+                {
+                    "warehouse": {
+                        "name": "Kho",
+                        "family": "tagStandard41h12",
+                        "rows": 1,
+                        "columns": 2,
+                        "start_tag_id": 5,
+                        "cells": [],
+                    }
+                }
+            )
+            assert [slot["tag_id"] for slot in changed["slots"]] == [5, 6]
+            assert changed["slots"][0]["views"][0]["roi_x"] == pytest.approx(0.6)
+            assert changed["slots"][1]["views"] == []
         finally:
             application.close()
 
@@ -1571,6 +2170,10 @@ class TestWebUi:
         assert 'id="roiFinish"' in PAGE
         assert 'id="cameraDrawDetections"' in PAGE
         assert 'id="cameraDebugEnabled"' in PAGE
+        assert 'id="cameraDetectorMode"' in PAGE
+        assert 'id="cameraBitMatchMinimumBits"' in PAGE
+        assert 'id="roiSlotAssignment"' in PAGE
+        assert 'id="roiAssignmentEditor"' in PAGE
         assert '<script type="module" src="/assets/app.js"></script>' in PAGE
         assert "onclick=" not in PAGE
         assert "<style" not in PAGE
@@ -1579,6 +2182,10 @@ class TestWebUi:
         assert asset is not None
         source, content_type = asset
         javascript = source.decode("utf-8")
+        assert "applyRoiAssignments" in javascript
+        assert "assignSelectedRoi" in javascript
+        assert "reference_expected_bits" in javascript
+        assert "renderMatcherDebug" in javascript
         assert content_type == "text/javascript; charset=utf-8"
         assert "export class CameraDetail" in javascript
         assert 'this.mode = "idle"' in javascript
@@ -1699,6 +2306,7 @@ class TestWebUi:
                 "has_frame": False,
                 "last_processed_frame_at": None,
                 "detections": [],
+                "detection_mode": "apriltag",
                 "performance_mode": "auto",
                 "decode_backend": None,
                 "decode_fallback_reason": None,

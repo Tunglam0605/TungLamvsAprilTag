@@ -1,3 +1,4 @@
+import {CAMERA_SCAN_TIMEOUT_MS} from "./api.js";
 import {renderDetectionOverlay} from "./detection-overlay.js";
 
 /**
@@ -18,6 +19,7 @@ export class CameraDetail {
     fetchImage,
     text,
     toast,
+    confirmAction,
     streams,
     refreshStatus,
     navigate,
@@ -29,6 +31,7 @@ export class CameraDetail {
     this.fetchImage = fetchImage;
     this.text = text;
     this.toast = toast;
+    this.confirmAction = confirmAction;
     this.streams = streams;
     this.refreshStatus = refreshStatus;
     this.navigate = navigate;
@@ -36,15 +39,21 @@ export class CameraDetail {
     this.mode = "idle";
     this.savedRois = [this.cloneRoi()];
     this.draftRois = [this.cloneRoi()];
+    this.savedRoiAssignments = [""];
+    this.draftRoiAssignments = [""];
+    this.draftScanDetections = [null];
     this.roiBeforeSelection = [this.cloneRoi()];
-    this.firstPoint = null;
-    this.previewRoi = null;
+    this.assignmentsBeforeSelection = [""];
+    this.scanDetectionsBeforeSelection = [null];
+    this.cornerPoints = [];
+    this.previewPoint = null;
     this.canvas = null;
     this.sourceImage = null;
     this.snapshotUrl = null;
     this.wasStreamActive = false;
     this.showingDraft = false;
     this.scanning = false;
+    this.pendingScanDetections = [];
     this.selectedRoiIndex = null;
     this.hoverRoiIndex = null;
     this.debugData = null;
@@ -52,6 +61,8 @@ export class CameraDetail {
     this.debugRequestId = 0;
     this.debugEnabled = false;
     this.drawDetections = false;
+    // Debug được làm mới liên tục; giữ lựa chọn mở/đóng của người dùng qua mỗi lần render.
+    this.openMatcherDetails = new Set();
 
     this.form = document.getElementById("cameraForm");
     this.previewPanel = document.getElementById("detailPreviewPanel");
@@ -61,7 +72,12 @@ export class CameraDetail {
     this.finishButton = document.getElementById("roiFinish");
     this.resetButton = document.getElementById("roiReset");
     this.scanButton = document.getElementById("roiScan");
+    this.scanSelectedButton = document.getElementById("roiScanSelected");
+    this.manualReferenceButton = document.getElementById("roiManualReference");
     this.deleteRoiButton = document.getElementById("roiDelete");
+    this.assignmentEditor = document.getElementById("roiAssignmentEditor");
+    this.assignmentSelect = document.getElementById("roiSlotAssignment");
+    this.assignmentHint = document.getElementById("roiAssignmentHint");
     this.dirtyChip = document.getElementById("roiDirty");
     this.saveButton = document.getElementById("cameraSave");
     this.deleteButton = document.getElementById("deleteCamera");
@@ -84,7 +100,10 @@ export class CameraDetail {
     this.finishButton.addEventListener("click", () => this.finishSelection());
     this.resetButton.addEventListener("click", () => this.resetFullFrame());
     this.scanButton.addEventListener("click", () => this.scanForTags());
+    this.scanSelectedButton.addEventListener("click", () => this.scanSelectedRoi());
+    this.manualReferenceButton.addEventListener("click", () => this.createManualReference());
     this.deleteRoiButton.addEventListener("click", () => this.deleteSelectedRoi());
+    this.assignmentSelect.addEventListener("change", () => this.assignSelectedRoi());
     this.overlayToggle.addEventListener("change", () => this.toggleDetectionOverlay());
     this.debugToggle.addEventListener("change", () => this.toggleDebug());
     this.setupModeToggle.addEventListener("change", () => this.toggleSetupSettings());
@@ -103,6 +122,7 @@ export class CameraDetail {
     this.debugEnabled = localStorage.getItem(this.debugPreferenceKey()) === "true";
     this.debugToggle.checked = this.debugEnabled;
     this.mode = "idle";
+    this.pendingScanDetections = [];
     this.showingDraft = false;
     this.wasStreamActive = false;
     const camera = this.getConfig().cameras.find(item => item.id === cameraId);
@@ -124,6 +144,9 @@ export class CameraDetail {
       quad_decimate: 1,
       tag_ids: [],
       discovery_mode: false,
+      detector_mode: "apriltag",
+      bit_match_visible_threshold: 0.5,
+      bit_match_minimum_matched_bits: 18,
       roi: FULL_FRAME,
       rois: [],
     };
@@ -132,6 +155,9 @@ export class CameraDetail {
       : [value.roi || FULL_FRAME];
     this.savedRois = rois.map(roi => this.cloneRoi(roi));
     this.draftRois = rois.map(roi => this.cloneRoi(roi));
+    this.savedRoiAssignments = this.assignmentsForRois(this.savedRois, cameraId);
+    this.draftRoiAssignments = [...this.savedRoiAssignments];
+    this.draftScanDetections = this.draftRois.map(() => null);
     this.fillForm(value);
     document.getElementById("detailTitle").textContent = isCreating
       ? this.text("newCameraTitle")
@@ -270,12 +296,25 @@ export class CameraDetail {
       return;
     }
     const detections = this.debugData.detections || [];
+    const matcherDebug = detections.some(
+      detection => detection.tag_visibility_percent !== undefined,
+    );
     this.debugStatus.textContent = `${this.text("cameraDebugFrame", {
       width: this.debugData.frame_width,
       height: this.debugData.frame_height,
-    })} · ${this.text("cameraDebugDetectionCount", {count: detections.length})}`;
+    })} · ${this.text(
+      matcherDebug ? "matcherDebugCount" : "cameraDebugDetectionCount",
+      {
+        count: detections.length,
+        visible: detections.filter(detection => detection.visible).length,
+      },
+    )}`;
     if (!detections.length) {
       this.renderDebugEmpty(this.text("cameraDebugNoTags"));
+      return;
+    }
+    if (matcherDebug) {
+      this.renderMatcherDebug(detections);
       return;
     }
     const runtime = (this.getStatus().cameras || []).find(camera => camera.id === this.cameraId);
@@ -338,6 +377,156 @@ export class CameraDetail {
     this.debugContent.append(scroll);
   }
 
+  renderMatcherDebug(detections) {
+    const list = document.createElement("div");
+    list.className = "matcher-debug-list";
+    detections.forEach(detection => {
+      const card = document.createElement("article");
+      card.className = "matcher-debug-card";
+      const heading = document.createElement("div");
+      heading.className = "matcher-debug-heading";
+      const title = document.createElement("h4");
+      title.textContent = `${this.text("matcherSlot")} ${detection.slot_id} · ID ${detection.id}`;
+      const decision = document.createElement("span");
+      decision.className = `matcher-decision ${detection.visible ? "is-visible" : "is-hidden"}`;
+      decision.textContent = detection.visible
+        ? this.text("matcherSeen")
+        : this.text("matcherNotSeen");
+      heading.append(title, decision);
+
+      const requiredBits = Number(detection.required_matched_bits ?? 18);
+      const primary = document.createElement("dl");
+      primary.className = "matcher-primary-metrics";
+      primary.append(
+        this.matcherMetric(
+          "matcherMatchedBitsShort",
+          `${detection.matched_bits} / ${detection.total_bits}`,
+          this.text("matcherRequiredBits", {count: requiredBits}),
+          detection.visible ? "is-good" : "is-warning",
+        ),
+        this.matcherMetric(
+          "matcherReadableBits",
+          `${detection.readable_bits} / ${detection.total_bits}`,
+        ),
+        this.matcherMetric(
+          "geometryStatus",
+          this.geometryStatusLabel(detection.geometry?.status),
+          this.geometryReasonLabel(detection.geometry?.reason),
+          `geometry-${String(detection.geometry?.status || "UNVERIFIED").toLowerCase()}`,
+        ),
+        this.matcherMetric(
+          "matcherLatency",
+          `${Number(detection.matcher_latency_ms || 0).toFixed(3)} ms`,
+        ),
+      );
+
+      const groups = document.createElement("div");
+      groups.className = "matcher-debug-groups";
+      groups.append(
+        this.matcherMetricGroup("matcherImageQuality", [
+          ["matcherReadablePercent", `${Number(
+            detection.readable_percent ?? Number(detection.coverage_ratio || 0) * 100,
+          ).toFixed(1)}%`],
+          ["matcherMatchPercent", `${(Number(detection.match_ratio || 0) * 100).toFixed(1)}%`],
+          ["matcherContrast", `${(Number(detection.contrast_quality || 0) * 100).toFixed(1)}%`],
+          ["matcherSharpness", `${(Number(detection.sharpness_quality || 0) * 100).toFixed(1)}%`],
+        ]),
+        this.matcherMetricGroup("matcherGeometryGroup", [
+          ["geometryCenterShift", this.optionalPercent(detection.geometry?.center_shift_percent)],
+          ["geometryRotation", detection.geometry?.rotation_delta_deg == null
+            ? "—" : `${Number(detection.geometry.rotation_delta_deg).toFixed(1)}°`],
+          ["geometryScale", this.optionalPercent(detection.geometry?.scale_percent)],
+          ["geometryRoiCoverage", this.optionalPercent(detection.geometry?.roi_coverage_percent)],
+        ]),
+      );
+
+      const details = document.createElement("details");
+      details.className = "matcher-technical-details";
+      const detailsKey = `${this.cameraId}:${detection.slot_id}:${detection.id}`;
+      details.open = this.openMatcherDetails.has(detailsKey);
+      details.addEventListener("toggle", () => {
+        if (details.open) this.openMatcherDetails.add(detailsKey);
+        else this.openMatcherDetails.delete(detailsKey);
+      });
+      const summary = document.createElement("summary");
+      summary.textContent = this.text("matcherTechnicalDetails");
+      const technical = document.createElement("dl");
+      technical.className = "matcher-technical-grid";
+      technical.append(
+        this.matcherMetric(
+          "matcherQualityScore",
+          `${Number(
+            detection.confidence_percent ?? detection.tag_visibility_percent ?? 0,
+          ).toFixed(1)}%`,
+          this.text("matcherQualityScoreHint"),
+        ),
+        this.matcherMetric("matcherMismatchedBits", detection.mismatched_bits),
+        this.matcherMetric("matcherUnknownBits", detection.unknown_bits),
+      );
+      details.append(summary, technical);
+      card.append(heading, primary, groups, details);
+      list.append(card);
+    });
+    this.debugContent.append(list);
+  }
+
+  matcherMetric(labelKey, value, note = "", className = "") {
+    const item = document.createElement("div");
+    item.className = `matcher-metric ${className}`.trim();
+    const label = document.createElement("dt");
+    label.textContent = this.text(labelKey);
+    const output = document.createElement("dd");
+    output.textContent = String(value ?? "—");
+    item.append(label, output);
+    if (note) {
+      const hint = document.createElement("small");
+      hint.textContent = note;
+      item.append(hint);
+    }
+    return item;
+  }
+
+  matcherMetricGroup(titleKey, metrics) {
+    const group = document.createElement("section");
+    group.className = "matcher-metric-group";
+    const title = document.createElement("h5");
+    title.textContent = this.text(titleKey);
+    const list = document.createElement("dl");
+    metrics.forEach(([label, value]) => list.append(this.matcherMetric(label, value)));
+    group.append(title, list);
+    return group;
+  }
+
+  optionalPercent(value) {
+    return value == null ? "—" : `${Number(value).toFixed(1)}%`;
+  }
+
+  geometryStatusLabel(status) {
+    const key = {
+      OK: "geometryOk",
+      SUSPECT: "geometrySuspect",
+      CHANGED: "geometryChanged",
+      UNVERIFIABLE: "geometryUnverifiable",
+      UNVERIFIED: "geometryUnverified",
+    }[status];
+    return key ? this.text(key) : (status || this.text("geometryUnverified"));
+  }
+
+  geometryReasonLabel(reason) {
+    const key = {
+      within_limits: "geometryReasonWithinLimits",
+      tag_not_verified: "geometryReasonNotVerified",
+      outside_roi: "geometryReasonOutsideRoi",
+      near_roi_boundary: "geometryReasonNearRoi",
+      center_shift: "geometryReasonCenterShift",
+      rotation_changed: "geometryReasonRotation",
+      scale_changed: "geometryReasonScale",
+      perspective_changed: "geometryReasonPerspective",
+      awaiting_measurements: "geometryReasonAwaiting",
+    }[reason];
+    return key ? this.text(key) : (reason || "");
+  }
+
   renderAdaptiveMetrics() {
     // Backend giữ alias tên trường cũ/mới để WebUI tương thích gói cấu hình trước.
     const runtime = (this.getStatus().cameras || []).find(camera => camera.id === this.cameraId);
@@ -360,6 +549,7 @@ export class CameraDetail {
     const detectorBackend = {
       cpp: "C++",
       "python-ctypes": "Python/ctypes",
+      "partial-bit-match": "So khớp bit ROI",
     }[runtime.detector_backend] || runtime.detector_backend;
     const effectiveThreads = (
       runtime.effective_detector_threads ?? runtime.effective_threads
@@ -374,6 +564,12 @@ export class CameraDetail {
       ["runtimeDetectorBackend", detectorBackend],
       ["runtimeDetectorResolution", detectorResolution],
       ["runtimeSourceResolution", sourceResolution],
+      [
+        "runtimeGeometryVerifier",
+        runtime.geometry_verifier_latency_ms == null
+          ? null
+          : `${Number(runtime.geometry_verifier_latency_ms).toFixed(1)} ms / 1 s`,
+      ],
       [
         "runtimeDetectorThreads",
         Number(effectiveThreads) > 0
@@ -457,6 +653,7 @@ export class CameraDetail {
       cpu_limited: "adaptiveStateCpuLimited",
       quality_limited: "adaptiveStateQualityLimited",
       manual: "adaptiveStateManual",
+      bit_match: "adaptiveStateBitMatch",
     }[state];
     return key ? this.text(key) : state;
   }
@@ -468,6 +665,7 @@ export class CameraDetail {
       collecting_runtime_evidence: "adaptiveReasonCollectingEvidence",
       detector_latency_above_budget: "adaptiveReasonLatencyAboveBudget",
       within_latency_budget: "adaptiveReasonWithinBudget",
+      commissioned_reference: "adaptiveReasonCommissionedReference",
     }[reason];
     return key ? this.text(key) : reason;
   }
@@ -519,6 +717,10 @@ export class CameraDetail {
     );
     document.getElementById("cameraDetectorThreads").value = String(camera.threads || 1);
     document.getElementById("cameraQuadDecimate").value = String(camera.quad_decimate || 1);
+    document.getElementById("cameraDetectorMode").value = camera.detector_mode || "apriltag";
+    document.getElementById("cameraBitMatchMinimumBits").value = String(
+      camera.bit_match_minimum_matched_bits ?? 18,
+    );
     this.toggleSetupSettings();
     document.getElementById("cameraEnabled").checked = camera.enabled;
   }
@@ -535,10 +737,15 @@ export class CameraDetail {
       const cameras = this.cameraId
         ? config.cameras.map(camera => camera.id === this.cameraId ? item : camera)
         : [...config.cameras, item];
+      const configuredSlots = config.slots || [];
+      const baseSlots = configuredSlots.length || !this.pendingScanDetections.length
+        ? configuredSlots
+        : this.legacySlots(config, cameras);
+      const slots = this.applyRoiAssignments(baseSlots, item.id);
       const resumeStream = this.wasStreamActive || this.streams.isActive(this.preview, item.id);
       const savedConfig = await this.request("/api/config", {
         method: "POST",
-        body: JSON.stringify({cameras}),
+        body: JSON.stringify({cameras, slots, schema_version: slots.length ? 2 : config.schema_version}),
       });
       this.setConfig(savedConfig);
       this.cameraId = item.id;
@@ -548,8 +755,16 @@ export class CameraDetail {
         : [saved.roi || FULL_FRAME];
       this.savedRois = savedRois.map(roi => this.cloneRoi(roi));
       this.draftRois = savedRois.map(roi => this.cloneRoi(roi));
+      this.savedRoiAssignments = this.assignmentsForRois(
+        this.savedRois,
+        item.id,
+        savedConfig,
+      );
+      this.draftRoiAssignments = [...this.savedRoiAssignments];
+      this.draftScanDetections = this.draftRois.map(() => null);
       this.showingDraft = false;
       this.wasStreamActive = false;
+      this.pendingScanDetections = [];
       this.streams.reload(this.preview, item.id);
       if (resumeStream) this.streams.setActive(this.preview, item.id, true);
       await this.refreshStatus();
@@ -564,15 +779,27 @@ export class CameraDetail {
   }
 
   async delete() {
-    if (!this.cameraId || !confirm(this.text("confirmDelete"))) return;
+    if (!this.cameraId) return;
+    const confirmed = await this.confirmAction({
+      title: this.text("confirmDeleteTitle"),
+      message: this.text("confirmDelete"),
+      confirmLabel: this.text("confirmDeleteAction"),
+      tone: "danger",
+    });
+    if (!confirmed) return;
     this.deleteButton.disabled = true;
     this.notice.textContent = "";
     try {
       const config = this.getConfig();
+      const remainingSlots = (config.slots || []).map(slot => ({
+        ...slot,
+        views: (slot.views || []).filter(view => view.camera_id !== this.cameraId),
+      }));
       const saved = await this.request("/api/config", {
         method: "POST",
         body: JSON.stringify({
           cameras: config.cameras.filter(camera => camera.id !== this.cameraId),
+          slots: remainingSlots,
         }),
       });
       this.streams.setActive(this.preview, this.cameraId, false);
@@ -626,6 +853,13 @@ export class CameraDetail {
       minimum_working_tag_edge_px: Number(
         document.getElementById("cameraMinimumTagEdge").value,
       ),
+      detector_mode: document.getElementById("cameraDetectorMode").value,
+      // Retain the legacy score threshold in persisted configurations. Runtime
+      // presence is decided only by the explicit minimum matched-bit count.
+      bit_match_visible_threshold: previous?.bit_match_visible_threshold ?? 0.5,
+      bit_match_minimum_matched_bits: Number(
+        document.getElementById("cameraBitMatchMinimumBits").value,
+      ),
       threads: Number(document.getElementById("cameraDetectorThreads").value),
       quad_decimate: Number(document.getElementById("cameraQuadDecimate").value),
       refine_edges: previous?.refine_edges || false,
@@ -673,6 +907,8 @@ export class CameraDetail {
         || this.streams.isActive(this.preview, this.cameraId);
       this.streams.setActive(this.preview, this.cameraId, false);
       this.roiBeforeSelection = this.draftRois.map(roi => this.cloneRoi(roi));
+      this.assignmentsBeforeSelection = [...this.draftRoiAssignments];
+      this.scanDetectionsBeforeSelection = [...this.draftScanDetections];
       // The legacy default is one full-frame ROI.  Replace it with the first
       // drawn box so selecting a working area really reduces detector work;
       // keep explicit multi-ROI configurations intact.
@@ -681,9 +917,11 @@ export class CameraDetail {
         && this.roiSignature(this.draftRois) === this.roiSignature([FULL_FRAME])
       ) {
         this.draftRois = [];
+        this.draftRoiAssignments = [];
+        this.draftScanDetections = [];
       }
-      this.firstPoint = null;
-      this.previewRoi = null;
+      this.cornerPoints = [];
+      this.previewPoint = null;
       this.sourceImage = image;
       this.mode = "selecting";
       this.showingDraft = false;
@@ -721,14 +959,8 @@ export class CameraDetail {
     this.paintCanvas();
 
     canvas.addEventListener("pointermove", event => {
-      if (this.firstPoint) {
-        const roi = this.roiFromPoints(this.firstPoint, this.canvasPoint(event));
-        this.previewRoi = {
-          x: roi.x,
-          y: roi.y,
-          width: Math.max(roi.width, .001),
-          height: Math.max(roi.height, .001),
-        };
+      if (this.cornerPoints.length) {
+        this.previewPoint = this.canvasPoint(event);
         this.paintCanvas();
         return;
       }
@@ -739,11 +971,13 @@ export class CameraDetail {
         this.paintCanvas();
       }
     });
-    canvas.addEventListener("pointerdown", event => this.selectPoint(event));
-    canvas.addEventListener("pointerup", () => {
-      // After a drag completes, try to select the ROI under the cursor so the
-      // delete button acts on that box instead of always removing the last one.
-      if (this.draftRois.length > 1) this.paintCanvas();
+    canvas.addEventListener("pointerdown", event => {
+      this.selectPoint(event);
+    });
+    canvas.addEventListener("pointerleave", () => {
+      if (!this.cornerPoints.length) return;
+      this.previewPoint = null;
+      this.paintCanvas();
     });
   }
 
@@ -754,37 +988,58 @@ export class CameraDetail {
     const label = this.preview.querySelector(".selection-label");
     // A single click inside an existing ROI selects it for deletion instead of
     // starting a new box.
-    if (!this.firstPoint && this.draftRois.length > 1) {
+    if (!this.cornerPoints.length && this.draftRois.length) {
       const hit = this.roiAtPoint(point);
       if (hit >= 0) {
         this.selectedRoiIndex = hit;
-        this.previewRoi = null;
+        this.previewPoint = null;
         if (label) label.textContent = this.text("roiSelected");
         this.paintCanvas();
+        this.updateAssignmentEditor();
         this.updateControls();
         return;
       }
     }
-    if (!this.firstPoint) {
-      this.firstPoint = point;
-      this.previewRoi = {x: point.x, y: point.y, width: .001, height: .001};
-      if (label) label.textContent = this.text("roiSecondPoint");
+    this.cornerPoints = [...this.cornerPoints, point];
+    this.previewPoint = null;
+    if (this.cornerPoints.length < 4) {
+      if (label) {
+        label.textContent = this.text("roiCornerProgress", {
+          count: this.cornerPoints.length,
+          next: this.cornerPoints.length + 1,
+        });
+      }
       this.selectedRoiIndex = null;
       this.paintCanvas();
       return;
     }
-    const roi = this.clampedRoi(this.roiFromPoints(this.firstPoint, point));
-    if (roi.width < .015 || roi.height < .015) {
-      this.notice.textContent = this.text("roiTooSmall");
+    const corners = this.orderQuadCorners(this.cornerPoints);
+    const roi = this.clampedRoi(this.roiFromCorners(corners));
+    if (
+      roi.width < .015
+      || roi.height < .015
+      || this.polygonArea(corners) < .0001
+      || !this.isConvexQuad(corners)
+    ) {
+      this.notice.textContent = this.text("roiInvalidQuad");
+      this.cornerPoints = [];
+      if (label) label.textContent = this.text("roiFirstPoint");
+      this.paintCanvas();
       return;
     }
-    this.draftRois = [...this.draftRois, this.cloneRoi(roi)];
-    this.firstPoint = null;
-    this.previewRoi = null;
-    this.selectedRoiIndex = null;
+    this.draftRois = [
+      ...this.draftRois,
+      this.cloneRoi({...roi, manual_corners: corners}),
+    ];
+    this.draftRoiAssignments = [...this.draftRoiAssignments, ""];
+    this.draftScanDetections = [...this.draftScanDetections, null];
+    this.selectedRoiIndex = this.draftRois.length - 1;
+    this.cornerPoints = [];
+    this.previewPoint = null;
     this.notice.textContent = "";
     if (label) label.textContent = this.text("roiFirstPoint");
     this.paintCanvas();
+    this.updateAssignmentEditor();
     this.updateControls();
   }
 
@@ -807,11 +1062,13 @@ export class CameraDetail {
   finishSelection() {
     // Một điểm kéo dở hoặc danh sách rỗng được coi là hủy và khôi phục bản trước.
     if (this.mode !== "selecting") return;
-    if (this.firstPoint || !this.draftRois.length) {
+    if (this.cornerPoints.length || !this.draftRois.length) {
       this.draftRois = this.roiBeforeSelection.map(roi => this.cloneRoi(roi));
+      this.draftRoiAssignments = [...this.assignmentsBeforeSelection];
+      this.draftScanDetections = [...this.scanDetectionsBeforeSelection];
     }
-    this.firstPoint = null;
-    this.previewRoi = null;
+    this.cornerPoints = [];
+    this.previewPoint = null;
     this.mode = "idle";
     if (this.isDirty()) {
       this.renderDraftPreview();
@@ -829,9 +1086,12 @@ export class CameraDetail {
 
   resetFullFrame() {
     if (this.mode !== "selecting") return;
-    this.firstPoint = null;
-    this.previewRoi = null;
+    this.cornerPoints = [];
+    this.previewPoint = null;
+    this.pendingScanDetections = [];
     this.draftRois = [this.cloneRoi(FULL_FRAME)];
+    this.draftRoiAssignments = [""];
+    this.draftScanDetections = [null];
     const label = this.preview.querySelector(".selection-label");
     if (label) label.textContent = this.text("roiFirstPoint");
     this.paintCanvas();
@@ -858,9 +1118,7 @@ export class CameraDetail {
     const context = this.canvas.getContext("2d");
     const width = this.canvas.width;
     const height = this.canvas.height;
-    const rois = this.previewRoi
-      ? [...this.draftRois, this.previewRoi]
-      : this.draftRois;
+    const rois = this.draftRois;
     context.clearRect(0, 0, width, height);
     context.drawImage(this.sourceImage, 0, 0, width, height);
     context.fillStyle = "rgba(2,6,23,.5)";
@@ -884,36 +1142,100 @@ export class CameraDetail {
       const roiHeight = Math.max(1, Math.round(roi.height * height));
       const isHover = index === this.hoverRoiIndex;
       const isSelected = index === this.selectedRoiIndex;
-      const isDrafting = index === rois.length - 1 && this.previewRoi;
-      context.strokeStyle = isDrafting
-        ? "#f59e0b"
-        : isSelected
-          ? "#ef4444"
-          : isHover
-            ? "#60a5fa"
-            : "#34d399";
+      context.strokeStyle = isSelected
+        ? "#ef4444"
+        : isHover
+          ? "#60a5fa"
+          : "#34d399";
       context.lineWidth = Math.max(3, Math.round(width / 700)) * (isSelected || isHover ? 1.6 : 1);
       context.strokeRect(left, top, roiWidth, roiHeight);
       if (isSelected || isHover) {
         context.fillStyle = isSelected ? "rgba(239, 68, 68, .25)" : "rgba(96, 165, 250, .15)";
         context.fillRect(left, top, roiWidth, roiHeight);
       }
-      // Number each ROI so operators can tell boxes apart after a scan.
-      if (this.draftRois.length > 1 && !isDrafting) {
+      // Show the physical warehouse position once assigned; otherwise keep a
+      // neutral ROI number so the operator can select and assign the box.
         const labelFont = Math.max(10, Math.round(Math.min(width, height) / 90));
         context.font = `700 ${labelFont}px system-ui, sans-serif`;
         context.textAlign = "left";
         context.textBaseline = "top";
         context.fillStyle = "rgba(2,6,23,.8)";
-        const text = String(index + 1);
+        const assignedSlot = this.slotById(this.draftRoiAssignments[index]);
+        const status = this.commissioningStatusForRoi(index);
+        const baseText = assignedSlot
+          ? this.text("roiWarehouseCanvasLabel", {
+            position: this.slotPosition(assignedSlot),
+          })
+          : `ROI ${index + 1}`;
+        const text = status === "PENDING_VERIFICATION"
+          ? `${baseText} · ${this.text("roiPendingShort")}`
+          : baseText;
         const pad = Math.round(labelFont * .3);
         const tw = context.measureText(text).width + pad * 2;
         const th = labelFont + pad * 2;
         context.fillRect(left, top, tw, th);
         context.fillStyle = isSelected ? "#fee2e2" : "#d1fae5";
         context.fillText(text, left + pad, top + pad);
-      }
     });
+    // The solid box is detector workload; the dashed quadrilateral is the
+    // precise tag geometry used by bit matching. Keeping both visible prevents
+    // operators from confusing a padded ROI with the tag boundary itself.
+    this.draftRois.forEach((roi, index) => {
+      const reference = this.referenceForRoi(index);
+      const corners = Array.isArray(reference?.corners)
+        ? reference.corners
+        : roi.manual_corners;
+      if (!Array.isArray(corners) || corners.length !== 4) return;
+      context.save();
+      context.beginPath();
+      corners.forEach((point, pointIndex) => {
+        const x = Number(point[0]) * width;
+        const y = Number(point[1]) * height;
+        if (pointIndex === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      });
+      context.closePath();
+      context.setLineDash([Math.max(6, width / 150), Math.max(4, width / 220)]);
+      context.lineWidth = Math.max(3, width / 500);
+      const status = this.commissioningStatusForRoi(index);
+      context.strokeStyle = status === "ACTIVE" || status === "RUNTIME_VERIFIED"
+        ? "#22c55e"
+        : "#f59e0b";
+      context.stroke();
+      context.restore();
+    });
+    const draftCorners = this.previewPoint
+      ? [...this.cornerPoints, this.previewPoint]
+      : this.cornerPoints;
+    if (draftCorners.length) {
+      context.save();
+      context.beginPath();
+      draftCorners.forEach((point, index) => {
+        const x = point.x * width;
+        const y = point.y * height;
+        if (index === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      });
+      context.setLineDash([Math.max(6, width / 150), Math.max(4, width / 220)]);
+      context.lineWidth = Math.max(3, width / 500);
+      context.strokeStyle = "#f59e0b";
+      context.stroke();
+      this.cornerPoints.forEach((point, index) => {
+        const x = point.x * width;
+        const y = point.y * height;
+        const radius = Math.max(7, width / 220);
+        context.beginPath();
+        context.arc(x, y, radius, 0, Math.PI * 2);
+        context.fillStyle = "#f59e0b";
+        context.fill();
+        context.fillStyle = "#111827";
+        context.font = `800 ${Math.max(11, radius)}px system-ui, sans-serif`;
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(String(index + 1), x, y);
+      });
+      context.restore();
+    }
   }
 
   updateControls() {
@@ -922,7 +1244,11 @@ export class CameraDetail {
     this.setupButton.hidden = selecting;
     this.finishButton.hidden = !selecting;
     this.resetButton.hidden = !selecting;
-    this.scanButton.hidden = !selecting;
+    // Automatic scanning is a first-class setup path, not a sub-action hidden
+    // behind manual drawing mode.
+    this.scanButton.hidden = false;
+    this.scanButton.classList.toggle("primary", !selecting);
+    this.scanButton.classList.toggle("secondary", selecting);
     this.deleteRoiButton.hidden = !selecting
       || this.draftRois.length <= 1
       || (this.selectedRoiIndex === null && this.draftRois.length === 1);
@@ -931,15 +1257,20 @@ export class CameraDetail {
     this.finishButton.disabled = busy;
     this.resetButton.disabled = busy;
     this.scanButton.disabled = busy || this.scanning;
+    this.scanSelectedButton.disabled = busy || this.scanning;
+    this.manualReferenceButton.disabled = busy || this.scanning;
     this.deleteRoiButton.disabled = busy;
     this.saveButton.disabled = busy || selecting;
     this.saveButton.textContent = this.mode === "saving"
       ? this.text("saving")
       : this.cameraId ? this.text("saveConfiguration") : this.text("createAndConnect");
+    this.updateAssignmentEditor();
   }
 
   isDirty() {
-    return this.roiSignature(this.savedRois) !== this.roiSignature(this.draftRois);
+    return this.roiSignature(this.savedRois) !== this.roiSignature(this.draftRois)
+      || JSON.stringify(this.savedRoiAssignments) !== JSON.stringify(this.draftRoiAssignments)
+      || this.draftScanDetections.some(reference => reference !== null);
   }
 
   cloneRoi(roi = FULL_FRAME) {
@@ -947,12 +1278,16 @@ export class CameraDetail {
       const n = Number(value);
       return Number.isFinite(n) ? n : 0;
     };
-    return {
+    const clone = {
       x: numeric(roi?.x ?? 0),
       y: numeric(roi?.y ?? 0),
       width: numeric(roi?.width ?? 1) || 1,
       height: numeric(roi?.height ?? 1) || 1,
     };
+    if (Array.isArray(roi?.manual_corners) && roi.manual_corners.length === 4) {
+      clone.manual_corners = roi.manual_corners.map(point => [numeric(point[0]), numeric(point[1])]);
+    }
+    return clone;
   }
 
   roiSignature(rois) {
@@ -964,13 +1299,19 @@ export class CameraDetail {
   }
 
   roiSignatureOne(roi) {
-    return [roi.x, roi.y, roi.width, roi.height]
+    const bounds = [roi.x, roi.y, roi.width, roi.height]
       .map(value => Number(value).toFixed(5))
       .join("|");
+    const corners = Array.isArray(roi.manual_corners)
+      ? roi.manual_corners.flat().map(value => Number(value).toFixed(5)).join("|")
+      : "";
+    return `${bounds}|${corners}`;
   }
 
   async scanForTags() {
     if (!this.cameraId || this.scanning) return;
+    if (this.mode === "idle") await this.beginSelection();
+    if (this.mode !== "selecting") return;
     this.scanning = true;
     this.notice.textContent = this.text("scanning");
     this.updateControls();
@@ -978,29 +1319,25 @@ export class CameraDetail {
       const result = await this.request(
         `/api/cameras/${encodeURIComponent(this.cameraId)}/scan`,
         {method: "POST"},
+        CAMERA_SCAN_TIMEOUT_MS,
       );
       const detections = result?.detections || [];
       if (!detections.length) {
         this.notice.textContent = this.text("scanNoTags");
         return;
       }
-      this.draftRois = detections
-        .filter(detection => {
+      const validDetections = detections.filter(detection => {
           const [cx, cy] = detection.center || [];
           return Number.isFinite(cx) && Number.isFinite(cy);
-        })
-        .map(detection => {
-        const [cx, cy] = detection.center;
-        // Expand the box around the tag centre by 8% of the frame, then
-        // clamp the whole box inside the unit square so the backend accepts
-        // it (x + width must stay <= 1).
-        const size = 0.08;
-        let x = cx - size / 2;
-        let y = cy - size / 2;
-        x = Math.max(0, Math.min(1 - size, x));
-        y = Math.max(0, Math.min(1 - size, y));
-        return this.cloneRoi({x, y, width: size, height: size});
       });
+      this.pendingScanDetections = validDetections;
+      this.draftRois = validDetections.map(detection => this.roiForScanDetection(detection));
+      this.draftScanDetections = [...validDetections];
+      const slots = this.getConfig().slots || [];
+      this.draftRoiAssignments = validDetections.map(detection => (
+        slots.find(slot => slot.tag_id === detection.tag_id)?.id || ""
+      ));
+      this.selectedRoiIndex = this.draftRois.length ? 0 : null;
       this.notice.textContent = this.text("scanFound").replace("{n}", detections.length);
       // Paint immediately even if the user is not inside beginSelection (the
       // scan button may be clicked from a freshly loaded snapshot).
@@ -1010,30 +1347,391 @@ export class CameraDetail {
         // Canvas exists while selecting; guard anyway.
         this.paintCanvas();
       }
+      this.updateAssignmentEditor();
       this.updateControls();
     } catch (error) {
       this.notice.textContent = this.text("scanFailed");
     } finally {
       this.scanning = false;
+      this.updateControls();
     }
+  }
+
+  async scanSelectedRoi() {
+    const index = this.selectedRoiIndex;
+    if (!this.cameraId || this.scanning || index === null || index >= this.draftRois.length) {
+      return;
+    }
+    const slot = this.slotById(this.draftRoiAssignments[index]);
+    if (!slot) {
+      this.notice.textContent = this.text("roiScanAssignFirst");
+      return;
+    }
+    this.scanning = true;
+    this.notice.textContent = this.text("roiScanningSelected", {
+      position: this.slotPosition(slot),
+    });
+    this.updateControls();
+    try {
+      const result = await this.request(
+        `/api/cameras/${encodeURIComponent(this.cameraId)}/scan`,
+        {
+          method: "POST",
+          body: JSON.stringify({roi: this.draftRois[index]}),
+        },
+        CAMERA_SCAN_TIMEOUT_MS,
+      );
+      const detections = Array.isArray(result?.detections) ? result.detections : [];
+      const matching = detections
+        .filter(detection => detection.tag_id === slot.tag_id)
+        .sort((left, right) => Number(right.margin || 0) - Number(left.margin || 0));
+      if (!matching.length) {
+        if (detections.length) {
+          this.notice.textContent = this.text("roiWarehouseTagMismatch", {
+            detected: detections.map(item => item.tag_id).join(", "),
+            expected: slot.tag_id,
+          });
+        } else {
+          this.notice.textContent = this.text("roiScanSelectedNotFound", {id: slot.tag_id});
+        }
+        return;
+      }
+      this.draftScanDetections[index] = matching[0];
+      this.pendingScanDetections = [...this.pendingScanDetections, matching[0]];
+      this.notice.textContent = this.text("roiScanSelectedFound", {
+        id: slot.tag_id,
+        position: this.slotPosition(slot),
+      });
+      this.paintCanvas();
+      this.updateAssignmentEditor();
+    } catch (_error) {
+      this.notice.textContent = this.text("scanFailed");
+    } finally {
+      this.scanning = false;
+      this.updateControls();
+    }
+  }
+
+  async createManualReference() {
+    const index = this.selectedRoiIndex;
+    if (!this.cameraId || this.scanning || index === null || index >= this.draftRois.length) {
+      return;
+    }
+    const slot = this.slotById(this.draftRoiAssignments[index]);
+    if (!slot) {
+      this.notice.textContent = this.text("roiScanAssignFirst");
+      return;
+    }
+    const confirmed = await this.confirmAction({
+      title: this.text("roiManualReferenceTitle"),
+      message: this.text("roiManualReferenceConfirm", {position: this.slotPosition(slot)}),
+      confirmLabel: this.text("roiManualReferenceAction"),
+      tone: "primary",
+    });
+    if (!confirmed) return;
+    this.scanning = true;
+    this.notice.textContent = this.text("roiManualReferenceCreating");
+    this.updateControls();
+    try {
+      const reference = await this.request(
+        `/api/cameras/${encodeURIComponent(this.cameraId)}/manual-reference`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            slot_id: slot.id,
+            tag_bounds: {
+              ...this.draftRois[index],
+              corners: this.draftRois[index].manual_corners,
+            },
+          }),
+        },
+      );
+      this.draftRois[index] = this.cloneRoi(reference.roi);
+      this.draftScanDetections[index] = {
+        family: reference.reference_family,
+        tag_id: reference.reference_tag_id,
+        expected_bits: reference.reference_expected_bits,
+        corners: reference.reference_corners,
+        reference_source: reference.reference_source,
+        reference_status: reference.reference_status,
+      };
+      this.notice.textContent = this.text("roiManualReferencePending", {
+        position: this.slotPosition(slot),
+        id: slot.tag_id,
+      });
+      this.paintCanvas();
+      this.updateAssignmentEditor();
+    } catch (error) {
+      this.notice.textContent = error.message;
+    } finally {
+      this.scanning = false;
+      this.updateControls();
+    }
+  }
+
+  roiForScanDetection(detection) {
+    const corners = Array.isArray(detection.corners) ? detection.corners : [];
+    if (corners.length === 4) {
+      const xs = corners.map(point => Number(point[0]));
+      const ys = corners.map(point => Number(point[1]));
+      const left = Math.min(...xs);
+      const right = Math.max(...xs);
+      const top = Math.min(...ys);
+      const bottom = Math.max(...ys);
+      // Detector corners bound width_at_border. Flexible layouts may extend
+      // outside it, so derive the exact family expansion and add 15% room for
+      // small camera vibration instead of using one oversized fixed ROI.
+      const widthAtBorder = Math.max(1, Number(detection.width_at_border || 1));
+      const totalWidth = Math.max(widthAtBorder, Number(detection.total_width || widthAtBorder));
+      const padFactor = (totalWidth / widthAtBorder - 1) / 2 + 0.15;
+      const padX = Math.max(0.01, (right - left) * padFactor);
+      const padY = Math.max(0.01, (bottom - top) * padFactor);
+      const x = Math.max(0, left - padX);
+      const y = Math.max(0, top - padY);
+      return this.cloneRoi({
+        x,
+        y,
+        width: Math.min(1 - x, right - left + 2 * padX),
+        height: Math.min(1 - y, bottom - top + 2 * padY),
+      });
+    }
+    const [cx, cy] = detection.center;
+    const size = 0.08;
+    return this.cloneRoi({
+      x: Math.max(0, Math.min(1 - size, cx - size / 2)),
+      y: Math.max(0, Math.min(1 - size, cy - size / 2)),
+      width: size,
+      height: size,
+    });
+  }
+
+  applyRoiAssignments(slots, cameraId) {
+    const existingBySlot = new Map();
+    const withoutCamera = slots.map(slot => {
+      const views = Array.isArray(slot.views) ? slot.views : [];
+      const existing = views.find(view => view.camera_id === cameraId);
+      if (existing) existingBySlot.set(slot.id, existing);
+      return {...slot, views: views.filter(view => view.camera_id !== cameraId)};
+    });
+    return withoutCamera.map(slot => {
+      const roiIndex = this.draftRoiAssignments.findIndex(slotId => slotId === slot.id);
+      if (roiIndex < 0) return slot;
+      const roi = this.draftRois[roiIndex];
+      const detection = this.draftScanDetections[roiIndex];
+      const existing = existingBySlot.get(slot.id) || {};
+      const view = {
+        ...existing,
+        camera_id: cameraId,
+        roi_x: roi.x,
+        roi_y: roi.y,
+        roi_width: roi.width,
+        roi_height: roi.height,
+        priority: Number(existing.priority || 0),
+      };
+      if (
+        detection
+        && detection.tag_id === slot.tag_id
+        && Array.isArray(detection.corners)
+        && detection.corners.length === 4
+      ) {
+        Object.assign(view, {
+          reference_version: 1,
+          reference_family: detection.family,
+          reference_tag_id: detection.tag_id,
+          reference_expected_bits: detection.expected_bits,
+          reference_corners: detection.corners,
+          reference_source: detection.reference_source || "scan",
+          reference_status: detection.reference_status || "ACTIVE",
+        });
+      }
+      return {...slot, views: [...slot.views, view]};
+    });
+  }
+
+  assignmentsForRois(rois, cameraId, config = this.getConfig()) {
+    const candidates = (config.slots || []).flatMap(slot => (
+      (slot.views || [])
+        .filter(view => view.camera_id === cameraId)
+        .map(view => ({slot, view}))
+    ));
+    // Prefer commissioned views when legacy data contains several ambiguous
+    // full-frame assignments for the same camera.
+    candidates.sort((left, right) => (
+      Number(Boolean(right.view.reference_version)) - Number(Boolean(left.view.reference_version))
+    ));
+    const usedSlots = new Set();
+    return rois.map(roi => {
+      const signature = this.roiSignatureOne(roi);
+      const match = candidates.find(item => (
+        !usedSlots.has(item.slot.id)
+        && this.roiSignatureOne(this.roiFromView(item.view)) === signature
+      ));
+      if (!match) return "";
+      usedSlots.add(match.slot.id);
+      return match.slot.id;
+    });
+  }
+
+  roiFromView(view) {
+    return this.cloneRoi({
+      x: view.roi_x,
+      y: view.roi_y,
+      width: view.roi_width,
+      height: view.roi_height,
+    });
+  }
+
+  slotById(slotId) {
+    if (!slotId) return null;
+    return (this.getConfig().slots || []).find(slot => slot.id === slotId) || null;
+  }
+
+  slotPosition(slot) {
+    const columns = Number(this.getConfig().warehouse?.columns || 0);
+    return columns > 0 ? (slot.row - 1) * columns + slot.column : slot.id;
+  }
+
+  slotOptionLabel(slot) {
+    return this.text("roiWarehouseOption", {
+      position: this.slotPosition(slot),
+      row: slot.row,
+      column: slot.column,
+      id: slot.tag_id,
+    });
+  }
+
+  updateAssignmentEditor() {
+    const index = this.selectedRoiIndex;
+    const visible = this.mode === "selecting" && index !== null && index < this.draftRois.length;
+    this.assignmentEditor.hidden = !visible;
+    if (!visible) return;
+    const selectedSlotId = this.draftRoiAssignments[index] || "";
+    const usedByOtherRois = new Set(
+      this.draftRoiAssignments.filter((slotId, roiIndex) => roiIndex !== index && slotId),
+    );
+    const detection = this.draftScanDetections[index];
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = this.text("roiWarehouseUnassigned");
+    const options = (this.getConfig().slots || []).map(slot => {
+      const option = document.createElement("option");
+      option.value = slot.id;
+      option.textContent = this.slotOptionLabel(slot);
+      option.disabled = usedByOtherRois.has(slot.id)
+        || Boolean(detection && detection.tag_id !== slot.tag_id);
+      return option;
+    });
+    this.assignmentSelect.replaceChildren(empty, ...options);
+    this.assignmentSelect.value = selectedSlotId;
+    const commissioningStatus = this.commissioningStatusForRoi(index);
+    this.assignmentHint.textContent = commissioningStatus === "PENDING_VERIFICATION"
+      ? this.text("roiPendingVerificationHint")
+      : commissioningStatus === "RUNTIME_VERIFIED"
+        ? this.text("roiRuntimeVerifiedHint")
+        : this.text("roiWarehousePositionHint");
+  }
+
+  commissioningStatusForRoi(index) {
+    const slotId = this.draftRoiAssignments[index];
+    if (!slotId) return "UNCOMMISSIONED";
+    const runtimeCamera = (this.getStatus().cameras || []).find(
+      camera => camera.id === this.cameraId,
+    );
+    const runtimeDetection = (runtimeCamera?.detections || []).find(
+      detection => detection.slot_id === slotId,
+    );
+    if (runtimeDetection?.commissioning_status) return runtimeDetection.commissioning_status;
+    const reference = this.referenceForRoi(index);
+    if (reference?.reference_status) return reference.reference_status;
+    if (
+      reference?.reference_version
+      || (reference?.tag_id !== undefined && Array.isArray(reference?.corners))
+    ) return "ACTIVE";
+    return "UNCOMMISSIONED";
+  }
+
+  referenceForRoi(index) {
+    const draft = this.draftScanDetections[index];
+    if (draft) return draft;
+    const slotId = this.draftRoiAssignments[index];
+    if (!slotId) return null;
+    const slot = this.slotById(slotId);
+    const view = (slot?.views || []).find(view => view.camera_id === this.cameraId);
+    if (!view?.reference_version) return null;
+    return {
+      reference_version: view.reference_version,
+      reference_status: view.reference_status,
+      corners: view.reference_corners,
+    };
+  }
+
+  assignSelectedRoi() {
+    const index = this.selectedRoiIndex;
+    if (index === null || index >= this.draftRois.length) return;
+    const slotId = this.assignmentSelect.value;
+    const duplicate = this.draftRoiAssignments.some(
+      (assigned, roiIndex) => roiIndex !== index && assigned === slotId && slotId,
+    );
+    if (duplicate) {
+      this.notice.textContent = this.text("roiWarehouseDuplicate");
+      this.updateAssignmentEditor();
+      return;
+    }
+    const slot = this.slotById(slotId);
+    const detection = this.draftScanDetections[index];
+    if (slot && detection && slot.tag_id !== detection.tag_id) {
+      this.notice.textContent = this.text("roiWarehouseTagMismatch", {
+        detected: detection.tag_id,
+        expected: slot.tag_id,
+      });
+      this.updateAssignmentEditor();
+      return;
+    }
+    this.draftRoiAssignments[index] = slotId;
+    this.notice.textContent = "";
+    this.paintCanvas();
+    this.updateAssignmentEditor();
+    this.updateControls();
+  }
+
+  legacySlots(config, cameras) {
+    const warehouse = config.warehouse || {};
+    const rows = Number(warehouse.rows || 0);
+    const columns = Number(warehouse.columns || 0);
+    if (!rows || !columns) return [];
+    const overrides = new Map(
+      (warehouse.cells || []).map(cell => [`${cell.row}:${cell.column}`, cell.tag_id]),
+    );
+    const start = Number(warehouse.start_tag_id || 0);
+    const slots = [];
+    for (let row = 1; row <= rows; row += 1) {
+      for (let column = 1; column <= columns; column += 1) {
+        const index = (row - 1) * columns + column - 1;
+        slots.push({
+          id: `R${String(row).padStart(2, "0")}C${String(column).padStart(2, "0")}`,
+          row,
+          column,
+          tag_id: overrides.get(`${row}:${column}`) ?? start + index,
+          enabled: true,
+          // Legacy warehouse layouts contain no truthful camera assignment.
+          // Start unassigned; each camera scan adds only the slots it sees.
+          views: [],
+        });
+      }
+    }
+    return slots;
   }
 
   deleteSelectedRoi() {
     if (this.mode !== "selecting" || this.draftRois.length <= 1) return;
     const target = this.selectedRoiIndex ?? this.draftRois.length - 1;
     this.draftRois = this.draftRois.filter((_, index) => index !== target);
+    this.draftRoiAssignments = this.draftRoiAssignments.filter((_, index) => index !== target);
+    this.draftScanDetections = this.draftScanDetections.filter((_, index) => index !== target);
     this.selectedRoiIndex = null;
+    this.updateAssignmentEditor();
     if (this.canvas) this.paintCanvas();
     this.updateControls();
-  }
-
-  roiFromPoints(first, second) {
-    return {
-      x: Math.min(first.x, second.x),
-      y: Math.min(first.y, second.y),
-      width: Math.abs(first.x - second.x),
-      height: Math.abs(first.y - second.y),
-    };
   }
 
   clampedRoi(roi) {
@@ -1065,10 +1763,63 @@ export class CameraDetail {
   cleanupSelection() {
     this.canvas = null;
     this.sourceImage = null;
-    this.firstPoint = null;
-    this.previewRoi = null;
+    this.cornerPoints = [];
+    this.previewPoint = null;
     this.hoverRoiIndex = null;
+    this.selectedRoiIndex = null;
+    this.assignmentEditor.hidden = true;
     this.releaseSnapshot();
+  }
+
+  roiFromCorners(corners) {
+    const xs = corners.map(point => Number(point[0]));
+    const ys = corners.map(point => Number(point[1]));
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    return {
+      x,
+      y,
+      width: Math.max(...xs) - x,
+      height: Math.max(...ys) - y,
+    };
+  }
+
+  orderQuadCorners(points) {
+    const center = points.reduce(
+      (total, point) => ({x: total.x + point.x / 4, y: total.y + point.y / 4}),
+      {x: 0, y: 0},
+    );
+    const around = [...points].sort((left, right) => (
+      Math.atan2(left.y - center.y, left.x - center.x)
+      - Math.atan2(right.y - center.y, right.x - center.x)
+    ));
+    let bottomLeft = 0;
+    around.forEach((point, index) => {
+      if (point.y - point.x > around[bottomLeft].y - around[bottomLeft].x) {
+        bottomLeft = index;
+      }
+    });
+    return Array.from({length: 4}, (_value, offset) => {
+      const point = around[(bottomLeft - offset + 4) % 4];
+      return [point.x, point.y];
+    });
+  }
+
+  polygonArea(corners) {
+    return Math.abs(corners.reduce((area, point, index) => {
+      const next = corners[(index + 1) % corners.length];
+      return area + point[0] * next[1] - next[0] * point[1];
+    }, 0)) / 2;
+  }
+
+  isConvexQuad(corners) {
+    const crosses = corners.map((point, index) => {
+      const next = corners[(index + 1) % 4];
+      const after = corners[(index + 2) % 4];
+      return (next[0] - point[0]) * (after[1] - next[1])
+        - (next[1] - point[1]) * (after[0] - next[0]);
+    });
+    return crosses.every(value => value > 1e-7) || crosses.every(value => value < -1e-7);
   }
 
   releaseSnapshot() {
