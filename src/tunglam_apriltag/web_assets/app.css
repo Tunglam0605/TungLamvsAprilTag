@@ -786,6 +786,97 @@ body.camera-wall-expanded { overflow: hidden; }
 }
 .matcher-technical-details[open] summary { color: var(--text); }
 .matcher-technical-grid { border-top: 1px solid var(--border-soft); }
+.relocation-history { border-top: 1px solid var(--border-soft); }
+.relocation-history > summary {
+  display: flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+}
+.relocation-history > summary::marker { color: var(--accent); }
+.relocation-history-count {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font: 700 10px "Fira Code", Consolas, monospace;
+}
+.relocation-history-content {
+  padding: 14px;
+  border-top: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--surface-soft) 82%, transparent);
+}
+.relocation-history-overview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.relocation-history-overview strong { color: var(--text); font-size: 12px; }
+.relocation-history-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 12px;
+}
+.relocation-history-item {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.relocation-history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 11px;
+}
+.relocation-history-meta strong { color: var(--accent); }
+.relocation-history-meta time {
+  color: var(--muted);
+  font: 600 10px "Fira Code", Consolas, monospace;
+  text-align: right;
+}
+.relocation-history-item img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #050911;
+}
+.relocation-history-legend {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.relocation-history-empty {
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.relocation-history-empty.is-error { color: var(--danger); }
+.relocation-history-more { display: block; margin: 12px auto 0; min-height: 44px; }
 @media (max-width: 760px) {
   .matcher-primary-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .matcher-debug-groups { grid-template-columns: 1fr; }
@@ -795,6 +886,10 @@ body.camera-wall-expanded { overflow: hidden; }
   .matcher-debug-heading { align-items: flex-start; flex-direction: column; }
   .matcher-primary-metrics,
   .matcher-metric-group dl { grid-template-columns: 1fr; }
+  .relocation-history > summary,
+  .relocation-history-overview,
+  .relocation-history-meta { align-items: flex-start; flex-direction: column; }
+  .relocation-history-meta time { text-align: left; }
 }
 .camera-detail-layout.creating-camera {
   grid-template-columns: minmax(0, 860px);

@@ -63,6 +63,10 @@ export class CameraDetail {
     this.drawDetections = false;
     // Debug được làm mới liên tục; giữ lựa chọn mở/đóng của người dùng qua mỗi lần render.
     this.openMatcherDetails = new Set();
+    this.openRelocationHistory = new Set();
+    this.relocationHistoryCache = new Map();
+    this.relocationHistoryLoading = new Set();
+    this.relocationHistoryVersion = null;
 
     this.form = document.getElementById("cameraForm");
     this.previewPanel = document.getElementById("detailPreviewPanel");
@@ -113,6 +117,12 @@ export class CameraDetail {
     // Mỗi lần mở tăng request ID để bỏ qua response debug muộn của camera trước.
     this.cleanupSelection();
     if (this.cameraId !== cameraId) this.suspendPreview();
+    if (this.cameraId !== cameraId) {
+      this.openRelocationHistory.clear();
+      this.relocationHistoryCache.clear();
+      this.relocationHistoryLoading.clear();
+      this.relocationHistoryVersion = null;
+    }
     this.debugRequestId += 1;
     this.debugData = null;
     this.debugLoading = false;
@@ -187,6 +197,12 @@ export class CameraDetail {
 
   updateRuntime() {
     if (!this.cameraId || this.mode === "selecting" || this.mode === "loading") return;
+    const runtime = (this.getStatus().cameras || []).find(camera => camera.id === this.cameraId);
+    const historyVersion = runtime?.reference_rescan?.last_completed_at ?? null;
+    if (historyVersion !== this.relocationHistoryVersion) {
+      this.relocationHistoryVersion = historyVersion;
+      this.relocationHistoryCache.clear();
+    }
     if (!this.showingDraft) this.renderPreview();
     this.refreshDebug();
   }
@@ -464,10 +480,164 @@ export class CameraDetail {
         this.matcherMetric("matcherUnknownBits", detection.unknown_bits),
       );
       details.append(summary, technical);
-      card.append(heading, primary, groups, details);
+      card.append(
+        heading,
+        primary,
+        groups,
+        details,
+        this.relocationHistoryDetails(detection),
+      );
       list.append(card);
     });
     this.debugContent.append(list);
+  }
+
+  relocationHistoryDetails(detection) {
+    const key = `${this.cameraId}:${detection.slot_id}:${detection.id}`;
+    const details = document.createElement("details");
+    details.className = "relocation-history";
+    details.open = this.openRelocationHistory.has(key);
+
+    const summary = document.createElement("summary");
+    const title = document.createElement("span");
+    title.textContent = this.text("relocationHistoryTitle");
+    const count = document.createElement("span");
+    count.className = "relocation-history-count";
+    const cached = this.relocationHistoryCache.get(key);
+    count.textContent = cached && !cached.error
+      ? this.text("relocationHistoryCount", {count: cached.total_count})
+      : this.text("relocationHistorySevenDays");
+    summary.append(title, count);
+
+    const content = document.createElement("div");
+    content.className = "relocation-history-content";
+    this.renderRelocationHistoryContent(content, key, detection);
+    details.append(summary, content);
+    details.addEventListener("toggle", () => {
+      if (details.open) {
+        this.openRelocationHistory.add(key);
+        this.loadRelocationHistory(key, detection);
+      } else {
+        this.openRelocationHistory.delete(key);
+      }
+    });
+    if (details.open && !cached) {
+      queueMicrotask(() => this.loadRelocationHistory(key, detection));
+    }
+    return details;
+  }
+
+  renderRelocationHistoryContent(container, key, detection) {
+    const history = this.relocationHistoryCache.get(key);
+    if (!history) {
+      const message = document.createElement("p");
+      message.className = "relocation-history-empty";
+      message.textContent = this.relocationHistoryLoading.has(key)
+        ? this.text("relocationHistoryLoading")
+        : this.text("relocationHistoryOpenHint");
+      container.append(message);
+      return;
+    }
+    if (history.error) {
+      const message = document.createElement("p");
+      message.className = "relocation-history-empty is-error";
+      message.textContent = this.text("relocationHistoryLoadFailed");
+      container.append(message);
+      return;
+    }
+
+    const overview = document.createElement("div");
+    overview.className = "relocation-history-overview";
+    const total = document.createElement("strong");
+    total.textContent = this.text("relocationHistoryTotal", {count: history.total_count});
+    const retention = document.createElement("span");
+    retention.textContent = this.text("relocationHistoryRetention", {
+      days: history.retention_days,
+    });
+    overview.append(total, retention);
+    container.append(overview);
+
+    if (!history.events.length) {
+      const empty = document.createElement("p");
+      empty.className = "relocation-history-empty";
+      empty.textContent = this.text("relocationHistoryEmpty");
+      container.append(empty);
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "relocation-history-list";
+    history.events.forEach(event => {
+      const item = document.createElement("article");
+      item.className = "relocation-history-item";
+      const meta = document.createElement("div");
+      meta.className = "relocation-history-meta";
+      const occurrence = document.createElement("strong");
+      occurrence.textContent = this.text("relocationHistoryOccurrence", {
+        number: event.occurrence_number,
+      });
+      const timestamp = document.createElement("time");
+      const date = new Date(Number(event.occurred_at) * 1000);
+      timestamp.dateTime = date.toISOString();
+      timestamp.textContent = date.toLocaleString();
+      meta.append(occurrence, timestamp);
+      item.append(meta);
+      if (event.has_image) {
+        const image = document.createElement("img");
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.src = `/api/reference-relocations/${encodeURIComponent(event.id)}/image.jpg`;
+        image.alt = this.text("relocationHistoryImageAlt", {
+          id: detection.id,
+          time: timestamp.textContent,
+        });
+        item.append(image);
+        const legend = document.createElement("p");
+        legend.className = "relocation-history-legend";
+        legend.textContent = this.text("relocationHistoryLegend");
+        item.append(legend);
+      }
+      list.append(item);
+    });
+    container.append(list);
+
+    if (history.has_more) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "button secondary relocation-history-more";
+      more.textContent = this.text("relocationHistoryMore");
+      more.addEventListener("click", () => this.loadRelocationHistory(key, detection, true));
+      container.append(more);
+    }
+  }
+
+  async loadRelocationHistory(key, detection, append = false) {
+    if (!this.cameraId || this.relocationHistoryLoading.has(key)) return;
+    const existing = this.relocationHistoryCache.get(key);
+    if (!append && existing && !existing.error) return;
+    const cameraId = this.cameraId;
+    this.relocationHistoryLoading.add(key);
+    try {
+      const offset = append && existing ? existing.events.length : 0;
+      const query = new URLSearchParams({
+        slot_id: detection.slot_id,
+        tag_id: String(detection.id),
+        limit: "20",
+        offset: String(offset),
+      });
+      const page = await this.request(
+        `/api/cameras/${encodeURIComponent(cameraId)}/reference-history?${query}`,
+      );
+      if (this.cameraId !== cameraId) return;
+      this.relocationHistoryCache.set(key, append && existing
+        ? {...page, events: [...existing.events, ...page.events]}
+        : page);
+    } catch (_error) {
+      if (this.cameraId === cameraId) this.relocationHistoryCache.set(key, {error: true});
+    } finally {
+      this.relocationHistoryLoading.delete(key);
+      if (this.cameraId === cameraId) this.renderDebug();
+    }
   }
 
   matcherMetric(labelKey, value, note = "", className = "") {

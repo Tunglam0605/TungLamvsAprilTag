@@ -9,7 +9,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.assets import load_asset
@@ -200,7 +200,8 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 application.add_preview_client(camera_id, -1)
 
         def do_GET(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
+            parsed_url = urlparse(self.path)
+            path = parsed_url.path
             if path.startswith("/assets/"):
                 asset_name = path.removeprefix("/assets/")
                 asset = load_asset(asset_name)
@@ -283,6 +284,53 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, slot)
                 return
             prefix = "/api/cameras/"
+            history_suffix = "/reference-history"
+            if path.startswith(prefix) and path.endswith(history_suffix):
+                if not self._require_authorized() or not self._require_camera_authorized():
+                    return
+                camera_id = unquote(path[len(prefix) : -len(history_suffix)])
+                query = parse_qs(parsed_url.query)
+                slot_id = query.get("slot_id", [""])[0]
+                try:
+                    tag_id = int(query.get("tag_id", [""])[0])
+                    limit = int(query.get("limit", ["20"])[0])
+                    offset = int(query.get("offset", ["0"])[0])
+                    history = application.reference_relocation_history(
+                        camera_id,
+                        slot_id,
+                        tag_id,
+                        limit=limit,
+                        offset=offset,
+                    )
+                except (TypeError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, history)
+                return
+            relocation_image_prefix = "/api/reference-relocations/"
+            relocation_image_suffix = "/image.jpg"
+            if path.startswith(relocation_image_prefix) and path.endswith(
+                relocation_image_suffix
+            ):
+                if not self._require_authorized() or not self._require_camera_authorized():
+                    return
+                raw_event_id = path[
+                    len(relocation_image_prefix) : -len(relocation_image_suffix)
+                ]
+                try:
+                    event_id = int(raw_event_id)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid event ID"})
+                    return
+                jpeg = application.reference_relocation_image(event_id)
+                if jpeg is None:
+                    self._send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "Relocation image not found or expired"},
+                    )
+                else:
+                    self._send_bytes(HTTPStatus.OK, jpeg, "image/jpeg")
+                return
             stream_suffix = "/stream.mjpg"
             if path.startswith(prefix) and path.endswith(stream_suffix):
                 if not self._require_authorized():

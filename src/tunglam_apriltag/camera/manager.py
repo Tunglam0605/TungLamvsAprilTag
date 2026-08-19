@@ -985,6 +985,7 @@ class ReferenceRelocation:
     reference_family: str
     reference_expected_bits: str
     detected_at: float
+    evidence_jpeg: bytes | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2702,6 +2703,64 @@ def _reference_relocation_needed(
     ) >= 0.01
 
 
+def _reference_relocation_evidence_jpeg(
+    frame: np.ndarray,
+    previous_corners: tuple[tuple[float, float], ...],
+    new_corners: tuple[tuple[float, float], ...],
+    *,
+    tag_id: int,
+    slot_id: str,
+) -> bytes | None:
+    """Render a compact pre-update frame with old/red and new/green geometry."""
+    if frame.ndim not in (2, 3) or frame.shape[0] <= 0 or frame.shape[1] <= 0:
+        return None
+    image = frame.copy()
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    height, width = image.shape[:2]
+    maximum_width = 1280
+    if width > maximum_width:
+        scale = maximum_width / width
+        image = cv2.resize(
+            image,
+            (maximum_width, max(1, int(round(height * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    output_height, output_width = image.shape[:2]
+
+    def draw(corners: tuple[tuple[float, float], ...], color: tuple[int, int, int]) -> None:
+        if len(corners) != 4:
+            return
+        points = np.asarray(
+            [
+                [
+                    int(round(float(x) * output_width)),
+                    int(round(float(y) * output_height)),
+                ]
+                for x, y in corners
+            ],
+            dtype=np.int32,
+        )
+        cv2.polylines(image, [points], True, color, 3, cv2.LINE_AA)
+
+    draw(previous_corners, (40, 70, 230))
+    draw(new_corners, (65, 210, 110))
+    label = f"{slot_id} | ID {tag_id} | OLD: red | NEW: green"
+    cv2.rectangle(image, (8, 8), (min(output_width - 8, 430), 42), (12, 18, 28), -1)
+    cv2.putText(
+        image,
+        label,
+        (18, 31),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (245, 245, 245),
+        1,
+        cv2.LINE_AA,
+    )
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return bytes(encoded) if ok else None
+
+
 def _camera_slot_view_signature(
     config: MonitoringConfig,
     camera_id: str,
@@ -3216,6 +3275,7 @@ class CameraMonitorManager:
         samples: dict[int, list[np.ndarray]] = {tag_id: [] for tag_id in expected_ids}
         ambiguous_ids: set[int] = set()
         frame_shape: tuple[int, ...] | None = None
+        evidence_frame: np.ndarray | None = None
         last_sequence: int | None = None
         detector = AprilTagDetector(
             family=camera.family,
@@ -3234,6 +3294,7 @@ class CameraMonitorManager:
                     break
                 frame, captured_at_s, last_sequence = frame_data
                 frame_shape = frame.shape
+                evidence_frame = frame
                 detections = detector.detect(
                     FramePacket(frame, captured_at_s, last_sequence)
                 )
@@ -3289,6 +3350,17 @@ class CameraMonitorManager:
                         reference_family=camera.family,
                         reference_expected_bits=pattern.expected_bits,
                         detected_at=time.time(),
+                        evidence_jpeg=(
+                            _reference_relocation_evidence_jpeg(
+                                evidence_frame,
+                                view.reference_corners,
+                                corners,
+                                tag_id=slot.tag_id,
+                                slot_id=slot.slot_id,
+                            )
+                            if evidence_frame is not None
+                            else None
+                        ),
                     )
                 )
         result = "updated" if updates else "unchanged"

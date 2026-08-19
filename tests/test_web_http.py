@@ -98,3 +98,67 @@ def test_assets_remain_public_while_api_remains_unauthorized() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_relocation_history_and_image_require_camera_admin_access() -> None:
+    class HistoryApplication(_AuthRoutingApplication):
+        def camera_authorized(self, cookie: str | None) -> bool:
+            return cookie == "webui_session=valid"
+
+        def reference_relocation_history(
+            self,
+            camera_id: str,
+            slot_id: str,
+            tag_id: int,
+            *,
+            limit: int,
+            offset: int,
+        ) -> dict[str, object]:
+            assert (camera_id, slot_id, tag_id, limit, offset) == (
+                "gate-a",
+                "A01",
+                4,
+                20,
+                0,
+            )
+            return {"total_count": 1, "events": [{"id": 7}]}
+
+        def reference_relocation_image(self, event_id: int) -> bytes | None:
+            assert event_id == 7
+            return b"jpeg-evidence"
+
+    app = HistoryApplication()
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_handler(app),  # type: ignore[arg-type]
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        history_path = (
+            "/api/cameras/gate-a/reference-history?slot_id=A01&tag_id=4"
+        )
+        status, _, _ = _get(server.server_port, history_path)
+        assert status == HTTPStatus.UNAUTHORIZED
+
+        status, headers, body = _get(
+            server.server_port,
+            history_path,
+            cookie="webui_session=valid",
+        )
+        assert status == HTTPStatus.OK
+        assert headers["Content-Type"] == "application/json; charset=utf-8"
+        assert json.loads(body)["total_count"] == 1
+
+        status, headers, body = _get(
+            server.server_port,
+            "/api/reference-relocations/7/image.jpg",
+            cookie="webui_session=valid",
+        )
+        assert status == HTTPStatus.OK
+        assert headers["Content-Type"] == "image/jpeg"
+        assert body == b"jpeg-evidence"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

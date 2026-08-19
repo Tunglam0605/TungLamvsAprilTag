@@ -336,6 +336,11 @@ def test_bit_match_debug_prioritizes_decision_and_avoids_wide_table() -> None:
     assert "referenceRescanLabel(runtime.reference_rescan)" in camera_detail
     assert 'runtimeReferenceRescan: "Tái định vị toàn khung"' in translations
     assert "referenceRescanAmbiguous" in translations
+    assert "this.relocationHistoryDetails(detection)" in camera_detail
+    assert "/reference-history?${query}" in camera_detail
+    assert "/api/reference-relocations/${encodeURIComponent(event.id)}/image.jpg" in camera_detail
+    assert 'image.loading = "lazy"' in camera_detail
+    assert "relocationHistoryRetention" in translations
 
 
 def test_webui_contract_supports_fault_and_processing_stale() -> None:

@@ -412,6 +412,8 @@ def test_periodic_full_frame_rescan_confirms_and_proposes_same_id_relocation(
     assert updates[0].tag_id == 4
     assert np.mean(np.asarray(updates[0].reference_corners), axis=0)[0] == pytest.approx(0.6)
     assert updates[0].roi.x > 0.35
+    assert updates[0].evidence_jpeg is not None
+    assert updates[0].evidence_jpeg.startswith(b"\xff\xd8")
 
 
 def test_periodic_full_frame_rescan_keeps_reference_when_id_is_missing_or_ambiguous(

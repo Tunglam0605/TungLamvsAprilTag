@@ -187,7 +187,8 @@ def test_confirmed_periodic_relocation_is_persisted_as_an_active_reference(
         previous_reference_corners=(),
         reference_family=application.manager.config.warehouse.family,
         reference_expected_bits=pattern.expected_bits,
-        detected_at=1.0,
+        detected_at=time.time(),
+        evidence_jpeg=b"evidence-jpeg",
     )
     try:
         assert application._apply_reference_relocations((update,)) == 1
@@ -198,6 +199,16 @@ def test_confirmed_periodic_relocation_is_persisted_as_an_active_reference(
         assert view.reference_tag_id == 4
         assert view.reference_corners == update.reference_corners
         assert view.commissioning_status == "ACTIVE"
+        history = application.reference_relocation_history("gate-a", "A01", 4)
+        assert history["total_count"] == 1
+        assert history["events"][0]["occurrence_number"] == 1
+        assert application.reference_relocation_image(history["events"][0]["id"]) == (
+            b"evidence-jpeg"
+        )
+        assert application._apply_reference_relocations((update,)) == 0
+        assert application.reference_relocation_history("gate-a", "A01", 4)[
+            "total_count"
+        ] == 1
     finally:
         application.close()
 

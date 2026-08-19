@@ -37,6 +37,7 @@ from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
+from tunglam_apriltag.web.relocation_history import ReferenceRelocationHistory
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 
 LOGGER = logging.getLogger(__name__)
@@ -140,6 +141,14 @@ class WebUiApplication:
             session_seconds,
             cookie_name=CAMERA_ADMIN_COOKIE,
         )
+        project_root = (
+            self.config_path.parent.parent
+            if self.config_path.parent.name.lower() == "config"
+            else self.config_path.parent
+        )
+        self.reference_history = ReferenceRelocationHistory(
+            project_root / "data" / "reference-relocations.db"
+        )
         config = load_monitoring_config(self.config_path)
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         registry = _slot_registry(config)
@@ -192,13 +201,12 @@ class WebUiApplication:
                 self._output_publisher.close()
                 self.manager.close()
                 raise
-            if self.manager.config.reference_rescan_interval_s > 0.0:
-                self._reference_rescan_stop.clear()
-                self._reference_rescan_thread = threading.Thread(
-                    target=self._reference_rescan_loop,
-                    name="apriltag-reference-rescan",
-                )
-                self._reference_rescan_thread.start()
+            self._reference_rescan_stop.clear()
+            self._reference_rescan_thread = threading.Thread(
+                target=self._reference_rescan_loop,
+                name="apriltag-reference-rescan",
+            )
+            self._reference_rescan_thread.start()
             self._running = True
 
     def close(self) -> None:
@@ -669,14 +677,18 @@ class WebUiApplication:
         """Wait the configured interval, then recalibrate without extra RTSP sessions."""
         while not self._reference_rescan_stop.is_set():
             interval = self.manager.config.reference_rescan_interval_s
-            if interval <= 0.0 or self._reference_rescan_stop.wait(interval):
+            wait_seconds = interval if interval > 0.0 else 3600.0
+            if self._reference_rescan_stop.wait(wait_seconds):
                 return
             try:
-                self.run_reference_rescan_once()
+                if interval > 0.0:
+                    self.run_reference_rescan_once()
             except Exception:
                 # Calibration is maintenance work. It must never stop capture,
                 # warehouse state or the MQTT publisher.
                 LOGGER.exception("Automatic full-frame reference rescan failed")
+            finally:
+                self.reference_history.cleanup()
 
     def _apply_reference_relocations(
         self,
@@ -689,6 +701,7 @@ class WebUiApplication:
             mapping = monitoring_config_to_mapping(self.manager.config)
             by_key = {(item.camera_id, item.slot_id): item for item in updates}
             applied = 0
+            applied_updates: list[ReferenceRelocation] = []
             for slot in mapping["slots"]:
                 for view in slot.get("views", []):
                     update = by_key.get((view.get("camera_id"), slot.get("id")))
@@ -718,11 +731,64 @@ class WebUiApplication:
                         }
                     )
                     applied += 1
+                    applied_updates.append(update)
             if not applied:
                 return 0
             self._save_cameras_locked({"slots": mapping["slots"]})
+            for update in applied_updates:
+                try:
+                    self.reference_history.record(
+                        occurred_at=update.detected_at,
+                        camera_id=update.camera_id,
+                        slot_id=update.slot_id,
+                        tag_id=update.tag_id,
+                        family=update.reference_family,
+                        previous_corners=update.previous_reference_corners,
+                        new_corners=update.reference_corners,
+                        evidence_jpeg=update.evidence_jpeg,
+                    )
+                except Exception:
+                    LOGGER.exception(
+                        "Could not store relocation history for camera %s slot %s",
+                        update.camera_id,
+                        update.slot_id,
+                    )
             LOGGER.info("Automatically relocated %d camera/slot references", applied)
             return applied
+
+    def reference_relocation_history(
+        self,
+        camera_id: str,
+        slot_id: str,
+        tag_id: int,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Return the retained relocation audit trail for one assigned Tag ID."""
+        camera = next(
+            (item for item in self.manager.config.cameras if item.camera_id == camera_id),
+            None,
+        )
+        slot = next(
+            (item for item in self.manager.config.slots if item.slot_id == slot_id),
+            None,
+        )
+        if camera is None or slot is None or slot.tag_id != int(tag_id):
+            raise ValueError("Unknown camera, slot or Tag ID assignment")
+        if not any(view.camera_id == camera_id for view in slot.views):
+            raise ValueError("Tag ID is not assigned to this camera")
+        return self.reference_history.list_events(
+            camera_id,
+            slot_id,
+            int(tag_id),
+            limit=limit,
+            offset=offset,
+        )
+
+    def reference_relocation_image(self, event_id: int) -> bytes | None:
+        """Return one authenticated evidence image from the seven-day history."""
+        return self.reference_history.image(event_id)
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a one-shot full-source JPEG used by the ROI editor."""

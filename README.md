@@ -265,6 +265,14 @@ trùng ID, mã chập chờn hoặc quét lỗi, cấu hình cũ được giữ 
 tuyệt đối và không phát bằng chứng `OCCUPIED`. Debug camera hiển thị
 thời gian và kết quả chu kỳ gần nhất.
 
+Mỗi lần vị trí thực sự được cập nhật, hệ thống ghi một sự kiện vào
+`data/reference-relocations.db`: camera, ô kho, Tag ID, thời gian, bốn góc cũ,
+bốn góc mới và ảnh camera ngay trước khi lưu. Ảnh bằng chứng được thu nhỏ tối đa
+1280 px, có viền đỏ cho vị trí cũ và viền xanh cho vị trí mới. Trong Debug, mở
+**Lịch sử đặt lại vị trí** dưới từng ID để xem số lần, thời điểm và ảnh; dữ liệu
+được phân trang, ảnh chỉ tải khi cần. Bản ghi và ảnh quá 7 ngày tự động bị xóa.
+Chu kỳ không đổi, không thấy mã, trùng ID hoặc quét lỗi không tạo lịch sử.
+
 ```toml
 [webui]
 reference_rescan_interval_s = 300.0
@@ -527,6 +535,9 @@ GET:
 - `/api/cameras/{id}/stream.mjpg`
 - `/api/cameras/{id}/snapshot.jpg`
 - `/api/cameras/{id}/debug` — cần camera-admin
+- `/api/cameras/{id}/reference-history?slot_id=...&tag_id=...` — lịch sử 7 ngày,
+  cần camera-admin
+- `/api/reference-relocations/{event_id}/image.jpg` — ảnh bằng chứng đã xác thực
 
 POST:
 

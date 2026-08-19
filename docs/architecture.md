@@ -141,6 +141,18 @@ workers whose bit-match view signature changed are restarted; camera capture,
 warehouse state and MQTT remain independent if rescan itself fails. Camera
 status exposes the last scan time, result and number of updated references.
 
+After the configuration transaction succeeds, each applied proposal is written
+to `data/reference-relocations.db`. The audit row stores camera/slot/Tag IDs,
+old and new corners, timestamp and a compact JPEG captured before the update.
+The image overlays the old quad in red and the confirmed new quad in green.
+SQLite access is serialized independently of camera workers; audit failures are
+logged but cannot roll back a valid camera configuration or stop monitoring.
+Retention cleanup runs at startup, on every rescan cycle and on history access,
+so metadata and image BLOBs older than seven days are never returned. The
+camera-admin API returns paginated metadata and serves images by opaque event
+ID; the WebUI lazy-loads images only when an operator expands one Tag ID's
+history.
+
 MQTT evaluates warehouse output every `interval_s`, but publishes `status/json`
 and `status/bits` together only after a semantic state change or when the
 configured `heartbeat_s` deadline expires. Sequence/timestamp changes alone do
