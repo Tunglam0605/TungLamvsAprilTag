@@ -168,7 +168,11 @@ def _add_page_number(footer) -> None:
 
 def _format_table(table) -> None:
     table.alignment = WD_TABLE_ALIGNMENT.LEFT
-    header_labels = [cell.text.strip().upper() for cell in table.rows[0].cells] if table.rows else []
+    header_labels = (
+        [cell.text.strip().upper() for cell in table.rows[0].cells]
+        if table.rows
+        else []
+    )
 
     for row_index, row in enumerate(table.rows):
         for column_index, cell in enumerate(row.cells):
@@ -260,7 +264,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--replace-static-toc",
         action="store_true",
-        help="Remove manually typed TOC lines after the MỤC LỤC heading before inserting the Word TOC field.",
+        help=(
+            "Remove manually typed TOC lines after the MỤC LỤC heading "
+            "before inserting the Word TOC field."
+        ),
     )
     return parser
 

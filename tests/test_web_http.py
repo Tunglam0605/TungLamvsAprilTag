@@ -24,9 +24,12 @@ def _get(
     path: str,
     *,
     cookie: str | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     connection = HTTPConnection("127.0.0.1", port, timeout=3)
     headers = {"Cookie": cookie} if cookie else {}
+    if extra_headers:
+        headers.update(extra_headers)
     try:
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
@@ -162,3 +165,49 @@ def test_relocation_history_and_image_require_camera_admin_access() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_assets_support_gzip_and_etag_caching() -> None:
+    import gzip
+    app = _AuthRoutingApplication()
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_handler(app),  # type: ignore[arg-type]
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Request without compression
+        status, headers, body = _get(server.server_port, "/assets/app.js")
+        assert status == HTTPStatus.OK
+        assert "ETag" in headers
+        assert "Content-Encoding" not in headers
+        assert headers["Cache-Control"] == "public, max-age=3600"
+        etag = headers["ETag"]
+
+        # Request with gzip
+        status_gz, headers_gz, body_gz = _get(
+            server.server_port,
+            "/assets/app.js",
+            extra_headers={"Accept-Encoding": "gzip, deflate"},
+        )
+        assert status_gz == HTTPStatus.OK
+        assert headers_gz["Content-Encoding"] == "gzip"
+        assert headers_gz["ETag"] == etag
+        decompressed = gzip.decompress(body_gz)
+        assert decompressed == body
+
+        # Request with If-None-Match cache hit
+        status_304, headers_304, body_304 = _get(
+            server.server_port,
+            "/assets/app.js",
+            extra_headers={"If-None-Match": etag},
+        )
+        assert status_304 == HTTPStatus.NOT_MODIFIED
+        assert headers_304["ETag"] == etag
+        assert body_304 == b""
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+

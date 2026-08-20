@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+import gzip
+import hashlib
 from pathlib import Path
 
 WEB_ASSETS_DIR = Path(__file__).resolve().parents[1] / "web_assets"
@@ -34,12 +37,44 @@ WEB_ASSETS = {
 }
 
 
+@dataclasses.dataclass(frozen=True)
+class WebAsset:
+    body: bytes
+    gzip_body: bytes
+    content_type: str
+    etag: str
+
+
+_CACHED_ASSETS: dict[str, WebAsset] = {}
+
+
 def load_asset(name: str) -> tuple[bytes, str] | None:
     """Return an allow-listed asset only; arbitrary filesystem paths are never served."""
+    asset = get_asset(name)
+    if asset is None:
+        return None
+    return asset.body, asset.content_type
+
+
+def get_asset(name: str) -> WebAsset | None:
+    """Return an allow-listed asset with precomputed gzip and etag from cache."""
     content_type = WEB_ASSETS.get(name)
     if content_type is None:
         return None
+    cached = _CACHED_ASSETS.get(name)
+    if cached is not None:
+        return cached
     path = WEB_ASSETS_DIR / name
     if not path.is_file():
         return None
-    return path.read_bytes(), content_type
+    body = path.read_bytes()
+    gzip_body = gzip.compress(body, compresslevel=6)
+    etag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
+    asset = WebAsset(
+        body=body,
+        gzip_body=gzip_body,
+        content_type=content_type,
+        etag=etag,
+    )
+    _CACHED_ASSETS[name] = asset
+    return asset

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import time
 from enum import Enum
 
@@ -132,6 +133,25 @@ class PartialTagMatcher:
         self._destination_corners = self._make_destination_corners()
         self._sample_y, self._sample_x = self._make_sample_indices(central_sample_ratio)
         self._synthetic_canonical = self._make_synthetic_canonical()
+        self._expected_white = np.fromiter(
+            (bit == "1" for bit in self.pattern.expected_bits),
+            dtype=np.bool_,
+            count=self.pattern.total_bits,
+        )
+        self._not_expected_white = ~self._expected_white
+        sample_count = self._sample_x.shape[1]
+
+        def _percentile_indices(q: float, n: int) -> tuple[int, int, float]:
+            if n <= 1:
+                return 0, 0, 0.0
+            idx = (q / 100.0) * (n - 1)
+            k = int(math.floor(idx))
+            k_next = min(n - 1, k + 1)
+            return k, k_next, float(idx - k)
+
+        self._k10, self._k10_next, self._f10 = _percentile_indices(10.0, sample_count)
+        self._k50, self._k50_next, self._f50 = _percentile_indices(50.0, sample_count)
+        self._k90, self._k90_next, self._f90 = _percentile_indices(90.0, sample_count)
         self._homography_key: tuple[int, ...] | None = None
         self._homography: np.ndarray | None = None
         # The commissioned corners remain immutable. This small runtime offset
@@ -254,6 +274,8 @@ class PartialTagMatcher:
         full_shape: tuple[int, int],
         roi_bounds: tuple[int, int, int, int],
         offset_px: np.ndarray,
+        *,
+        compute_sharpness: bool = True,
     ) -> _MatchEvaluation:
         """Evaluate one translation candidate in the canonical tag space."""
         homography = self._homography_for(full_shape, roi_bounds, offset_px)
@@ -266,29 +288,49 @@ class PartialTagMatcher:
             borderValue=127,
         )
         samples = canonical[self._sample_y, self._sample_x]
-        medians = np.median(samples, axis=1)
-        low = np.percentile(samples, 10, axis=1)
-        high = np.percentile(samples, 90, axis=1)
-        expected_white = np.fromiter(
-            (bit == "1" for bit in self.pattern.expected_bits),
-            dtype=np.bool_,
-            count=self.pattern.total_bits,
-        )
-        readings, contrast = self._classify(medians, low, high, expected_white)
+        samples.sort(axis=1)
+        if self._f50 > 0.0:
+            medians = (
+                (1.0 - self._f50) * samples[:, self._k50]
+                + self._f50 * samples[:, self._k50_next]
+            )
+        else:
+            medians = samples[:, self._k50].astype(np.float64)
+
+        if self._f10 > 0.0:
+            low = (
+                (1.0 - self._f10) * samples[:, self._k10]
+                + self._f10 * samples[:, self._k10_next]
+            )
+        else:
+            low = samples[:, self._k10].astype(np.float64)
+
+        if self._f90 > 0.0:
+            high = (
+                (1.0 - self._f90) * samples[:, self._k90]
+                + self._f90 * samples[:, self._k90_next]
+            )
+        else:
+            high = samples[:, self._k90].astype(np.float64)
+
+        readings, contrast = self._classify(medians, low, high)
         readable = readings != _UNKNOWN
         observed_white = readings == _WHITE
-        matched = readable & (observed_white == expected_white)
+        matched = readable & (observed_white == self._expected_white)
         readable_count = int(np.count_nonzero(readable))
         matched_count = int(np.count_nonzero(matched))
         total = self.pattern.total_bits
         coverage = readable_count / total if total else 0.0
         match_ratio = matched_count / readable_count if readable_count else 0.0
         contrast_quality = float(np.clip(contrast / 100.0, 0.0, 1.0))
-        laplacian_variance = float(cv2.Laplacian(canonical, cv2.CV_32F).var())
-        normalized_sharpness = laplacian_variance / max(contrast**2, 1.0)
-        sharpness_quality = 0.75 + 0.25 * float(
-            np.clip(normalized_sharpness / 0.04, 0.0, 1.0)
-        )
+        if compute_sharpness:
+            laplacian_variance = float(cv2.Laplacian(canonical, cv2.CV_32F).var())
+            normalized_sharpness = laplacian_variance / max(contrast**2, 1.0)
+            sharpness_quality = 0.75 + 0.25 * float(
+                np.clip(normalized_sharpness / 0.04, 0.0, 1.0)
+            )
+        else:
+            sharpness_quality = 1.0
         # Coverage prevents a tiny number of coincidentally correct cells from
         # yielding a high score. Cubic agreement is deliberate: two valid
         # family codewords can naturally share most cells, so a linear match
@@ -350,6 +392,7 @@ class PartialTagMatcher:
                         full_shape,
                         roi_bounds,
                         candidate_offset,
+                        compute_sharpness=False,
                     )
                     if _alignment_rank(candidate, candidate_offset, origin) > _alignment_rank(
                         best, best_offset, origin
@@ -376,6 +419,7 @@ class PartialTagMatcher:
                     full_shape,
                     roi_bounds,
                     candidate_offset,
+                    compute_sharpness=False,
                 )
                 if _alignment_rank(candidate, candidate_offset, origin) > _alignment_rank(
                     best, best_offset, origin
@@ -396,12 +440,22 @@ class PartialTagMatcher:
                             full_shape,
                             roi_bounds,
                             candidate_offset,
+                            compute_sharpness=False,
                         )
                         if _alignment_rank(
                             candidate, candidate_offset, origin
                         ) > _alignment_rank(best, best_offset, origin):
                             best = candidate
                             best_offset = candidate_offset
+
+        if not np.array_equal(best_offset, origin):
+            best = self._evaluate_offset(
+                grayscale,
+                full_shape,
+                roi_bounds,
+                best_offset,
+                compute_sharpness=True,
+            )
 
         # Noise or heavy occlusion must not make the tracker wander. Require a
         # material improvement before moving away from the last stable offset.
@@ -587,11 +641,13 @@ class PartialTagMatcher:
         medians: np.ndarray,
         low: np.ndarray,
         high: np.ndarray,
-        expected_white: np.ndarray,
-    ) -> np.ndarray:
+        expected_white: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float]:
+        expected = self._expected_white if expected_white is None else expected_white
+        not_expected = self._not_expected_white if expected_white is None else ~expected
         result = np.full(medians.shape, _UNKNOWN, dtype=np.int8)
-        black_values = medians[~expected_white]
-        white_values = medians[expected_white]
+        black_values = medians[not_expected]
+        white_values = medians[expected]
         if not black_values.size or not white_values.size:
             return result, 0.0
         black_level = float(np.median(black_values))
@@ -607,7 +663,7 @@ class PartialTagMatcher:
         coherent = (high - low) <= max(24.0, contrast * 0.65)
         # Saturated white over an expected black cell is characteristic of
         # glare. It is unknown, not a confidently mismatching white bit.
-        glare_over_black = (~expected_white) & (medians >= 250.0)
+        glare_over_black = not_expected & (medians >= 250.0)
         readable = confident & coherent & ~glare_over_black
         result[readable & (medians < threshold)] = _BLACK
         result[readable & (medians >= threshold)] = _WHITE

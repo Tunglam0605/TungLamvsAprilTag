@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from tunglam_apriltag.web.application import WebUiApplication
-from tunglam_apriltag.web.assets import load_asset
+from tunglam_apriltag.web.assets import get_asset
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
 
 LOGGER = logging.getLogger(__name__)
@@ -51,14 +51,30 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             status: HTTPStatus,
             body: bytes,
             content_type: str,
+            *,
+            etag: str | None = None,
+            cache_control: str = "no-store",
+            content_encoding: str | None = None,
         ) -> None:
             try:
+                if etag and self.headers.get("If-None-Match") == etag:
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", cache_control)
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("X-Frame-Options", "DENY")
+                    self.end_headers()
+                    return
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", cache_control)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("X-Frame-Options", "DENY")
+                if etag:
+                    self.send_header("ETag", etag)
+                if content_encoding:
+                    self.send_header("Content-Encoding", content_encoding)
                 self.end_headers()
                 self.wfile.write(body)
             except CLIENT_DISCONNECT_ERRORS:
@@ -204,15 +220,25 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             path = parsed_url.path
             if path.startswith("/assets/"):
                 asset_name = path.removeprefix("/assets/")
-                asset = load_asset(asset_name)
+                asset = get_asset(asset_name)
                 if asset is None:
                     self._send_json(
                         HTTPStatus.NOT_FOUND,
                         {"error": "Asset not found"},
                     )
                 else:
-                    body, content_type = asset
-                    self._send_bytes(HTTPStatus.OK, body, content_type)
+                    accept_encoding = self.headers.get("Accept-Encoding", "")
+                    use_gzip = "gzip" in accept_encoding and len(asset.gzip_body) < len(asset.body)
+                    body = asset.gzip_body if use_gzip else asset.body
+                    encoding = "gzip" if use_gzip else None
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        body,
+                        asset.content_type,
+                        etag=asset.etag,
+                        cache_control="public, max-age=3600",
+                        content_encoding=encoding,
+                    )
                 return
             if path == "/login":
                 if self._authorized():
