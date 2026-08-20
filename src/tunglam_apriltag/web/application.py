@@ -50,6 +50,55 @@ def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
     return config.warehouse.tag_ids()
 
 
+def _bit_match_history_diagnostics(evidence: SlotVisibilityEvidence) -> dict[str, Any]:
+    """Freeze the matcher and geometry evidence used by one occupancy vote."""
+    result = evidence.result
+    geometry = evidence.geometry
+    geometry_summary = None
+    if geometry is not None:
+        geometry_summary = {
+            "status": geometry.status,
+            "reason": geometry.reason,
+            "center_shift_percent": (
+                round(geometry.center_shift_ratio * 100.0, 1)
+                if geometry.center_shift_ratio is not None
+                else None
+            ),
+            "rotation_delta_deg": (
+                round(geometry.rotation_delta_deg, 1)
+                if geometry.rotation_delta_deg is not None
+                else None
+            ),
+            "scale_percent": (
+                round(geometry.scale_ratio * 100.0, 1)
+                if geometry.scale_ratio is not None
+                else None
+            ),
+            "roi_coverage_percent": (
+                round(geometry.roi_coverage_ratio * 100.0, 1)
+                if geometry.roi_coverage_ratio is not None
+                else None
+            ),
+        }
+    return {
+        "mode": "bit_match",
+        "visible": bool(result.visible),
+        "total_bits": int(result.total_bits),
+        "readable_bits": int(result.readable_bits),
+        "matched_bits": int(result.matched_bits),
+        "required_matched_bits": int(result.required_matched_bits),
+        "mismatched_bits": int(result.mismatched_bits),
+        "unknown_bits": int(result.unknown_bits),
+        "visibility_percent": round(result.tag_visibility_percent, 1),
+        "readable_percent": round(result.coverage_ratio * 100.0, 1),
+        "match_percent": round(result.match_ratio * 100.0, 1),
+        "contrast_percent": round(result.contrast_quality * 100.0, 1),
+        "sharpness_percent": round(result.sharpness_quality * 100.0, 1),
+        "matcher_latency_ms": round(result.matcher_latency_ms, 3),
+        "geometry": geometry_summary,
+    }
+
+
 def _ordered_manual_corners(value: object) -> list[list[float]]:
     """Validate and order an operator quad as BL, BR, TR, TL for AprilTag."""
 
@@ -1245,6 +1294,19 @@ class WebUiApplication:
                     processed_at=processed_at,
                     frame_sequence=sequence,
                     frame_age_ms=0.0,
+                    diagnostics={
+                        "mode": "apriltag",
+                        "visible": matching is not None,
+                        "decision_margin": (
+                            round(float(matching.decision_margin), 1)
+                            if matching is not None
+                            else None
+                        ),
+                        "minimum_decision_margin": (
+                            runtime.engine.policy.minimum_decision_margin
+                        ),
+                        "pixel_size": round(pixel_size, 1) if pixel_size is not None else None,
+                    },
                 ),
                 healthy_camera_ids=eligible_healthy,
             )
@@ -1319,6 +1381,7 @@ class WebUiApplication:
                     frame_sequence=sequence,
                     frame_age_ms=0.0,
                     visibility_score=result.visibility_score,
+                    diagnostics=_bit_match_history_diagnostics(item),
                 ),
                 healthy_camera_ids=eligible_healthy,
             )
@@ -1387,6 +1450,17 @@ class WebUiApplication:
                     camera_id=camera_id,
                     reason=current.reason,
                     evidence_jpeg=evidence,
+                    diagnostics={
+                        **(observation.diagnostics or {}),
+                        "decision": {
+                            "reason": current.reason,
+                            "confidence_percent": round(current.confidence * 100.0, 1),
+                            "source_camera_ids": list(current.source_camera_ids),
+                            "trigger_camera_id": camera_id,
+                            "empty_confirm_frames": runtime.engine.policy.empty_confirm_frames,
+                            "occupied_confirm_s": runtime.engine.policy.occupied_confirm_s,
+                        },
+                    },
                 )
             except Exception:
                 # Audit persistence must never interrupt occupancy processing.

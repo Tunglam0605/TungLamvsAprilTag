@@ -63,12 +63,15 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             etag: str | None = None,
             cache_control: str = "no-store",
             content_encoding: str | None = None,
+            vary: str | None = None,
         ) -> None:
             try:
                 if etag and self.headers.get("If-None-Match") == etag:
                     self.send_response(HTTPStatus.NOT_MODIFIED)
                     self.send_header("ETag", etag)
                     self.send_header("Cache-Control", cache_control)
+                    if vary:
+                        self.send_header("Vary", vary)
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("X-Frame-Options", "DENY")
                     self.end_headers()
@@ -83,6 +86,8 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self.send_header("ETag", etag)
                 if content_encoding:
                     self.send_header("Content-Encoding", content_encoding)
+                if vary:
+                    self.send_header("Vary", vary)
                 self.end_headers()
                 self.wfile.write(body)
             except CLIENT_DISCONNECT_ERRORS:
@@ -282,8 +287,13 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         body,
                         asset.content_type,
                         etag=asset.etag,
-                        cache_control="public, max-age=3600",
+                        # Asset URLs are intentionally stable. Revalidate on every
+                        # navigation so a deployment cannot leave browsers running
+                        # stale JavaScript against a newer HTML/API contract. ETags
+                        # still make unchanged assets a cheap HTTP 304 response.
+                        cache_control="public, max-age=0, must-revalidate",
                         content_encoding=encoding,
+                        vary="Accept-Encoding",
                     )
                 return
             if path == "/login":

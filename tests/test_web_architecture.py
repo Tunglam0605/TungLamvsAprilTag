@@ -536,12 +536,15 @@ def test_http_ignores_normal_browser_disconnects_while_writing_a_response() -> N
     assert "self.connection.settimeout(5.0)" in source
 
 
-def test_webui_sse_keeps_liveness_and_reconciles_slow_metrics() -> None:
+def test_webui_sse_keeps_liveness_and_uses_view_aware_metric_refresh() -> None:
     source = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
 
     assert 'addEventListener("heartbeat"' in source
     assert "lastSseMessageTime = Date.now()" in source
-    assert "Date.now() - lastStatusPollTime >= 10000" in source
+    assert "function activeStatusPollIntervalMs()" in source
+    assert 'state.route.startsWith("camera/")' in source
+    assert 'state.overviewMode === "cameras"' in source
+    assert "warehouse.tickDurations()" in source
     assert "if (!sseHealthy || reconciliationDue)" in source
 
 
@@ -652,8 +655,28 @@ def test_empty_slot_timer_has_a_stable_layout_and_uses_backend_age() -> None:
     assert "formatDuration(seconds)" in script
     assert "warehouseStatus.state_age_s" in script
     assert 'timer.className = "empty-duration"' in script
+    assert "timer.dataset.ageBaseSeconds" in script
+    assert "timer.dataset.ageSampledAt" in script
+    assert "tickDurations(now = Date.now())" in script
     assert 'state !== "EMPTY"' in script
     assert "age == null" in script
     duration_block = styles.split(".empty-duration {", 1)[1].split("}", 1)[0]
     assert "min-width: 8ch;" in duration_block
     assert "monospace" in duration_block
+
+
+def test_slot_history_exposes_a_professional_confirmation_snapshot() -> None:
+    script = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+
+    assert "renderHistoryDiagnostics(event" in script
+    assert "historyReasonLabel(reason)" in script
+    assert "slotHistoryTechnicalSnapshot" in script
+    assert (
+        'slotHistoryTechnicalSnapshot: "Thông số kỹ thuật tại thời điểm xác nhận"'
+        in translations
+    )
+    assert 'slotHistoryReason: "Cơ sở xác nhận: {reason}"' in translations
+    assert ".slot-history-technical-grid" in styles
+    assert ".image-lightbox-diagnostics" in styles

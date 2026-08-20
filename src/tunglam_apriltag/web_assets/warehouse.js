@@ -561,10 +561,26 @@ export class WarehouseView {
     const duration = this.formatDuration(age);
     const timer = document.createElement("span");
     timer.className = "empty-duration";
+    timer.dataset.ageBaseSeconds = String(Math.max(0, Number(age)));
+    timer.dataset.ageSampledAt = String(Date.now());
     timer.textContent = duration;
     timer.title = this.text("emptyDuration", {duration});
     timer.setAttribute("aria-label", timer.title);
     content.append(timer);
+  }
+
+  /** Advance visible EMPTY timers locally without polling or rebuilding the grid. */
+  tickDurations(now = Date.now()) {
+    document.querySelectorAll(".empty-duration[data-age-sampled-at]").forEach(timer => {
+      const baseSeconds = Number(timer.dataset.ageBaseSeconds);
+      const sampledAt = Number(timer.dataset.ageSampledAt);
+      if (!Number.isFinite(baseSeconds) || !Number.isFinite(sampledAt)) return;
+      const elapsedSeconds = Math.max(0, now - sampledAt) / 1000;
+      const duration = this.formatDuration(baseSeconds + elapsedSeconds);
+      if (timer.textContent !== duration) timer.textContent = duration;
+      timer.title = this.text("emptyDuration", {duration});
+      timer.setAttribute("aria-label", timer.title);
+    });
   }
 
   renderHistorySlots() {
@@ -665,7 +681,21 @@ export class WarehouseView {
       tag: event.tag_id,
       camera: cameraLabels.get(event.camera_id) || event.camera_id || "-",
     });
-    body.append(heading, meta);
+    const reason = document.createElement("p");
+    reason.className = "slot-history-reason";
+    reason.textContent = this.text("slotHistoryReason", {
+      reason: this.historyReasonLabel(event.reason),
+    });
+    body.append(heading, meta, reason);
+    const diagnosticGrid = this.renderHistoryDiagnostics(event);
+    if (diagnosticGrid) {
+      const technicalDetails = document.createElement("details");
+      technicalDetails.className = "slot-history-diagnostics";
+      const summary = document.createElement("summary");
+      summary.textContent = this.text("slotHistoryTechnicalDetails");
+      technicalDetails.append(summary, diagnosticGrid);
+      body.append(technicalDetails);
+    }
     card.append(body);
     if (event.has_image) {
       const image = document.createElement("img");
@@ -685,12 +715,12 @@ export class WarehouseView {
       image.setAttribute("aria-label", zoomLabel);
       image.style.cursor = "zoom-in";
       image.addEventListener("click", () => {
-        this.openImageLightbox(image.src, altText);
+        this.openImageLightbox(image.src, altText, event);
       });
       image.addEventListener("keydown", event => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          this.openImageLightbox(image.src, altText);
+          this.openImageLightbox(image.src, altText, event);
         }
       });
       card.append(image);
@@ -698,7 +728,7 @@ export class WarehouseView {
     return card;
   }
 
-  openImageLightbox(src, caption = "") {
+  openImageLightbox(src, caption = "", historyEvent = null) {
     let dialog = document.getElementById("imageLightboxDialog");
     if (!dialog) {
       dialog = document.createElement("dialog");
@@ -709,6 +739,7 @@ export class WarehouseView {
           <button type="button" class="image-lightbox-close" aria-label="Đóng" title="Đóng">&times;</button>
           <img class="image-lightbox-img" src="" alt="">
           <p class="image-lightbox-caption"></p>
+          <section class="image-lightbox-diagnostics" hidden></section>
         </div>
       `;
       dialog.addEventListener("click", event => {
@@ -724,10 +755,16 @@ export class WarehouseView {
     }
     const img = dialog.querySelector(".image-lightbox-img");
     const p = dialog.querySelector(".image-lightbox-caption");
+    const diagnostics = dialog.querySelector(".image-lightbox-diagnostics");
     const closeButton = dialog.querySelector(".image-lightbox-close");
     img.src = src;
     img.alt = caption;
     p.textContent = caption;
+    const diagnosticGrid = historyEvent
+      ? this.renderHistoryDiagnostics(historyEvent, {includeHeading: true})
+      : null;
+    diagnostics.replaceChildren(...(diagnosticGrid ? [diagnosticGrid] : []));
+    diagnostics.hidden = !diagnosticGrid;
     closeButton.setAttribute("aria-label", this.text("slotHistoryCloseImage"));
     closeButton.title = this.text("slotHistoryCloseImage");
     if (typeof dialog.showModal === "function") {
@@ -735,6 +772,94 @@ export class WarehouseView {
     } else {
       dialog.setAttribute("open", "");
     }
+  }
+
+  historyReasonLabel(reason) {
+    const key = {
+      tag_visible_confirmed: "slotHistoryReasonTagVisible",
+      tag_visible_recovery: "slotHistoryReasonTagRecovered",
+      tag_missing_confirmed: "slotHistoryReasonTagMissing",
+      confirmed: "slotHistoryReasonConfirmed",
+    }[reason];
+    return key ? this.text(key) : (reason || this.text("noData"));
+  }
+
+  renderHistoryDiagnostics(event, {includeHeading = false} = {}) {
+    const diagnostics = event?.diagnostics;
+    if (!diagnostics || typeof diagnostics !== "object") return null;
+    const decision = diagnostics.decision || {};
+    const geometry = diagnostics.geometry || {};
+    const rows = [];
+    const add = (labelKey, value) => {
+      if (value == null || value === "") return;
+      rows.push([this.text(labelKey), String(value)]);
+    };
+    add("slotHistoryTechnicalReason", this.historyReasonLabel(decision.reason || event.reason));
+    add("slotHistoryTechnicalMode", diagnostics.mode === "bit_match"
+      ? this.text("slotHistoryModeBitMatch")
+      : this.text("slotHistoryModeAprilTag"));
+    if (diagnostics.matched_bits != null) {
+      add("slotHistoryTechnicalMatchedBits", this.text("slotHistoryBitsValue", {
+        value: diagnostics.matched_bits,
+        total: diagnostics.total_bits,
+        required: diagnostics.required_matched_bits,
+      }));
+    }
+    if (diagnostics.readable_bits != null) {
+      add("slotHistoryTechnicalReadableBits", `${diagnostics.readable_bits}/${diagnostics.total_bits}`);
+    }
+    add("slotHistoryTechnicalVisibility", this.historyPercent(diagnostics.visibility_percent));
+    add("slotHistoryTechnicalMatch", this.historyPercent(diagnostics.match_percent));
+    add("slotHistoryTechnicalContrast", this.historyPercent(diagnostics.contrast_percent));
+    add("slotHistoryTechnicalSharpness", this.historyPercent(diagnostics.sharpness_percent));
+    if (diagnostics.decision_margin != null) {
+      add("slotHistoryTechnicalMargin", `${diagnostics.decision_margin} / ${diagnostics.minimum_decision_margin}`);
+    }
+    add("slotHistoryTechnicalGeometry", geometry.status);
+    add("slotHistoryTechnicalCenterShift", this.historyPercent(geometry.center_shift_percent));
+    if (geometry.rotation_delta_deg != null) {
+      add("slotHistoryTechnicalRotation", `${geometry.rotation_delta_deg}°`);
+    }
+    add("slotHistoryTechnicalScale", this.historyPercent(geometry.scale_percent));
+    add("slotHistoryTechnicalRoi", this.historyPercent(geometry.roi_coverage_percent));
+    if (diagnostics.matcher_latency_ms != null) {
+      add("slotHistoryTechnicalLatency", `${diagnostics.matcher_latency_ms} ms`);
+    }
+    add("slotHistoryTechnicalConfidence", this.historyPercent(decision.confidence_percent));
+    if (event.state === "EMPTY" && decision.empty_confirm_frames != null) {
+      add("slotHistoryTechnicalConfirmRule", this.text("slotHistoryEmptyRule", {
+        frames: decision.empty_confirm_frames,
+      }));
+    } else if (event.state === "OCCUPIED" && decision.occupied_confirm_s != null) {
+      add("slotHistoryTechnicalConfirmRule", this.text("slotHistoryOccupiedRule", {
+        seconds: decision.occupied_confirm_s,
+      }));
+    }
+    if (!rows.length) return null;
+    const container = document.createElement("div");
+    container.className = "slot-history-technical-panel";
+    if (includeHeading) {
+      const heading = document.createElement("h3");
+      heading.textContent = this.text("slotHistoryTechnicalSnapshot");
+      container.append(heading);
+    }
+    const grid = document.createElement("dl");
+    grid.className = "slot-history-technical-grid";
+    rows.forEach(([label, value]) => {
+      const item = document.createElement("div");
+      const term = document.createElement("dt");
+      const description = document.createElement("dd");
+      term.textContent = label;
+      description.textContent = value;
+      item.append(term, description);
+      grid.append(item);
+    });
+    container.append(grid);
+    return container;
+  }
+
+  historyPercent(value) {
+    return value == null || !Number.isFinite(Number(value)) ? null : `${Number(value).toFixed(1)}%`;
   }
 
   renderHistoryEmpty(message) {

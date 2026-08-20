@@ -391,6 +391,11 @@ def test_pending_manual_reference_cannot_vote_until_runtime_verified(
                 sequence,
             )
         assert application.slot("A01")["state"] == "EMPTY"
+        event = application.slot_state_history("A01")["events"][0]
+        assert event["diagnostics"]["mode"] == "bit_match"
+        assert event["diagnostics"]["matched_bits"] == 41
+        assert event["diagnostics"]["required_matched_bits"] == 18
+        assert event["diagnostics"]["decision"]["reason"] == "tag_visible_confirmed"
     finally:
         application.close()
 
@@ -457,6 +462,11 @@ def test_confirmed_slot_transitions_are_audited_once_with_camera_evidence(
         assert [event["state"] for event in history["events"]] == ["OCCUPIED", "EMPTY"]
         assert all(event["camera_id"] == "gate-a" for event in history["events"])
         assert all(event["has_image"] for event in history["events"])
+        assert history["events"][0]["diagnostics"]["mode"] == "apriltag"
+        assert history["events"][0]["diagnostics"]["decision"]["reason"] == (
+            "tag_missing_confirmed"
+        )
+        assert history["events"][1]["diagnostics"]["decision_margin"] == 90.0
         assert application.slot_state_history_image(history["events"][0]["id"]) == b"frame"
     finally:
         application.close()

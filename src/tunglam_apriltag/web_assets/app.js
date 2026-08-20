@@ -350,6 +350,13 @@ let sseSource = null;
 let lastSseMessageTime = 0;
 let lastStatusPollTime = 0;
 
+/** Keep engineering views responsive without polling at 1 Hz everywhere. */
+function activeStatusPollIntervalMs() {
+  if (state.route.startsWith("camera/") || state.route === "cameras") return 1000;
+  if (state.route === "overview" && state.overviewMode === "cameras") return 2000;
+  return 10000;
+}
+
 function setupEventSource() {
   if (typeof window.EventSource === "undefined") {
     return;
@@ -477,15 +484,17 @@ async function boot() {
   setInterval(() => {
     updateConnectionUi();
     if (document.hidden) return;
+    // Advance the authoritative backend age locally; this creates no HTTP load.
+    warehouse.tickDurations();
     // Nếu SSE đang kết nối ổn định (nhận tin trong 20s qua), bỏ qua polling HTTP
     const sseHealthy =
       sseSource &&
       sseSource.readyState === EventSource.OPEN &&
       Date.now() - lastSseMessageTime < 20000;
-    // Reconcile low-priority metrics (FPS, debug data and timers) every 10s.
-    // State/health changes still arrive immediately, while HTTP polling falls
-    // from once per second to roughly once per 10 seconds.
-    const reconciliationDue = Date.now() - lastStatusPollTime >= 10000;
+    // Camera/debug views need fresh FPS and diagnostic values. Warehouse state
+    // changes still arrive immediately by SSE and its timer advances locally.
+    const reconciliationDue =
+      Date.now() - lastStatusPollTime >= activeStatusPollIntervalMs();
     if (!sseHealthy || reconciliationDue) {
       refreshStatus();
     }

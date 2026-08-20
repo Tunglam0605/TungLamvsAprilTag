@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -46,10 +47,19 @@ class SlotStateHistory:
                     previous_state TEXT,
                     camera_id TEXT,
                     reason TEXT NOT NULL,
-                    evidence_jpeg BLOB
+                    evidence_jpeg BLOB,
+                    diagnostics_json TEXT
                 )
                 """
             )
+            columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(slot_state_history)")
+            }
+            if "diagnostics_json" not in columns:
+                connection.execute(
+                    "ALTER TABLE slot_state_history ADD COLUMN diagnostics_json TEXT"
+                )
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_slot_state_history_lookup
@@ -69,6 +79,7 @@ class SlotStateHistory:
         camera_id: str | None,
         reason: str,
         evidence_jpeg: bytes | None,
+        diagnostics: dict[str, Any] | None = None,
     ) -> int:
         """Persist one confirmed state transition, then enforce both limits."""
         normalized_state = str(state).upper()
@@ -80,8 +91,8 @@ class SlotStateHistory:
                 """
                 INSERT INTO slot_state_history (
                     occurred_at, slot_id, tag_id, state, previous_state,
-                    camera_id, reason, evidence_jpeg
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    camera_id, reason, evidence_jpeg, diagnostics_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     float(occurred_at),
@@ -92,6 +103,7 @@ class SlotStateHistory:
                     str(camera_id) if camera_id else None,
                     str(reason),
                     sqlite3.Binary(evidence_jpeg) if evidence_jpeg else None,
+                    self._encode_diagnostics(diagnostics),
                 ),
             )
             event_id = int(cursor.lastrowid)
@@ -130,7 +142,7 @@ class SlotStateHistory:
             rows = connection.execute(
                 f"""
                 SELECT id, occurred_at, tag_id, state, previous_state,
-                       camera_id, reason, evidence_jpeg IS NOT NULL
+                       camera_id, reason, evidence_jpeg IS NOT NULL, diagnostics_json
                 FROM slot_state_history
                 WHERE {where}
                 ORDER BY occurred_at DESC, id DESC
@@ -158,6 +170,7 @@ class SlotStateHistory:
                     "camera_id": str(row[5]) if row[5] else None,
                     "reason": str(row[6]),
                     "has_image": bool(row[7]),
+                    "diagnostics": self._decode_diagnostics(row[8]),
                 }
                 for row in rows
             ],
@@ -210,7 +223,8 @@ class SlotStateHistory:
         while storage_bytes > self.max_storage_bytes:
             rows = connection.execute(
                 """
-                SELECT id, COALESCE(LENGTH(evidence_jpeg), 0) + ?
+                SELECT id, COALESCE(LENGTH(evidence_jpeg), 0)
+                           + COALESCE(LENGTH(diagnostics_json), 0) + ?
                 FROM slot_state_history
                 ORDER BY occurred_at ASC, id ASC
                 LIMIT 100
@@ -237,7 +251,10 @@ class SlotStateHistory:
     def _storage_bytes(connection: sqlite3.Connection) -> int:
         row = connection.execute(
             """
-            SELECT COALESCE(SUM(COALESCE(LENGTH(evidence_jpeg), 0) + ?), 0)
+            SELECT COALESCE(SUM(
+                COALESCE(LENGTH(evidence_jpeg), 0)
+                + COALESCE(LENGTH(diagnostics_json), 0) + ?
+            ), 0)
             FROM slot_state_history
             """,
             (ROW_OVERHEAD_BYTES,),
@@ -252,3 +269,24 @@ class SlotStateHistory:
         connection.execute("PRAGMA temp_store=MEMORY")
         connection.execute("PRAGMA secure_delete=ON")
         return connection
+
+    @staticmethod
+    def _encode_diagnostics(diagnostics: dict[str, Any] | None) -> str | None:
+        if not diagnostics:
+            return None
+        return json.dumps(
+            diagnostics,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+    @staticmethod
+    def _decode_diagnostics(value: object) -> dict[str, Any] | None:
+        if not value:
+            return None
+        try:
+            decoded = json.loads(str(value))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        return decoded if isinstance(decoded, dict) else None

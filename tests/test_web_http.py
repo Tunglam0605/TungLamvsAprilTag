@@ -182,7 +182,8 @@ def test_assets_support_gzip_and_etag_caching() -> None:
         assert status == HTTPStatus.OK
         assert "ETag" in headers
         assert "Content-Encoding" not in headers
-        assert headers["Cache-Control"] == "public, max-age=3600"
+        assert headers["Cache-Control"] == "public, max-age=0, must-revalidate"
+        assert headers["Vary"] == "Accept-Encoding"
         etag = headers["ETag"]
 
         # Request with gzip
@@ -194,6 +195,7 @@ def test_assets_support_gzip_and_etag_caching() -> None:
         assert status_gz == HTTPStatus.OK
         assert headers_gz["Content-Encoding"] == "gzip"
         assert headers_gz["ETag"] == etag
+        assert headers_gz["Vary"] == "Accept-Encoding"
         decompressed = gzip.decompress(body_gz)
         assert decompressed == body
 
@@ -205,9 +207,10 @@ def test_assets_support_gzip_and_etag_caching() -> None:
         )
         assert status_304 == HTTPStatus.NOT_MODIFIED
         assert headers_304["ETag"] == etag
+        assert headers_304["Cache-Control"] == "public, max-age=0, must-revalidate"
+        assert headers_304["Vary"] == "Accept-Encoding"
         assert body_304 == b""
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
-

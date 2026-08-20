@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 
 @dataclasses.dataclass(frozen=True)
@@ -19,6 +20,7 @@ class SlotObservation:
     frame_sequence: int
     frame_age_ms: float
     visibility_score: float | None = None
+    diagnostics: dict[str, Any] | None = None
 
     def qualified_visible(self, minimum_decision_margin: float) -> bool:
         """Apply the correct confidence gate for legacy or bit-match evidence."""

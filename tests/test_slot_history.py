@@ -39,11 +39,59 @@ def test_slot_history_lists_metadata_and_returns_image(tmp_path) -> None:
             "camera_id": "camera-a",
             "reason": "confirmed",
             "has_image": True,
+            "diagnostics": None,
         }
     ]
     assert history.image(event_id) == b"evidence"
     assert history.latest_state("R01C01") == "EMPTY"
     assert history.latest_state("R99C99") is None
+
+
+def test_slot_history_preserves_transition_diagnostics_and_migrates_old_schema(
+    tmp_path,
+) -> None:
+    import sqlite3
+
+    database = tmp_path / "legacy-history.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """
+            CREATE TABLE slot_state_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                occurred_at REAL NOT NULL,
+                slot_id TEXT NOT NULL,
+                tag_id INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                previous_state TEXT,
+                camera_id TEXT,
+                reason TEXT NOT NULL,
+                evidence_jpeg BLOB
+            )
+            """
+        )
+    history = SlotStateHistory(database, clock=lambda: 1_000.0)
+    diagnostics = {
+        "mode": "bit_match",
+        "matched_bits": 30,
+        "required_matched_bits": 25,
+        "decision": {"reason": "tag_visible_confirmed"},
+    }
+    event_id = history.record(
+        occurred_at=999.0,
+        slot_id="R01C01",
+        tag_id=5,
+        state="EMPTY",
+        previous_state="OCCUPIED",
+        camera_id="camera-a",
+        reason="tag_visible_confirmed",
+        evidence_jpeg=None,
+        diagnostics=diagnostics,
+    )
+
+    event = history.list_events("R01C01")["events"][0]
+
+    assert event["id"] == event_id
+    assert event["diagnostics"] == diagnostics
 
 
 def test_slot_history_expires_records_older_than_retention(tmp_path) -> None:
