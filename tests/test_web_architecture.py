@@ -190,6 +190,7 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     camera_directory = (ASSET_ROOT / "camera-directory.js").read_text(encoding="utf-8")
     overview_cameras = (ASSET_ROOT / "overview-camera-view.js").read_text(encoding="utf-8")
     warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
 
     assert 'from "./camera-access.js"' in app
     assert 'from "./camera-detail.js"' in app
@@ -202,6 +203,12 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     assert "export function renderDetectionOverlay" in detection_overlay
     assert "export class CameraDirectory" in camera_directory
     assert "export class OverviewCameraView" in overview_cameras
+    assert warehouse.count('const table = document.createElement("table")') == 2
+    assert 'image.role = "button"' in warehouse
+    assert 'image.tabIndex = 0' in warehouse
+    assert 'event.key === "Enter" || event.key === " "' in warehouse
+    assert "dialog.showModal()" in warehouse
+    assert ".image-lightbox-dialog::backdrop" in styles
     assert "export class WarehouseView" in warehouse
     assert "prototype." not in (
         app + camera_access + camera_detail + camera_directory + overview_cameras + warehouse
@@ -211,6 +218,18 @@ def test_frontend_modules_have_single_feature_owners() -> None:
         path.read_text(encoding="utf-8")
         for path in ASSET_ROOT.glob("*.js")
     )
+
+
+def test_camera_debug_preferences_are_server_owned() -> None:
+    detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    streams = (ASSET_ROOT / "camera-stream.js").read_text(encoding="utf-8")
+
+    assert "persistDisplayPreferences()" in detail
+    assert "draw_detections: drawDetections" in detail
+    assert "debug_enabled: debugEnabled" in detail
+    assert "apriltag_draw_detections" not in detail + streams
+    assert "apriltag_debug_enabled" not in detail + streams
+    assert "camera.draw_detections ? camera.overlay : null" in streams
 
 
 def test_slot_camera_assignments_are_many_to_many_and_visible_on_overview() -> None:

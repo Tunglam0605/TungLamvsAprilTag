@@ -37,6 +37,17 @@ export class WarehouseView {
     this.count = document.getElementById("warehouseCount");
     this.notice = document.getElementById("warehouseNotice");
     this.saveButton = document.getElementById("warehouseSave");
+    this.historySlot = document.getElementById("slotHistorySlot");
+    this.historyState = document.getElementById("slotHistoryState");
+    this.historyList = document.getElementById("slotHistoryList");
+    this.historyStorage = document.getElementById("slotHistoryStorage");
+    this.historyMore = document.getElementById("slotHistoryMore");
+    this.historyRefresh = document.getElementById("slotHistoryRefresh");
+    this.currentBadge = document.getElementById("slotHistoryCurrentBadge");
+    this.historyOffset = 0;
+    this.historyLoading = false;
+    this.historyRequest = 0;
+    this.lastSelectedRuntimeState = null;
     this.slotDetail = document.createElement("aside");
     this.slotDetail.className = "slot-detail";
     document.getElementById("warehouseGenerate").addEventListener("click", () => {
@@ -53,6 +64,22 @@ export class WarehouseView {
     });
     this.name.addEventListener("input", () => this.renderWarehouseName());
     this.form.addEventListener("submit", event => this.save(event));
+    if (this.historySlot) {
+      this.historySlot.addEventListener("change", () => {
+        this.renderCurrentSlotBadge();
+        this.syncSelectedCellFromHistorySlot();
+        this.loadSlotHistory();
+      });
+    }
+    if (this.historyState) {
+      this.historyState.addEventListener("change", () => this.loadSlotHistory());
+    }
+    if (this.historyRefresh) {
+      this.historyRefresh.addEventListener("click", () => this.loadSlotHistory());
+    }
+    if (this.historyMore) {
+      this.historyMore.addEventListener("click", () => this.loadSlotHistory({append: true}));
+    }
   }
 
   renderEditor() {
@@ -76,12 +103,14 @@ export class WarehouseView {
     if (!warehouse.rows || !warehouse.columns) {
       this.showUnconfigured(this.grid);
       this.count.textContent = this.text("positions", {count: 0});
+      this.renderHistorySlots();
       return;
     }
     const overrides = Object.fromEntries(
       (warehouse.cells || []).map(cell => [`${cell.row}:${cell.column}`, cell.tag_id]),
     );
     this.buildGrid(overrides);
+    this.renderHistorySlots();
   }
 
   familyCatalog() {
@@ -277,6 +306,16 @@ export class WarehouseView {
       if (label) label.textContent = this.stateLabel(state);
       this.updateEmptyDuration(cell.querySelector(".cell-state-content"), state, age);
     });
+    const selected = this.historySlot.selectedOptions[0];
+    if (selected?.dataset.row && selected?.dataset.column) {
+      const state = matrix[Number(selected.dataset.row) - 1]?.[
+        Number(selected.dataset.column) - 1
+      ] || "UNKNOWN";
+      if (this.lastSelectedRuntimeState && this.lastSelectedRuntimeState !== state) {
+        window.setTimeout(() => this.loadSlotHistory(), 250);
+      }
+      this.lastSelectedRuntimeState = state;
+    }
   }
 
   buildGrid(overrides = {}) {
@@ -339,6 +378,15 @@ export class WarehouseView {
         const cell = row.insertCell();
         cell.dataset.position = key;
         cell.className = "unknown";
+        cell.tabIndex = 0;
+        cell.role = "button";
+        cell.addEventListener("click", () => this.selectSlot(rowNumber, column));
+        cell.addEventListener("keydown", event => {
+          if ((event.key === "Enter" || event.key === " ") && event.target === cell) {
+            event.preventDefault();
+            this.selectSlot(rowNumber, column);
+          }
+        });
         const label = document.createElement("label");
         const inputId = `warehouseCell-${rowNumber}-${column}`;
         label.htmlFor = inputId;
@@ -363,11 +411,13 @@ export class WarehouseView {
           "aria-label",
           `${this.text("row")} ${rowNumber}, ${this.text("column")} ${column}`,
         );
+        input.addEventListener("focus", () => this.selectSlot(rowNumber, column));
         cell.append(label, input);
       }
     }
     this.grid.replaceChildren(table);
     this.count.textContent = this.text("positions", {count: rows * columns});
+    this.syncSelectedCellFromHistorySlot();
   }
 
   async save(event) {
@@ -517,6 +567,196 @@ export class WarehouseView {
     content.append(timer);
   }
 
+  renderHistorySlots() {
+    const previous = this.historySlot.value;
+    const slots = [...(this.getConfig().slots || [])]
+      .filter(slot => slot.enabled !== false)
+      .sort((left, right) => left.row - right.row || left.column - right.column);
+    const options = slots.map(slot => {
+      const option = document.createElement("option");
+      option.value = slot.id;
+      option.dataset.row = String(slot.row);
+      option.dataset.column = String(slot.column);
+      option.textContent = this.text("slotHistoryOption", {
+        slot: slot.id,
+        tag: slot.tag_id,
+        row: slot.row,
+        column: slot.column,
+      });
+      return option;
+    });
+    this.historySlot.replaceChildren(...options);
+    if (slots.some(slot => slot.id === previous)) this.historySlot.value = previous;
+    this.historySlot.disabled = !slots.length;
+    this.historyRefresh.disabled = !slots.length;
+    this.lastSelectedRuntimeState = null;
+    if (!slots.length) {
+      this.renderHistoryEmpty(this.text("slotHistoryNoSlots"));
+      this.historyStorage.textContent = "";
+      this.historyMore.hidden = true;
+      this.renderCurrentSlotBadge();
+      this.syncSelectedCellFromHistorySlot();
+      return;
+    }
+    this.renderCurrentSlotBadge();
+    this.loadSlotHistory();
+    this.syncSelectedCellFromHistorySlot();
+  }
+
+  async loadSlotHistory({append = false} = {}) {
+    const slotId = this.historySlot.value;
+    if (!slotId || (append && this.historyLoading)) return;
+    this.historyLoading = true;
+    const requestId = ++this.historyRequest;
+    const offset = append ? this.historyOffset : 0;
+    this.historyRefresh.disabled = true;
+    this.historyMore.disabled = true;
+    if (!append) this.renderHistoryEmpty(this.text("slotHistoryLoading"));
+    try {
+      const state = this.historyState.value;
+      const query = new URLSearchParams({limit: "20", offset: String(offset)});
+      if (state) query.set("state", state);
+      const history = await this.request(
+        `/api/v1/slots/${encodeURIComponent(slotId)}/history?${query}`,
+      );
+      if (requestId !== this.historyRequest || slotId !== this.historySlot.value) return;
+      const cards = history.events.map(event => this.renderHistoryEvent(event));
+      if (append) this.historyList.append(...cards);
+      else if (cards.length) this.historyList.replaceChildren(...cards);
+      else this.renderHistoryEmpty(this.text("slotHistoryEmpty"));
+      this.historyOffset = offset + history.events.length;
+      this.historyMore.hidden = !history.has_more;
+      this.historyStorage.textContent = this.text("slotHistoryPolicy", {
+        days: history.retention_days,
+        used: this.formatBytes(history.storage_bytes),
+        maximum: this.formatBytes(history.max_storage_bytes),
+      });
+    } catch (error) {
+      if (requestId === this.historyRequest) this.renderHistoryEmpty(error.message);
+    } finally {
+      if (requestId === this.historyRequest) {
+        this.historyLoading = false;
+        this.historyRefresh.disabled = false;
+        this.historyMore.disabled = false;
+      }
+    }
+  }
+
+  renderHistoryEvent(event) {
+    const card = document.createElement("article");
+    card.className = `slot-history-event ${this.stateClass(event.state)}`;
+    const body = document.createElement("div");
+    body.className = "slot-history-event-body";
+    const heading = document.createElement("div");
+    heading.className = "slot-history-event-heading";
+    const badge = document.createElement("strong");
+    badge.className = "slot-history-state";
+    badge.textContent = this.stateLabel(event.state);
+    const timestamp = document.createElement("time");
+    const occurredAt = new Date(event.occurred_at * 1000);
+    timestamp.dateTime = occurredAt.toISOString();
+    timestamp.textContent = occurredAt.toLocaleString();
+    heading.append(badge, timestamp);
+    const meta = document.createElement("p");
+    const cameraLabels = new Map(
+      (this.getConfig().cameras || []).map(camera => [camera.id, camera.label || camera.id]),
+    );
+    meta.textContent = this.text("slotHistoryEventMeta", {
+      tag: event.tag_id,
+      camera: cameraLabels.get(event.camera_id) || event.camera_id || "-",
+    });
+    body.append(heading, meta);
+    card.append(body);
+    if (event.has_image) {
+      const image = document.createElement("img");
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.src = `/api/slot-history/${event.id}/image.jpg`;
+      const altText = this.text("slotHistoryImageAlt", {
+        slot: this.historySlot.value,
+        state: this.stateLabel(event.state),
+        time: timestamp.textContent,
+      });
+      const zoomLabel = this.text("slotHistoryZoomImage", {description: altText});
+      image.alt = altText;
+      image.title = zoomLabel;
+      image.tabIndex = 0;
+      image.role = "button";
+      image.setAttribute("aria-label", zoomLabel);
+      image.style.cursor = "zoom-in";
+      image.addEventListener("click", () => {
+        this.openImageLightbox(image.src, altText);
+      });
+      image.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          this.openImageLightbox(image.src, altText);
+        }
+      });
+      card.append(image);
+    }
+    return card;
+  }
+
+  openImageLightbox(src, caption = "") {
+    let dialog = document.getElementById("imageLightboxDialog");
+    if (!dialog) {
+      dialog = document.createElement("dialog");
+      dialog.id = "imageLightboxDialog";
+      dialog.className = "image-lightbox-dialog";
+      dialog.innerHTML = `
+        <div class="image-lightbox-container">
+          <button type="button" class="image-lightbox-close" aria-label="Đóng" title="Đóng">&times;</button>
+          <img class="image-lightbox-img" src="" alt="">
+          <p class="image-lightbox-caption"></p>
+        </div>
+      `;
+      dialog.addEventListener("click", event => {
+        if (
+          event.target === dialog ||
+          event.target.classList.contains("image-lightbox-close") ||
+          event.target.closest(".image-lightbox-close")
+        ) {
+          dialog.close();
+        }
+      });
+      document.body.append(dialog);
+    }
+    const img = dialog.querySelector(".image-lightbox-img");
+    const p = dialog.querySelector(".image-lightbox-caption");
+    const closeButton = dialog.querySelector(".image-lightbox-close");
+    img.src = src;
+    img.alt = caption;
+    p.textContent = caption;
+    closeButton.setAttribute("aria-label", this.text("slotHistoryCloseImage"));
+    closeButton.title = this.text("slotHistoryCloseImage");
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  renderHistoryEmpty(message) {
+    const empty = document.createElement("p");
+    empty.className = "slot-history-empty";
+    empty.textContent = message;
+    this.historyList.replaceChildren(empty);
+  }
+
+  formatBytes(value) {
+    const bytes = Math.max(0, Number(value) || 0);
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    const units = ["KB", "MB", "GB"];
+    let amount = bytes / 1024;
+    let unit = units[0];
+    for (let index = 1; index < units.length && amount >= 1024; index += 1) {
+      amount /= 1024;
+      unit = units[index];
+    }
+    return `${amount.toFixed(amount >= 10 ? 1 : 2)} ${unit}`;
+  }
+
   async showSlotDetail(row, column) {
     const slot = (this.getConfig().slots || []).find(item => item.row === row && item.column === column);
     const slotId = slot?.id || `R${String(row).padStart(2, "0")}C${String(column).padStart(2, "0")}`;
@@ -542,6 +782,54 @@ export class WarehouseView {
     name.textContent = `${label}: `;
     line.append(name, document.createTextNode(value ?? "-"));
     return line;
+  }
+
+  selectSlot(row, column) {
+    const targetOption = [...this.historySlot.options].find(
+      option => Number(option.dataset.row) === row && Number(option.dataset.column) === column,
+    );
+    if (targetOption) {
+      if (this.historySlot.value !== targetOption.value) {
+        this.historySlot.value = targetOption.value;
+        this.lastSelectedRuntimeState = null;
+        this.renderCurrentSlotBadge();
+        this.loadSlotHistory();
+      }
+    }
+    this.highlightSelectedCell(row, column);
+  }
+
+  renderCurrentSlotBadge() {
+    if (!this.currentBadge) return;
+    const selected = this.historySlot.selectedOptions[0];
+    if (selected && this.historySlot.options.length) {
+      this.currentBadge.textContent = selected.textContent;
+      this.currentBadge.hidden = false;
+    } else {
+      this.currentBadge.textContent = "";
+      this.currentBadge.hidden = true;
+    }
+  }
+
+  highlightSelectedCell(row, column) {
+    this.grid.querySelectorAll("[data-position]").forEach(cell => {
+      const isTarget = cell.dataset.position === `${row}:${column}`;
+      cell.classList.toggle("is-selected", isTarget);
+    });
+  }
+
+  syncSelectedCellFromHistorySlot() {
+    const selected = this.historySlot.selectedOptions[0];
+    if (selected?.dataset.row && selected?.dataset.column) {
+      this.highlightSelectedCell(
+        Number(selected.dataset.row),
+        Number(selected.dataset.column),
+      );
+    } else {
+      this.grid.querySelectorAll("[data-position].is-selected").forEach(cell => {
+        cell.classList.remove("is-selected");
+      });
+    }
   }
 
   showUnconfigured(host) {

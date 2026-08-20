@@ -327,6 +327,8 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 "detector_mode": camera.detector_mode,
                 "bit_match_visible_threshold": camera.bit_match_visible_threshold,
                 "bit_match_minimum_matched_bits": camera.bit_match_minimum_matched_bits,
+                "draw_detections": camera.draw_detections,
+                "debug_enabled": camera.debug_enabled,
                 "roi": {
                     "x": camera.roi_x,
                     "y": camera.roi_y,
@@ -546,6 +548,14 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         detector_mode=detector_mode,
         bit_match_visible_threshold=bit_match_visible_threshold,
         bit_match_minimum_matched_bits=bit_match_minimum_matched_bits,
+        draw_detections=_boolean(
+            value.get("draw_detections", False),
+            "camera.draw_detections",
+        ),
+        debug_enabled=_boolean(
+            value.get("debug_enabled", False),
+            "camera.debug_enabled",
+        ),
     )
 
 
@@ -904,6 +914,8 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"bit_match_visible_threshold = {camera.bit_match_visible_threshold}",
                 "bit_match_minimum_matched_bits = "
                 f"{camera.bit_match_minimum_matched_bits}",
+                f"draw_detections = {'true' if camera.draw_detections else 'false'}",
+                f"debug_enabled = {'true' if camera.debug_enabled else 'false'}",
                 f"roi_x = {camera.roi_x}",
                 f"roi_y = {camera.roi_y}",
                 f"roi_width = {camera.roi_width}",
@@ -1218,7 +1230,12 @@ class CameraWorker:
             started_at=self._started_at,
         )
 
-    def source_jpeg(self) -> bytes | None:
+    def source_jpeg(
+        self,
+        *,
+        maximum_width: int | None = None,
+        quality: int = 82,
+    ) -> bytes | None:
         """Encode the newest full frame for ROI setup on demand.
 
         The normal MJPEG preview deliberately uses the configured ROI.  ROI
@@ -1229,10 +1246,92 @@ class CameraWorker:
             latest = self._latest_frame
         if latest is None:
             return None
+        image = latest[0]
+        if maximum_width is not None and image.shape[1] > maximum_width:
+            scale = maximum_width / image.shape[1]
+            image = cv2.resize(
+                image,
+                (maximum_width, max(1, round(image.shape[0] * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
         ok, encoded = cv2.imencode(
             ".jpg",
-            latest[0],
-            [cv2.IMWRITE_JPEG_QUALITY, 82],
+            image,
+            [cv2.IMWRITE_JPEG_QUALITY, max(1, min(100, int(quality)))],
+        )
+        return bytes(encoded) if ok else None
+
+    def history_evidence_jpeg(
+        self,
+        *,
+        roi: tuple[float, float, float, float] | None = None,
+        slot_id: str | None = None,
+        tag_id: int | None = None,
+        state: str | None = None,
+        maximum_width: int | None = 1280,
+        quality: int = 76,
+    ) -> bytes | None:
+        """Encode the full scene with the monitored slot ROI highlighted for evidence snapshot."""
+        with self._frame_ready:
+            latest = self._latest_frame
+        if latest is None:
+            return None
+        image = latest[0].copy()
+        if maximum_width is not None and image.shape[1] > maximum_width:
+            scale = maximum_width / image.shape[1]
+            image = cv2.resize(
+                image,
+                (maximum_width, max(1, round(image.shape[0] * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+        height, width = image.shape[:2]
+        if roi is not None and len(roi) == 4:
+            rx, ry, rw, rh = roi
+            if rw > 0.001 and rh > 0.001 and (rw < 0.999 or rh < 0.999 or rx > 0.001 or ry > 0.001):
+                x1 = max(0, min(width - 1, int(round(rx * width))))
+                y1 = max(0, min(height - 1, int(round(ry * height))))
+                x2 = max(0, min(width - 1, int(round((rx + rw) * width))))
+                y2 = max(0, min(height - 1, int(round((ry + rh) * height))))
+                if x2 > x1 + 4 and y2 > y1 + 4:
+                    color = (
+                        (50, 205, 50)
+                        if state == "EMPTY"
+                        else ((0, 140, 255) if state == "OCCUPIED" else (0, 215, 255))
+                    )
+                    cv2.rectangle(image, (x1, y1), (x2, y2), (10, 15, 25), thickness=5)
+                    cv2.rectangle(image, (x1, y1), (x2, y2), color, thickness=3)
+                    label_parts = []
+                    if slot_id:
+                        label_parts.append(str(slot_id))
+                    if tag_id is not None:
+                        label_parts.append(f"Tag {tag_id}")
+                    if state:
+                        label_parts.append("TRONG" if state == "EMPTY" else "CO HANG")
+                    label_text = " - ".join(label_parts)
+                    if label_text:
+                        font = cv2.FONT_HERSHEY_SIMPLEX
+                        scale_font = max(0.42, min(0.65, width / 1800.0))
+                        (tw, th), _ = cv2.getTextSize(label_text, font, scale_font, 1)
+                        bx1 = max(0, x1)
+                        by1 = max(0, y1 - th - 10)
+                        bx2 = min(width - 1, x1 + tw + 12)
+                        by2 = max(th + 10, y1)
+                        cv2.rectangle(image, (bx1, by1), (bx2, by2), (15, 23, 42), -1)
+                        cv2.rectangle(image, (bx1, by1), (bx2, by2), color, 1)
+                        cv2.putText(
+                            image,
+                            label_text,
+                            (bx1 + 6, by2 - 5),
+                            font,
+                            scale_font,
+                            (255, 255, 255),
+                            1,
+                            cv2.LINE_AA,
+                        )
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            image,
+            [cv2.IMWRITE_JPEG_QUALITY, max(1, min(100, int(quality)))],
         )
         return bytes(encoded) if ok else None
 
@@ -2775,6 +2874,11 @@ def _camera_slot_view_signature(
     )
 
 
+def _camera_worker_settings(camera: CameraConfig) -> CameraConfig:
+    """Exclude WebUI-only preferences when deciding whether to restart capture."""
+    return dataclasses.replace(camera, draw_detections=False, debug_enabled=False)
+
+
 class CameraMonitorManager:
     """Own active camera workers and apply configuration changes independently."""
 
@@ -2881,7 +2985,8 @@ class CameraMonitorManager:
                 if (
                     not worker_settings_changed
                     and camera_id in enabled_cameras
-                    and worker.config == enabled_cameras[camera_id]
+                    and _camera_worker_settings(worker.config)
+                    == _camera_worker_settings(enabled_cameras[camera_id])
                     and not (
                         enabled_cameras[camera_id].detector_mode == "bit_match"
                         and _camera_slot_view_signature(config, camera_id)
@@ -2975,6 +3080,8 @@ class CameraMonitorManager:
                     "label": camera_config.label,
                     "zone": camera_config.zone,
                     "enabled": camera_config.enabled,
+                    "draw_detections": camera_config.draw_detections,
+                    "debug_enabled": camera_config.debug_enabled,
                     "tag_ids": list(camera_config.tag_ids),
                     "configured_detection_mode": camera_config.detector_mode,
                     "assigned_slot_count": len(assigned_views),
@@ -3238,6 +3345,31 @@ class CameraMonitorManager:
         with self._lock:
             worker = self._workers.get(camera_id)
         return worker.source_jpeg() if worker is not None else None
+
+    def history_evidence_jpeg_for(
+        self,
+        camera_id: str,
+        *,
+        roi: tuple[float, float, float, float] | None = None,
+        slot_id: str | None = None,
+        tag_id: int | None = None,
+        state: str | None = None,
+    ) -> bytes | None:
+        """Return a compact full-scene JPEG with ROI highlighted for audit events."""
+        with self._lock:
+            worker = self._workers.get(camera_id)
+        if worker is None:
+            return None
+        if hasattr(worker, "history_evidence_jpeg"):
+            return worker.history_evidence_jpeg(
+                roi=roi,
+                slot_id=slot_id,
+                tag_id=tag_id,
+                state=state,
+                maximum_width=1280,
+                quality=76,
+            )
+        return worker.source_jpeg(maximum_width=1280, quality=76)
 
     def rescan_camera_references(
         self,

@@ -273,6 +273,26 @@ bốn góc mới và ảnh camera ngay trước khi lưu. Ảnh bằng chứng �
 được phân trang, ảnh chỉ tải khi cần. Bản ghi và ảnh quá 7 ngày tự động bị xóa.
 Chu kỳ không đổi, không thấy mã, trùng ID hoặc quét lỗi không tạo lịch sử.
 
+### Lịch sử Trống/Có hàng của từng ô
+
+Trang **Quản lý kho** có mục **Lịch sử từng ô kho**. Chọn một ô để xem thời
+điểm FSM đã xác nhận ô chuyển sang `EMPTY` (Trống) hoặc `OCCUPIED` (Có hàng),
+camera cung cấp bằng chứng và ảnh toàn cảnh tại đúng thời điểm chuyển trạng thái.
+Ảnh được thu theo tỷ lệ xuống tối đa 1280 px để tiết kiệm dung lượng nhưng không
+làm thay đổi frame mà detector đang xử lý.
+Frame trung gian, trạng thái chờ, `UNKNOWN`, lỗi camera và lệch hình học không
+được ghi thành lịch sử hàng hóa, nhờ đó không làm sai nghĩa “có hàng”. Ảnh chỉ
+được trình duyệt tải khi cần và lịch sử tự cập nhật khi trạng thái ô đang chọn
+thay đổi, không cần F5.
+Khi server khởi động lại hoặc cấu hình được nạp lại, FSM đối chiếu trạng thái mới
+với sự kiện cuối đã lưu nên không tạo bản ghi trùng nếu trạng thái vật lý vẫn giữ nguyên.
+
+Dữ liệu nằm trong `data/warehouse-slot-history.db`. Hệ thống tự xóa mọi bản ghi
+quá 7 ngày; nếu tổng dữ liệu lịch sử đạt 1 GB thì tiếp tục xóa sự kiện cũ nhất
+cho đến khi xuống dưới giới hạn. Việc dọn dẹp chạy khi khởi động, khi ghi/đọc
+lịch sử và trong chu kỳ bảo trì. Lỗi lưu lịch sử chỉ được ghi log, không được
+làm dừng detector, FSM hoặc MQTT.
+
 ```toml
 [webui]
 reference_rescan_interval_s = 300.0
@@ -355,6 +375,12 @@ Hai schema cấu hình kho:
 WebUI có tiếng Việt/Anh; theme và chế độ xem camera lưu trong browser.
 Mọi thao tác cần xác nhận dùng modal AUBOT ở giữa màn hình, hỗ trợ
 phím `Esc` và mặc định focus vào **Hủy** để tránh thao tác nhầm.
+
+Hai lựa chọn **Vẽ khung mã đang nhận diện** và **Bật Debug AprilTag** được lưu
+trong `config/monitoring.toml` theo từng camera (`draw_detections` và
+`debug_enabled`). Chúng không còn phụ thuộc `localStorage`, vì vậy máy tính hoặc
+điện thoại khác đăng nhập sẽ nhận cùng thiết lập. Thay đổi hai trường hiển thị
+này không restart capture/detector và không tác động camera khác.
 
 Khi xóa camera, WebUI gửi cùng một giao dịch gồm danh sách camera mới
 và danh sách slot đã gỡ các `views` thuộc camera bị xóa. Slot, Tag ID
@@ -532,6 +558,9 @@ GET:
 - `/api/v1/cameras/health`
 - `/api/v1/metrics`
 - `/api/v1/slots` và `/api/v1/slots/{id}`
+- `/api/v1/slots/{id}/history?state=EMPTY|OCCUPIED&limit=20&offset=0` — lịch sử
+  trạng thái đã xác nhận của một ô
+- `/api/slot-history/{event_id}/image.jpg` — ảnh bằng chứng của lần đổi trạng thái
 - `/api/cameras/{id}/stream.mjpg`
 - `/api/cameras/{id}/snapshot.jpg`
 - `/api/cameras/{id}/debug` — cần camera-admin

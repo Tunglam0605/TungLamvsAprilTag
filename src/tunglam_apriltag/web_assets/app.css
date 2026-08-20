@@ -1025,7 +1025,7 @@ body.camera-wall-expanded { overflow: hidden; }
 .draft-label { border-color: var(--warning); background: rgba(69, 43, 8, .9); color: #fef3c7; }
 
 .warehouse-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-.warehouse-settings, .warehouse-board, .warehouse-monitor { padding: 17px; box-shadow: none; }
+.warehouse-settings, .warehouse-board, .warehouse-monitor, .slot-history-panel { padding: 17px; box-shadow: none; }
 .warehouse-settings {
   display: grid;
   grid-template-columns: max-content minmax(64px, 140px) minmax(64px, 140px) minmax(96px, 220px) max-content max-content;
@@ -1223,7 +1223,14 @@ body.camera-wall-expanded { overflow: hidden; }
 .warehouse-table th, .warehouse-status-table th { padding: 5px; color: var(--muted); font-size: 11px; text-align: center; white-space: nowrap; }
 .warehouse-table .row-label, .warehouse-status-table .row-label { text-align: left; }
 .warehouse-table td, .warehouse-status-table td { min-width: 92px; padding: 8px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-soft); text-align: center; }
-.warehouse-table td label { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 5px; color: var(--muted); font-size: 9px; font-weight: 800; }
+.warehouse-table td { cursor: pointer; transition: border-color .15s ease, box-shadow .15s ease; }
+.warehouse-table td:hover { border-color: var(--accent); }
+.warehouse-table td.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--accent), 0 0 16px var(--glow-medium);
+}
+.warehouse-table td label { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 5px; color: var(--muted); font-size: 9px; font-weight: 800; cursor: pointer; }
 .warehouse-table td input { width: 100%; min-height: 36px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: 700 13px "Fira Code", Consolas, monospace; }
 .cell-state-content, .warehouse-state-content { display: inline-grid; min-width: 8ch; place-items: center; gap: 3px; }
 .cell-state { font-size: 8px; }
@@ -1241,6 +1248,220 @@ body.camera-wall-expanded { overflow: hidden; }
 .warehouse-table td.candidate, .warehouse-status-table td.candidate { border-color: #eab308; background: rgba(234, 179, 8, .12); color: #fde047; }
 .warehouse-table td.unknown, .warehouse-status-table td.unknown { color: var(--muted); }
 .slot-detail { margin-top: 12px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; color: var(--muted); font-size: 13px; }
+
+.slot-history-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.slot-history-heading-main {
+  min-width: 0;
+}
+.slot-history-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.slot-history-title-row h3 {
+  margin: 0;
+}
+.slot-history-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: rgba(16, 185, 129, .14);
+  color: var(--accent);
+  font: 700 12px/1.2 "Fira Code", Consolas, monospace;
+}
+.slot-history-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.slot-history-storage {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.slot-history-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 380px));
+  justify-content: start;
+  gap: 14px;
+  margin-top: 14px;
+}
+.slot-history-event {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-top: 3px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .2);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.slot-history-event:hover {
+  border-color: var(--border);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .35);
+}
+.slot-history-event.empty {
+  border-top-color: var(--accent);
+}
+.slot-history-event.occupied {
+  border-top-color: #f97316;
+}
+.slot-history-event-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.slot-history-event-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.slot-history-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font: 700 11px/1.2 "Fira Code", Consolas, monospace;
+}
+.slot-history-event.empty .slot-history-state {
+  color: #34d399;
+  background: rgba(16, 185, 129, .16);
+  border: 1px solid rgba(16, 185, 129, .35);
+}
+.slot-history-event.occupied .slot-history-state {
+  color: #fb923c;
+  background: rgba(249, 115, 22, .16);
+  border: 1px solid rgba(249, 115, 22, .35);
+}
+.slot-history-event time {
+  color: var(--muted);
+  font: 600 10px "Fira Code", Consolas, monospace;
+  white-space: nowrap;
+}
+.slot-history-event p {
+  margin: 0;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slot-history-event img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #050911;
+  border-top: 1px solid var(--border-soft);
+  cursor: zoom-in;
+  transition: opacity .15s ease, filter .15s ease;
+}
+.slot-history-event img:hover {
+  filter: brightness(1.08);
+}
+.slot-history-empty {
+  margin: 0;
+  padding: 28px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  background: rgba(15, 23, 42, .2);
+}
+.slot-history-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+}
+.slot-history-actions .button {
+  min-height: 40px;
+  padding-inline: 20px;
+}
+
+.image-lightbox-dialog {
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  padding: 0;
+  max-width: min(94vw, 1360px);
+  max-height: 92vh;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .85);
+  outline: none;
+}
+.image-lightbox-dialog::backdrop {
+  background: rgba(3, 7, 18, .85);
+  backdrop-filter: blur(8px);
+}
+.image-lightbox-container {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 14px;
+  overflow: hidden;
+}
+.image-lightbox-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 10;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, .88);
+  color: var(--text);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color .15s ease, transform .15s ease;
+}
+.image-lightbox-close:hover {
+  background: var(--danger);
+  color: #fff;
+  transform: scale(1.1);
+}
+.image-lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #050911;
+}
+.image-lightbox-caption {
+  margin: 10px 0 2px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+}
 
 #view-integration {
   width: min(100%, 1120px);

@@ -192,6 +192,29 @@
               </div>
               <div id="warehouseGrid" class="table-scroll"></div>
             </article>
+            <article class="panel slot-history-panel" aria-labelledby="slotHistoryTitle">
+              <div class="section-heading compact slot-history-heading">
+                <div class="slot-history-heading-main">
+                  <div class="slot-history-title-row">
+                    <h3 id="slotHistoryTitle" data-i18n="slotHistoryTitle">Lịch sử từng ô kho</h3>
+                    <span id="slotHistoryCurrentBadge" class="slot-history-badge" hidden></span>
+                  </div>
+                  <p data-i18n="slotHistoryHint">Chỉ ghi các lần chuyển Trống/Có hàng đã được xác nhận, kèm ảnh tại thời điểm thay đổi.</p>
+                </div>
+                <div class="slot-history-heading-actions">
+                  <span id="slotHistoryStorage" class="slot-history-storage" aria-live="polite"></span>
+                  <button id="slotHistoryRefresh" class="button secondary" type="button" data-i18n="refresh">Làm mới</button>
+                </div>
+              </div>
+              <select id="slotHistorySlot" hidden aria-hidden="true"></select>
+              <select id="slotHistoryState" hidden aria-hidden="true">
+                <option value="" selected data-i18n="slotHistoryAll">Tất cả</option>
+              </select>
+              <div id="slotHistoryList" class="slot-history-list" aria-live="polite"></div>
+              <div class="slot-history-actions">
+                <button id="slotHistoryMore" class="button secondary" type="button" data-i18n="slotHistoryMore" hidden>Xem thêm</button>
+              </div>
+            </article>
           </div>
         </section>
 

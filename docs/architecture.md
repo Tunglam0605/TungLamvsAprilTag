@@ -153,6 +153,41 @@ camera-admin API returns paginated metadata and serves images by opaque event
 ID; the WebUI lazy-loads images only when an operator expands one Tag ID's
 history.
 
+### Bounded per-slot occupancy history
+
+`WebUiApplication` compares the slot FSM snapshot immediately before and after
+each serialized observation vote. Only a newly confirmed stable `EMPTY` or
+`OCCUPIED` value creates an audit event; candidate, unknown, fault and geometry
+states are intentionally excluded so camera failure cannot become warehouse
+occupancy history. The camera whose frame completed the confirmation supplies
+a full-scene JPEG without opening another RTSP connection. Audit encoding
+scales a copy to at most 1280 pixels wide at quality 76; it never changes the
+detector frame.
+When an in-memory FSM starts again after process restart or configuration
+replacement, its first confirmed value is compared with the newest retained
+state. An equal value is a reconfirmation, not a physical transition, and is
+therefore not inserted again.
+
+`SlotStateHistory` stores metadata and optional JPEG evidence in
+`data/warehouse-slot-history.db`. It enforces two independent bounds: seven
+days and 1,000,000,000 bytes of retained event payload. Expired events are
+deleted first; when the size bound is exceeded, events are deleted oldest-first.
+Cleanup runs at initialization, on reads/writes and from the existing hourly
+maintenance wake-up. The application catches audit failures after the FSM has
+already accepted its evidence, preserving occupancy and MQTT availability.
+
+The authenticated slot-history API paginates metadata and serves JPEGs through
+opaque event IDs. The Warehouse Management view selects one slot at a time,
+lazy-loads evidence images and refreshes the selected history when its runtime
+state changes.
+
+Camera overlay/debug visibility is server-owned configuration rather than a
+browser-local preference. `draw_detections` and `debug_enabled` round-trip with
+each camera record, so all engineering clients open with the same choices.
+These fields are explicitly excluded from worker equality: saving either one
+updates WebUI state without reconnecting RTSP, rebuilding a detector or
+restarting any camera worker.
+
 MQTT evaluates warehouse output every `interval_s`, but publishes `status/json`
 and `status/bits` together only after a semantic state change or when the
 configured `heartbeat_s` deadline expires. Sequence/timestamp changes alone do

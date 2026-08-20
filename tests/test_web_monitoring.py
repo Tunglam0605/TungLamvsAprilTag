@@ -54,6 +54,8 @@ def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
                 "detector_mode": "bit_match",
                 "bit_match_visible_threshold": 0.57,
                 "bit_match_minimum_matched_bits": 18,
+                "draw_detections": True,
+                "debug_enabled": True,
             }
         ],
         "webui": {
@@ -99,6 +101,8 @@ def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
     assert restored.cameras[0].detector_mode == "bit_match"
     assert restored.cameras[0].bit_match_visible_threshold == pytest.approx(0.57)
     assert restored.cameras[0].bit_match_minimum_matched_bits == 18
+    assert restored.cameras[0].draw_detections is True
+    assert restored.cameras[0].debug_enabled is True
     assert restored.reference_rescan_interval_s == pytest.approx(300.0)
     assert restored.reference_rescan_confirmation_samples == 3
     assert restored.slots[0].views[0].reference_expected_bits == pattern.expected_bits
@@ -108,6 +112,9 @@ def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
     assert monitoring_config_from_mapping({"cameras": [_camera_payload()]}).cameras[
         0
     ].detector_mode == "apriltag"
+    assert monitoring_config_from_mapping({"cameras": [_camera_payload()]}).cameras[
+        0
+    ].draw_detections is False
 
 
 @pytest.mark.parametrize(
@@ -386,6 +393,121 @@ def test_pending_manual_reference_cannot_vote_until_runtime_verified(
         assert application.slot("A01")["state"] == "EMPTY"
     finally:
         application.close()
+
+
+def test_confirmed_slot_transitions_are_audited_once_with_camera_evidence(
+    tmp_path: pathlib.Path,
+    monkeypatch,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    visible = TagDetection(
+        family="tagStandard41h12",
+        tag_id=4,
+        corners_px=np.array([[20, 80], [80, 80], [80, 20], [20, 20]], dtype=float),
+        center_px=np.array([50, 50], dtype=float),
+        hamming=0,
+        decision_margin=90.0,
+        captured_at_s=1.0,
+    )
+    monkeypatch.setattr(
+        application.manager,
+        "history_evidence_jpeg_for",
+        lambda _camera_id: b"frame",
+    )
+    try:
+        for sequence in range(1, 4):
+            application._record_cycle(
+                camera,
+                [visible],
+                float(sequence),
+                sequence,
+                100,
+                100,
+            )
+        application._record_cycle(camera, [visible], 4.0, 4, 100, 100)
+        assert application.slot_state_history("A01")["total_count"] == 1
+
+        with application._warehouse_runtime_lock:  # noqa: SLF001
+            previous_runtime = application._warehouse_runtime  # noqa: SLF001
+            application._warehouse_runtime = type(previous_runtime)(  # noqa: SLF001
+                previous_runtime.registry,
+                type(previous_runtime.engine)(previous_runtime.registry),
+            )
+        for sequence in range(5, 8):
+            application._record_cycle(
+                camera,
+                [visible],
+                float(sequence),
+                sequence,
+                100,
+                100,
+            )
+        assert application.slot_state_history("A01")["total_count"] == 1
+
+        application._record_cycle(camera, [], 8.0, 8, 100, 100)
+        application._record_cycle(camera, [], 10.1, 9, 100, 100)
+
+        history = application.slot_state_history("A01")
+
+        assert [event["state"] for event in history["events"]] == ["OCCUPIED", "EMPTY"]
+        assert all(event["camera_id"] == "gate-a" for event in history["events"])
+        assert all(event["has_image"] for event in history["events"])
+        assert application.slot_state_history_image(history["events"][0]["id"]) == b"frame"
+    finally:
+        application.close()
+
+
+def test_history_evidence_uses_a_compact_full_scene_jpeg() -> None:
+    manager = CameraMonitorManager(
+        monitoring_config_from_mapping({"cameras": [_camera_payload()]})
+    )
+    calls = []
+
+    class Worker:
+        def source_jpeg(self, **options):
+            calls.append(options)
+            return b"compact"
+
+    manager._workers["gate-a"] = Worker()  # noqa: SLF001
+
+    assert manager.history_evidence_jpeg_for("gate-a") == b"compact"
+    assert calls == [{"maximum_width": 1280, "quality": 76}]
+
+
+@pytest.mark.parametrize(
+    ("state", "dominant_channel"),
+    [("EMPTY", 1), ("OCCUPIED", 2)],
+)
+def test_history_evidence_draws_the_slot_roi_without_mutating_detector_frame(
+    state: str,
+    dominant_channel: int,
+) -> None:
+    worker = monitoring.CameraWorker(
+        CameraConfig(camera_id="cam-a", label="Camera A", zone="Kho", source="0"),
+        None,
+    )
+    frame = np.full((180, 320, 3), 20, dtype=np.uint8)
+    original = frame.copy()
+    worker._latest_frame = (frame, 1.0, 1)  # noqa: SLF001
+
+    jpeg = worker.history_evidence_jpeg(
+        roi=(0.2, 0.25, 0.4, 0.5),
+        slot_id="R01C01",
+        tag_id=5,
+        state=state,
+    )
+
+    assert jpeg is not None
+    decoded = monitoring.cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), 1)
+    border = decoded[42:50, 62:70]
+    channel_means = border.mean(axis=(0, 1))
+    assert channel_means[dominant_channel] == pytest.approx(channel_means.max())
+    assert np.array_equal(frame, original)
 
 
 def test_camera_geometry_status_exposes_only_actionable_slots() -> None:
@@ -1076,6 +1198,57 @@ class TestMonitoringConfig:
         assert not uninterrupted_gate_b.stopped
         assert manager._workers["gate-a"] is not old_gate_a
         assert manager._workers["gate-a"].started
+        manager.close()
+
+    def test_display_preferences_do_not_restart_any_camera_worker(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        created: list[object] = []
+
+        class FakeWorker:
+            def __init__(self, config: CameraConfig, *_: object, **__: object) -> None:
+                self.config = config
+                self.stopped = False
+                self.joined = False
+                created.append(self)
+
+            def add_preview_client(self, _delta: int) -> None:
+                pass
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                self.stopped = True
+
+            def join(self) -> None:
+                self.joined = True
+
+        monkeypatch.setattr(monitoring, "CameraWorker", FakeWorker)
+        gate_a = {**_camera_payload("gate-a"), "enabled": True}
+        gate_b = {**_camera_payload("gate-b"), "enabled": True}
+        config = monitoring_config_from_mapping({"cameras": [gate_a, gate_b]})
+        manager = CameraMonitorManager(config)
+        manager.start()
+        original_workers = dict(manager._workers)
+
+        changed_gate_a = {
+            **gate_a,
+            "draw_detections": True,
+            "debug_enabled": True,
+        }
+        manager.replace_config(
+            monitoring_config_from_mapping({"cameras": [changed_gate_a, gate_b]})
+        )
+
+        assert len(created) == 2
+        assert manager._workers == original_workers
+        assert all(not worker.stopped and not worker.joined for worker in created)
+        saved = {camera.camera_id: camera for camera in manager.config.cameras}
+        assert saved["gate-a"].draw_detections is True
+        assert saved["gate-a"].debug_enabled is True
+        assert saved["gate-b"].draw_detections is False
         manager.close()
 
     def test_worker_retries_when_initial_camera_open_fails(
@@ -2225,6 +2398,8 @@ class TestWebUi:
         assert 'id="cameraDirectory"' in PAGE
         assert 'id="detailPreview"' in PAGE
         assert 'id="warehouseForm"' in PAGE
+        assert 'id="slotHistorySlot"' in PAGE
+        assert 'id="slotHistoryList"' in PAGE
         assert 'id="roiReset"' in PAGE
         assert 'id="roiSetup"' in PAGE
         assert 'id="roiFinish"' in PAGE
@@ -2266,6 +2441,13 @@ class TestWebUi:
         stream_source = stream_asset[0].decode("utf-8")
         assert "/stream.mjpg" in stream_source
         assert "activeByHost" in stream_source
+
+        warehouse_asset = load_asset("warehouse.js")
+        assert warehouse_asset is not None
+        warehouse_source = warehouse_asset[0].decode("utf-8")
+        assert "/history?" in warehouse_source
+        assert "/api/slot-history/" in warehouse_source
+        assert 'image.loading = "lazy"' in warehouse_source
 
         overlay_asset = load_asset("detection-overlay.js")
         assert overlay_asset is not None

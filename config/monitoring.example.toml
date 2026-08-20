@@ -87,6 +87,9 @@ width = 3840
 height = 2160
 fps = 15
 enabled = true
+# Shared WebUI preferences: saved on the server for every browser/device.
+draw_detections = false
+debug_enabled = false
 # Every detected tag is routed through the slot registry and its camera views.
 family = "tagStandard41h12"
 # Auto mode keeps capture/preview native and adapts only detector workload.

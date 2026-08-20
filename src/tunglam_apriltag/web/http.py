@@ -274,6 +274,24 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             slot_prefix = "/api/v1/slots/"
+            slot_history_suffix = "/history"
+            if path.startswith(slot_prefix) and path.endswith(slot_history_suffix):
+                if not self._require_authorized():
+                    return
+                slot_id = unquote(path[len(slot_prefix) : -len(slot_history_suffix)])
+                query = parse_qs(parsed_url.query)
+                try:
+                    history = application.slot_state_history(
+                        slot_id,
+                        limit=int(query.get("limit", ["20"])[0]),
+                        offset=int(query.get("offset", ["0"])[0]),
+                        state=query.get("state", [None])[0],
+                    )
+                except (TypeError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, history)
+                return
             if path.startswith(slot_prefix):
                 if not self._require_authorized():
                     return
@@ -327,6 +345,30 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self._send_json(
                         HTTPStatus.NOT_FOUND,
                         {"error": "Relocation image not found or expired"},
+                    )
+                else:
+                    self._send_bytes(HTTPStatus.OK, jpeg, "image/jpeg")
+                return
+            slot_history_image_prefix = "/api/slot-history/"
+            slot_history_image_suffix = "/image.jpg"
+            if path.startswith(slot_history_image_prefix) and path.endswith(
+                slot_history_image_suffix
+            ):
+                if not self._require_authorized():
+                    return
+                raw_event_id = path[
+                    len(slot_history_image_prefix) : -len(slot_history_image_suffix)
+                ]
+                try:
+                    event_id = int(raw_event_id)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid event ID"})
+                    return
+                jpeg = application.slot_state_history_image(event_id)
+                if jpeg is None:
+                    self._send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "Slot history image not found or expired"},
                     )
                 else:
                     self._send_bytes(HTTPStatus.OK, jpeg, "image/jpeg")

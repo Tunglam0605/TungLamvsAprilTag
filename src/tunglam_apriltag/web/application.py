@@ -39,6 +39,7 @@ from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 from tunglam_apriltag.web.relocation_history import ReferenceRelocationHistory
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
+from tunglam_apriltag.web.slot_history import SlotStateHistory
 
 LOGGER = logging.getLogger(__name__)
 
@@ -149,11 +150,15 @@ class WebUiApplication:
         self.reference_history = ReferenceRelocationHistory(
             project_root / "data" / "reference-relocations.db"
         )
+        self.slot_history = SlotStateHistory(
+            project_root / "data" / "warehouse-slot-history.db"
+        )
         config = load_monitoring_config(self.config_path)
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         registry = _slot_registry(config)
         self._warehouse_runtime_lock = threading.RLock()
         self._warehouse_runtime = WarehouseRuntime(registry, SlotStateEngine(registry))
+        self._slot_history_transition_lock = threading.Lock()
         self._camera_runtime_lock = threading.RLock()
         self._camera_runtime_states = {
             camera.camera_id: "starting" if camera.enabled else "disabled"
@@ -689,6 +694,7 @@ class WebUiApplication:
                 LOGGER.exception("Automatic full-frame reference rescan failed")
             finally:
                 self.reference_history.cleanup()
+                self.slot_history.cleanup()
 
     def _apply_reference_relocations(
         self,
@@ -789,6 +795,30 @@ class WebUiApplication:
     def reference_relocation_image(self, event_id: int) -> bytes | None:
         """Return one authenticated evidence image from the seven-day history."""
         return self.reference_history.image(event_id)
+
+    def slot_state_history(
+        self,
+        slot_id: str,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        state: str | None = None,
+    ) -> dict[str, Any]:
+        """Return bounded EMPTY/OCCUPIED history for one current warehouse slot."""
+        with self._warehouse_runtime_lock:
+            slot_ids = {slot.slot_id for slot in self._warehouse_runtime.registry.slots}
+        if slot_id not in slot_ids:
+            raise ValueError("Unknown warehouse slot")
+        return self.slot_history.list_events(
+            slot_id,
+            limit=limit,
+            offset=offset,
+            state=state,
+        )
+
+    def slot_state_history_image(self, event_id: int) -> bytes | None:
+        """Return one authenticated evidence image from the slot-state history."""
+        return self.slot_history.image(event_id)
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a one-shot full-source JPEG used by the ROI editor."""
@@ -1162,7 +1192,10 @@ class WebUiApplication:
                     now=processed_at,
                 )
                 continue
-            runtime.engine.record(
+            self._record_slot_observation(
+                runtime,
+                slot,
+                camera.camera_id,
                 SlotObservation(
                     slot_id=slot.slot_id,
                     tag_id=slot.tag_id,
@@ -1234,7 +1267,10 @@ class WebUiApplication:
                     now=processed_at,
                 )
                 continue
-            runtime.engine.record(
+            self._record_slot_observation(
+                runtime,
+                slot,
+                camera.camera_id,
                 SlotObservation(
                     slot_id=slot.slot_id,
                     tag_id=slot.tag_id,
@@ -1250,6 +1286,74 @@ class WebUiApplication:
                 ),
                 healthy_camera_ids=eligible_healthy,
             )
+
+    def _record_slot_observation(
+        self,
+        runtime: WarehouseRuntime,
+        slot: object,
+        camera_id: str,
+        observation: SlotObservation,
+        *,
+        healthy_camera_ids: tuple[str, ...],
+    ) -> None:
+        """Apply one vote and audit only a newly confirmed EMPTY/OCCUPIED state."""
+        with self._slot_history_transition_lock:
+            previous = runtime.engine.state(slot.slot_id)
+            current = runtime.engine.record(
+                observation,
+                healthy_camera_ids=healthy_camera_ids,
+            )
+            previous_state = previous.stable_state if previous is not None else None
+            if (
+                current.stable_state not in {"EMPTY", "OCCUPIED"}
+                or previous_state == current.stable_state
+            ):
+                return
+            if (
+                previous_state not in {"EMPTY", "OCCUPIED"}
+                and self.slot_history.latest_state(slot.slot_id) == current.stable_state
+            ):
+                # Restart/reconfiguration temporarily resets the in-memory FSM.
+                # Reconfirming the same persisted occupancy is not a physical
+                # warehouse-state change and must not duplicate the timeline.
+                return
+            try:
+                view = next(
+                    (
+                        v
+                        for v in getattr(slot, "views", ())
+                        if getattr(v, "camera_id", None) == camera_id
+                    ),
+                    None,
+                )
+                roi = (
+                    (view.roi_x, view.roi_y, view.roi_width, view.roi_height)
+                    if view is not None
+                    else None
+                )
+                try:
+                    evidence = self.manager.history_evidence_jpeg_for(
+                        camera_id,
+                        roi=roi,
+                        slot_id=getattr(slot, "slot_id", None),
+                        tag_id=getattr(slot, "tag_id", None),
+                        state=current.stable_state,
+                    )
+                except TypeError:
+                    evidence = self.manager.history_evidence_jpeg_for(camera_id)
+                self.slot_history.record(
+                    occurred_at=time.time(),
+                    slot_id=slot.slot_id,
+                    tag_id=slot.tag_id,
+                    state=current.stable_state,
+                    previous_state=previous_state,
+                    camera_id=camera_id,
+                    reason=current.reason,
+                    evidence_jpeg=evidence,
+                )
+            except Exception:
+                # Audit persistence must never interrupt occupancy processing.
+                LOGGER.exception("Could not store state history for slot %s", slot.slot_id)
 
     def _eligible_healthy_cameras(
         self,

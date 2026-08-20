@@ -205,8 +205,7 @@ export class CameraStreams {
   }
 
   renderDetectionOverlay(frame, camera) {
-    const enabled = localStorage.getItem(`apriltag_draw_detections:${camera.id}`) === "true";
-    renderDetectionOverlay(frame, enabled ? camera.overlay : null);
+    renderDetectionOverlay(frame, camera.draw_detections ? camera.overlay : null);
   }
 
   updateActions(host, card, camera, active) {

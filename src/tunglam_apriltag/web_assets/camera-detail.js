@@ -61,6 +61,7 @@ export class CameraDetail {
     this.debugRequestId = 0;
     this.debugEnabled = false;
     this.drawDetections = false;
+    this.preferenceSaveChain = Promise.resolve();
     // Debug được làm mới liên tục; giữ lựa chọn mở/đóng của người dùng qua mỗi lần render.
     this.openMatcherDetails = new Set();
     this.openRelocationHistory = new Set();
@@ -127,10 +128,6 @@ export class CameraDetail {
     this.debugData = null;
     this.debugLoading = false;
     this.cameraId = cameraId;
-    this.drawDetections = localStorage.getItem(this.overlayPreferenceKey()) === "true";
-    this.overlayToggle.checked = this.drawDetections;
-    this.debugEnabled = localStorage.getItem(this.debugPreferenceKey()) === "true";
-    this.debugToggle.checked = this.debugEnabled;
     this.mode = "idle";
     this.pendingScanDetections = [];
     this.showingDraft = false;
@@ -157,9 +154,15 @@ export class CameraDetail {
       detector_mode: "apriltag",
       bit_match_visible_threshold: 0.5,
       bit_match_minimum_matched_bits: 18,
+      draw_detections: false,
+      debug_enabled: false,
       roi: FULL_FRAME,
       rois: [],
     };
+    this.drawDetections = Boolean(value.draw_detections);
+    this.overlayToggle.checked = this.drawDetections;
+    this.debugEnabled = Boolean(value.debug_enabled);
+    this.debugToggle.checked = this.debugEnabled;
     const rois = Array.isArray(value.rois) && value.rois.length
       ? value.rois
       : [value.roi || FULL_FRAME];
@@ -240,26 +243,46 @@ export class CameraDetail {
 
   toggleDetectionOverlay() {
     this.drawDetections = this.overlayToggle.checked;
-    localStorage.setItem(this.overlayPreferenceKey(), String(this.drawDetections));
     this.renderDetectionOverlay();
+    this.persistDisplayPreferences();
   }
 
   toggleDebug() {
     this.debugEnabled = this.debugToggle.checked;
-    localStorage.setItem(this.debugPreferenceKey(), String(this.debugEnabled));
     this.debugPanel.hidden = !this.debugEnabled;
-    if (!this.debugEnabled) return;
-    this.debugData = null;
-    this.renderDebug();
-    this.refreshDebug();
+    if (this.debugEnabled) {
+      this.debugData = null;
+      this.renderDebug();
+      this.refreshDebug();
+    }
+    this.persistDisplayPreferences();
   }
 
-  overlayPreferenceKey() {
-    return `apriltag_draw_detections:${this.cameraId || "new"}`;
-  }
-
-  debugPreferenceKey() {
-    return `apriltag_debug_enabled:${this.cameraId || "new"}`;
+  persistDisplayPreferences() {
+    const cameraId = this.cameraId;
+    const drawDetections = this.drawDetections;
+    const debugEnabled = this.debugEnabled;
+    if (!cameraId) return;
+    this.preferenceSaveChain = this.preferenceSaveChain
+      .catch(() => undefined)
+      .then(async () => {
+        const config = this.getConfig();
+        const cameras = config.cameras.map(camera => camera.id === cameraId
+          ? {
+              ...camera,
+              draw_detections: drawDetections,
+              debug_enabled: debugEnabled,
+            }
+          : camera);
+        const saved = await this.request("/api/config", {
+          method: "POST",
+          body: JSON.stringify({cameras}),
+        });
+        this.setConfig(saved);
+      })
+      .catch(error => {
+        if (this.cameraId === cameraId) this.notice.textContent = error.message;
+      });
   }
 
   renderDetectionOverlay() {
@@ -1031,6 +1054,8 @@ export class CameraDetail {
       bit_match_minimum_matched_bits: Number(
         document.getElementById("cameraBitMatchMinimumBits").value,
       ),
+      draw_detections: this.drawDetections,
+      debug_enabled: this.debugEnabled,
       threads: Number(document.getElementById("cameraDetectorThreads").value),
       quad_decimate: Number(document.getElementById("cameraQuadDecimate").value),
       refine_edges: previous?.refine_edges || false,
