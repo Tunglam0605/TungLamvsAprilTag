@@ -531,9 +531,18 @@ def test_http_ignores_normal_browser_disconnects_while_writing_a_response() -> N
     source = (PACKAGE_ROOT / "web" / "http.py").read_text(encoding="utf-8")
 
     assert "CLIENT_DISCONNECT_ERRORS" in source
-    assert source.count("except CLIENT_DISCONNECT_ERRORS:") == 4
+    assert source.count("except CLIENT_DISCONNECT_ERRORS:") == 5
     assert "TimeoutError" in source
     assert "self.connection.settimeout(5.0)" in source
+
+
+def test_webui_sse_keeps_liveness_and_reconciles_slow_metrics() -> None:
+    source = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+
+    assert 'addEventListener("heartbeat"' in source
+    assert "lastSseMessageTime = Date.now()" in source
+    assert "Date.now() - lastStatusPollTime >= 10000" in source
+    assert "if (!sseHealthy || reconciliationDue)" in source
 
 
 def test_web_requests_abort_when_a_response_stalls() -> None:

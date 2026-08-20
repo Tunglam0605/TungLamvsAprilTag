@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+import queue
 import threading
 import time
 from pathlib import Path
@@ -187,6 +188,8 @@ class WebUiApplication:
         )
         self._lifecycle_lock = threading.Lock()
         self._config_save_lock = threading.RLock()
+        self._status_subscribers: set[queue.Queue[dict[str, Any]]] = set()
+        self._status_subscribers_lock = threading.Lock()
         self._reference_rescan_stop = threading.Event()
         self._reference_rescan_thread: threading.Thread | None = None
         self._running = False
@@ -285,6 +288,39 @@ class WebUiApplication:
             "cameras": cameras,
             "warehouse": self._warehouse_status(cameras),
         }
+
+    def subscribe_status_events(self) -> queue.Queue[dict[str, Any]]:
+        """Subscribe to real-time WebUI status push notifications."""
+        q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=20)
+        with self._status_subscribers_lock:
+            self._status_subscribers.add(q)
+        return q
+
+    def unsubscribe_status_events(self, q: queue.Queue[dict[str, Any]]) -> None:
+        """Unsubscribe a queue from status push notifications."""
+        with self._status_subscribers_lock:
+            self._status_subscribers.discard(q)
+
+    def notify_status_subscribers(self, status: dict[str, Any] | None = None) -> None:
+        """Publish the current status snapshot to all active SSE subscribers."""
+        with self._status_subscribers_lock:
+            if not self._status_subscribers:
+                return
+            subscribers = list(self._status_subscribers)
+        current_status = status if status is not None else self.status()
+        for subscriber in subscribers:
+            try:
+                if subscriber.full():
+                    try:
+                        subscriber.get_nowait()
+                    except queue.Empty:
+                        pass
+                subscriber.put_nowait(current_status)
+            except queue.Full:
+                # Another publisher won the bounded-queue race. The newer
+                # snapshot already waiting in the queue is sufficient because
+                # SSE transports complete snapshots, not ordered deltas.
+                pass
 
     def integration_config(self) -> dict[str, Any]:
         """Return MQTT settings without returning the broker password."""
@@ -1316,6 +1352,7 @@ class WebUiApplication:
                 # Restart/reconfiguration temporarily resets the in-memory FSM.
                 # Reconfirming the same persisted occupancy is not a physical
                 # warehouse-state change and must not duplicate the timeline.
+                self.notify_status_subscribers()
                 return
             try:
                 view = next(
@@ -1354,6 +1391,10 @@ class WebUiApplication:
             except Exception:
                 # Audit persistence must never interrupt occupancy processing.
                 LOGGER.exception("Could not store state history for slot %s", slot.slot_id)
+            finally:
+                # Persistence is an audit side effect. A disk/database failure
+                # must never prevent the confirmed live state reaching WebUI.
+                self.notify_status_subscribers()
 
     def _eligible_healthy_cameras(
         self,
@@ -1448,6 +1489,9 @@ class WebUiApplication:
                 None,
             )
             if configured is not None and not configured.enabled:
+                # Disabled cameras do not influence warehouse fusion, but their
+                # health state still belongs in the WebUI status snapshot.
+                self.notify_status_subscribers()
                 return
             with self._warehouse_runtime_lock:
                 runtime = self._warehouse_runtime
@@ -1462,6 +1506,7 @@ class WebUiApplication:
                 now=occurred_at,
                 eligible_slot_ids=eligible_slots,
             )
+        self.notify_status_subscribers()
 
     def _slot_detail(
         self, slot_id: str, runtime: WarehouseRuntime | None = None

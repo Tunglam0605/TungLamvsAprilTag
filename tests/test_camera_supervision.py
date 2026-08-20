@@ -896,12 +896,12 @@ def test_detection_finishing_after_disconnect_cannot_publish_stale_results(
                 )
             ]
 
-    def unexpected_encode(*_args: object, **_kwargs: object) -> tuple[bool, np.ndarray]:
+    def unexpected_encode(*_args: object, **_kwargs: object) -> bytes:
         nonlocal encode_calls
         encode_calls += 1
-        return True, np.zeros(1, dtype=np.uint8)
+        return b"unexpected"
 
-    monkeypatch.setattr(monitoring.cv2, "imencode", unexpected_encode)
+    monkeypatch.setattr(monitoring, "encode_jpeg", unexpected_encode)
     worker = monitoring.CameraWorker(
         _config().cameras[0],
         presence_callback=lambda *_: callbacks.append("presence"),

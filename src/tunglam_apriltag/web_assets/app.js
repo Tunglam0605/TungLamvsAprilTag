@@ -289,6 +289,7 @@ async function refreshStatus() {
     state.status = status;
     state.connection.online = true;
     state.connection.lastUpdatedAt = Date.now();
+    lastStatusPollTime = Date.now();
   } catch (error) {
     state.connection.online = false;
     if (!state.connection.lastUpdatedAt) state.connection.lastUpdatedAt = Date.now();
@@ -347,20 +348,88 @@ document.querySelectorAll("[data-theme-button]").forEach(button => {
   });
 });
 document.getElementById("refreshButton").addEventListener("click", refreshStatus);
+let sseSource = null;
+let lastSseMessageTime = 0;
+let lastStatusPollTime = 0;
+
+function setupEventSource() {
+  if (typeof window.EventSource === "undefined") {
+    return;
+  }
+  if (sseSource) {
+    try {
+      sseSource.close();
+    } catch {
+      // Ignore close error
+    }
+    sseSource = null;
+  }
+  try {
+    const source = new EventSource("/api/v1/events/status");
+    source.addEventListener("status", event => {
+      try {
+        const status = JSON.parse(event.data);
+        state.status = status;
+        state.connection.online = true;
+        state.connection.attempted = true;
+        state.connection.lastUpdatedAt = Date.now();
+        lastSseMessageTime = Date.now();
+        updateConnectionUi();
+        renderCurrentView();
+      } catch (err) {
+        console.error("SSE JSON parse error:", err);
+      }
+    });
+    source.addEventListener("heartbeat", () => {
+      lastSseMessageTime = Date.now();
+    });
+    source.onopen = () => {
+      lastSseMessageTime = Date.now();
+    };
+    source.onerror = () => {
+      // EventSource tự động reconnect. Khi mất kết nối SSE, polling fallback sẽ duy trì cập nhật.
+      lastSseMessageTime = 0;
+    };
+    sseSource = source;
+  } catch (err) {
+    console.debug("SSE initialization failed:", err);
+  }
+}
+
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     overviewCameras.pause();
     detail.pausePreview();
     return;
   }
+  if (!sseSource || sseSource.readyState === EventSource.CLOSED) {
+    setupEventSource();
+  }
+  refreshStatus();
   renderCurrentView();
 });
 window.addEventListener("pagehide", () => {
+  if (sseSource) {
+    try {
+      sseSource.close();
+    } catch {
+      // Ignore close error
+    }
+    sseSource = null;
+  }
   overviewCameras.pause();
   detail.pausePreview();
 });
 document.querySelectorAll("[data-logout-button]").forEach(button => {
   button.addEventListener("click", async () => {
+    if (sseSource) {
+      try {
+        sseSource.close();
+      } catch {
+        // Ignore close error
+      }
+      sseSource = null;
+    }
     try {
       await api("/api/auth/logout", {method: "POST", body: "{}"});
     } finally {
@@ -393,9 +462,22 @@ async function boot() {
   } catch (error) {
     console.error(error);
   }
+  setupEventSource();
   setInterval(() => {
     updateConnectionUi();
-    if (!document.hidden) refreshStatus();
+    if (document.hidden) return;
+    // Nếu SSE đang kết nối ổn định (nhận tin trong 20s qua), bỏ qua polling HTTP
+    const sseHealthy =
+      sseSource &&
+      sseSource.readyState === EventSource.OPEN &&
+      Date.now() - lastSseMessageTime < 20000;
+    // Reconcile low-priority metrics (FPS, debug data and timers) every 10s.
+    // State/health changes still arrive immediately, while HTTP polling falls
+    // from once per second to roughly once per 10 seconds.
+    const reconciliationDue = Date.now() - lastStatusPollTime >= 10000;
+    if (!sseHealthy || reconciliationDue) {
+      refreshStatus();
+    }
   }, 1000);
 }
 

@@ -668,10 +668,10 @@ def test_preview_encoder_is_async_latest_only_and_keeps_overlay_aligned(
     encoded_values: list[int] = []
 
     def blocking_encode(
-        _extension: str,
         frame: np.ndarray,
-        _options: list[int],
-    ) -> tuple[bool, np.ndarray]:
+        quality: int = 80,
+    ) -> bytes:
+        assert quality == 82
         value = int(frame[0, 0, 0])
         encoded_values.append(value)
         if len(encoded_values) == 1:
@@ -680,7 +680,7 @@ def test_preview_encoder_is_async_latest_only_and_keeps_overlay_aligned(
         else:
             second_started.set()
             assert release_second.wait(timeout=1.0)
-        return True, np.frombuffer(f"jpeg-{value}".encode(), dtype=np.uint8)
+        return f"jpeg-{value}".encode()
 
     class FrameValueDetector:
         def detect(self, packet: object) -> list[TagDetection]:
@@ -699,7 +699,7 @@ def test_preview_encoder_is_async_latest_only_and_keeps_overlay_aligned(
                 )
             ]
 
-    monkeypatch.setattr(monitoring.cv2, "imencode", blocking_encode)
+    monkeypatch.setattr(monitoring, "encode_jpeg", blocking_encode)
     worker = monitoring.CameraWorker(
         CameraConfig("cam-a", "Camera A", "Kho", "0"),
         presence_callback=None,
@@ -765,16 +765,16 @@ def test_worker_does_not_encode_preview_without_clients(
 ) -> None:
     encode_calls = 0
 
-    def unexpected_encode(*_args: object, **_kwargs: object) -> tuple[bool, np.ndarray]:
+    def unexpected_encode(*_args: object, **_kwargs: object) -> bytes:
         nonlocal encode_calls
         encode_calls += 1
-        return True, np.zeros(1, dtype=np.uint8)
+        return b"unexpected"
 
     class EmptyDetector:
         def detect(self, _packet: object) -> list[TagDetection]:
             return []
 
-    monkeypatch.setattr(monitoring.cv2, "imencode", unexpected_encode)
+    monkeypatch.setattr(monitoring, "encode_jpeg", unexpected_encode)
     worker = monitoring.CameraWorker(
         CameraConfig("cam-a", "Camera A", "Kho", "0"),
         presence_callback=None,

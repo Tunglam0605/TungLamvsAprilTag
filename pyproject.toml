@@ -25,6 +25,11 @@ dev = [
 build = [
     "pyinstaller>=6.0",
 ]
+fast-jpeg = [
+    # PyTurboJPEG 2.x requires the TurboJPEG 3 API. Ubuntu deployments in this
+    # project currently use libturbojpeg 2.1.x, so keep the compatible wrapper.
+    "PyTurboJPEG>=1.8.2,<2",
+]
 
 [project.scripts]
 tunglam-apriltag = "tunglam_apriltag.__main__:main"

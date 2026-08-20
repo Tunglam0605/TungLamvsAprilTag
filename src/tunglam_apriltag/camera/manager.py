@@ -46,6 +46,7 @@ from tunglam_apriltag.camera.models import (
     CameraWorkerHealth,
     ROIRegion,
 )
+from tunglam_apriltag.compat.fast_jpeg import encode_jpeg
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.detection.geometry_guard import GeometryAssessment, GeometryGuard
 from tunglam_apriltag.detection.partial_tag_matcher import (
@@ -364,12 +365,7 @@ class CameraWorker:
                 (maximum_width, max(1, round(image.shape[0] * scale))),
                 interpolation=cv2.INTER_AREA,
             )
-        ok, encoded = cv2.imencode(
-            ".jpg",
-            image,
-            [cv2.IMWRITE_JPEG_QUALITY, max(1, min(100, int(quality)))],
-        )
-        return bytes(encoded) if ok else None
+        return encode_jpeg(image, quality=max(1, min(100, int(quality))))
 
     def history_evidence_jpeg(
         self,
@@ -438,12 +434,7 @@ class CameraWorker:
                             1,
                             cv2.LINE_AA,
                         )
-        ok, encoded = cv2.imencode(
-            ".jpg",
-            image,
-            [cv2.IMWRITE_JPEG_QUALITY, max(1, min(100, int(quality)))],
-        )
-        return bytes(encoded) if ok else None
+        return encode_jpeg(image, quality=max(1, min(100, int(quality))))
 
     def source_frame(
         self,
@@ -755,23 +746,10 @@ class CameraWorker:
             if preview is None:
                 return
             started_at = time.perf_counter()
-            try:
-                ok, encoded = cv2.imencode(
-                    ".jpg",
-                    preview.frame,
-                    [cv2.IMWRITE_JPEG_QUALITY, 82],
-                )
-            except Exception as exc:
-                LOGGER.warning(
-                    "Camera %s JPEG preview encode failed: %s",
-                    self.config.camera_id,
-                    type(exc).__name__,
-                )
-                continue
+            jpeg = encode_jpeg(preview.frame, quality=82)
             latency_ms = (time.perf_counter() - started_at) * 1000.0
-            if not ok:
+            if jpeg is None:
                 continue
-            jpeg = bytes(encoded)
             with self._preview_ready:
                 if (
                     self._stop_event.is_set()
@@ -1966,8 +1944,7 @@ def _reference_relocation_evidence_jpeg(
         1,
         cv2.LINE_AA,
     )
-    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-    return bytes(encoded) if ok else None
+    return encode_jpeg(image, quality=80)
 
 
 def _camera_slot_view_signature(

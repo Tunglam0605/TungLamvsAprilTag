@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,7 @@ CLIENT_DISCONNECT_ERRORS = (
     ConnectionResetError,
     TimeoutError,
 )
+SSE_HEARTBEAT_SECONDS = 15.0
 
 
 class WebUiThreadingHTTPServer(ThreadingHTTPServer):
@@ -35,6 +37,12 @@ class WebUiThreadingHTTPServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = int(port)
+        self.closed = False
+
+    def server_close(self) -> None:
+        """Mark long-lived streams closed before releasing the listener."""
+        self.closed = True
+        super().server_close()
 
 
 def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
@@ -215,6 +223,44 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             finally:
                 application.add_preview_client(camera_id, -1)
 
+        def _stream_status_events(self) -> None:
+            """Stream real-time status updates using Server-Sent Events (SSE)."""
+            cookie_header = self.headers.get("Cookie")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            events_queue = application.subscribe_status_events()
+            try:
+                initial = application.status()
+                payload = json.dumps(initial, ensure_ascii=False, separators=(",", ":"))
+                self.wfile.write(f"event: status\ndata: {payload}\n\n".encode())
+                self.wfile.flush()
+
+                while not getattr(self.server, "closed", False):
+                    if not application.authorized(cookie_header):
+                        break
+                    try:
+                        status = events_queue.get(timeout=SSE_HEARTBEAT_SECONDS)
+                        payload = json.dumps(status, ensure_ascii=False, separators=(",", ":"))
+                        self.wfile.write(f"event: status\ndata: {payload}\n\n".encode())
+                        self.wfile.flush()
+                    except queue.Empty:
+                        # SSE comments are invisible to EventSource JavaScript;
+                        # a named event can refresh the browser liveness clock.
+                        self.wfile.write(b"event: heartbeat\ndata: {}\n\n")
+                        self.wfile.flush()
+            except CLIENT_DISCONNECT_ERRORS:
+                return
+            except Exception as exc:
+                LOGGER.debug("SSE status stream ended: %s", exc)
+                return
+            finally:
+                application.unsubscribe_status_events(events_queue)
+
         def do_GET(self) -> None:  # noqa: N802
             parsed_url = urlparse(self.path)
             path = parsed_url.path
@@ -280,6 +326,10 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         HTTPStatus.OK,
                         {"authorized": self._camera_authorized()},
                     )
+                return
+            if path in {"/api/v1/events/status", "/api/events"}:
+                if self._require_authorized():
+                    self._stream_status_events()
                 return
             if path == "/api/status":
                 if self._require_authorized():

@@ -44,6 +44,22 @@ python -m venv .venv
 Copy-Item config\monitoring.example.toml config\monitoring.toml
 ```
 
+Tùy chọn tăng tốc mã hóa JPEG bằng libjpeg-turbo:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip install -e ".[fast-jpeg]"
+```
+
+Trên Ubuntu dùng libjpeg-turbo 2.x, cài thêm runtime trước khi cài extra:
+
+```bash
+sudo apt install libturbojpeg0
+./.venv/bin/python -m pip install -e '.[fast-jpeg]'
+```
+
+Khi không có binding hoặc runtime tương thích, chương trình tự quay về
+`cv2.imencode` và không làm dừng camera.
+
 Chạy chỉ trên chính PC:
 
 ```powershell
