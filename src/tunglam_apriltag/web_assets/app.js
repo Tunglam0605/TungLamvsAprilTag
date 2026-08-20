@@ -273,6 +273,14 @@ async function refreshStatus() {
   if (refreshing) return;
   refreshing = true;
   try {
+    if (!state.config?.cameras?.length) {
+      try {
+        const config = await api("/api/config");
+        setConfig(config);
+      } catch (err) {
+        console.debug("Config load retry:", err);
+      }
+    }
     const status = await api("/api/status");
     state.status = status;
     state.connection.online = true;
@@ -446,11 +454,24 @@ async function boot() {
   updateConnectionUi();
   try {
     await cameraAccess.check();
-    setConfig(await api("/api/config"));
+  } catch (err) {
+    console.debug("Camera access check:", err);
+  }
+  try {
+    const config = await api("/api/config");
+    setConfig(config);
+  } catch (err) {
+    console.warn("Initial config fetch:", err);
+  }
+  try {
     await refreshStatus();
+  } catch (err) {
+    console.warn("Initial status fetch:", err);
+  }
+  try {
     navigate(routeFromHash(), {replace: true});
-  } catch (error) {
-    console.error(error);
+  } catch (err) {
+    console.warn("Initial navigation:", err);
   }
   setupEventSource();
   setInterval(() => {

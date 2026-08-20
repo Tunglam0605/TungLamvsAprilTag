@@ -123,7 +123,7 @@ export class CameraStreams {
   }
 
   updateCard(host, card, camera) {
-    const configured = this.getConfig().cameras.find(item => item.id === camera.id) || camera;
+    const configured = (this.getConfig()?.cameras || []).find(item => item.id === camera.id) || camera;
     card.querySelector(".camera-name").textContent = configured.label;
     card.querySelector(".camera-zone").textContent = configured.zone;
     const status = card.querySelector(".status-label");
