@@ -258,26 +258,14 @@ function renderOverview() {
 
 function updateConnectionUi() {
   const indicator = document.getElementById("connectionState");
-  const updated = document.getElementById("lastUpdated");
+  if (!indicator) return;
   if (!state.connection.attempted) {
     indicator.className = "connection-pill connecting";
     indicator.textContent = text("connecting");
-    updated.textContent = "";
     return;
   }
   indicator.className = `connection-pill ${state.connection.online ? "online" : "offline"}`;
   indicator.textContent = text(state.connection.online ? "serverOnline" : "serverOffline");
-  if (!state.connection.lastUpdatedAt) {
-    updated.textContent = "";
-    return;
-  }
-  const seconds = Math.max(
-    0,
-    Math.floor((Date.now() - state.connection.lastUpdatedAt) / 1000),
-  );
-  updated.textContent = seconds < 2
-    ? text("updatedNow")
-    : text("updatedSeconds", {seconds});
 }
 
 async function refreshStatus() {
@@ -310,7 +298,8 @@ function applyLanguage() {
     "aria-label",
     text("mainNavigation"),
   );
-  document.getElementById("refreshButton").setAttribute("aria-label", text("refresh"));
+  const refreshBtn = document.getElementById("refreshButton");
+  if (refreshBtn) refreshBtn.setAttribute("aria-label", text("refresh"));
   directory.invalidate();
   overviewCameras.applyLanguage();
   if (state.route === "warehouse") warehouse.renderEditor();
@@ -347,7 +336,8 @@ document.querySelectorAll("[data-theme-button]").forEach(button => {
     i18n.apply();
   });
 });
-document.getElementById("refreshButton").addEventListener("click", refreshStatus);
+const refreshButtonElement = document.getElementById("refreshButton");
+if (refreshButtonElement) refreshButtonElement.addEventListener("click", refreshStatus);
 let sseSource = null;
 let lastSseMessageTime = 0;
 let lastStatusPollTime = 0;
