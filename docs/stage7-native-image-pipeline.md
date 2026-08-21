@@ -74,6 +74,30 @@ These checks do not replace the production soak test. Deployment must still
 compare processing FPS, reconnect count, RAM and warehouse transitions before
 the checkpoint is accepted.
 
+## Ubuntu pilot deployment result
+
+Commit `15fdd71` was installed as a Linux wheel and the native detector extension
+was rebuilt successfully. During the initial 6.5-minute production observation:
+
+- all four enabled cameras stayed `online` with zero reconnects;
+- processing FPS stayed between 14.6 and 15.4 FPS after warm-up;
+- all four steady recognition FFmpeg processes reported `gray8`;
+- opening `camera-vp` preview added exactly one BGR24 process, and closing the
+  viewer returned the process set to four GRAY8 sources;
+- warehouse state stayed at ten `EMPTY`, zero `OCCUPIED`, zero `UNKNOWN` and
+  zero `FAULT`;
+- MQTT remained enabled/running, reached 83 published messages and reported no
+  error;
+- service memory ranged from about 816 to 882 MB. The increase near the
+  five-minute mark coincided with periodic reference maintenance and then
+  remained stable. The old snapshot was about 1.19 GiB, but that comparison is
+  indicative rather than controlled because the earlier snapshot had active
+  preview clients.
+
+The pre-deployment source backup is retained on the Ubuntu appliance, and the
+BGR24 environment override remains the first rollback action. A 24–72 hour soak
+is still required before declaring long-term memory/reconnect acceptance.
+
 ## Selection, telemetry and rollback
 
 Automatic GRAY8 selection requires all of:

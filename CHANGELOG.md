@@ -40,6 +40,9 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 
 - Phase-6 camera-module checkpoint: 390 tests passed, Ruff passed and all
   Python sources compiled successfully on the Windows development baseline.
+- Stage-7 checkpoint: 403 tests passed; Ubuntu VAAPI GRAY8, on-demand BGR
+  preview, 30-frame/10-ROI matcher validation and the initial production soak
+  completed without reconnects, MQTT errors or false occupied states.
 
 ## [0.9.0] - 2026-08-21
 
