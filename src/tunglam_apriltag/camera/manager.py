@@ -271,10 +271,12 @@ class CameraWorker(CameraPreviewMixin):
         self._capture_window_started: float | None = None
         self._capture_window_intervals = 0
         self._capture_fps = 0.0
+        self._capture_fps_sample = 0.0
         self._last_capture_tick: float | None = None
         self._processing_window_started: float | None = None
         self._processing_window_intervals = 0
         self._processing_fps = 0.0
+        self._processing_fps_sample = 0.0
         self._last_processing_tick: float | None = None
         self._detector_latency_ms: float | None = None
         self._pipeline_latency_ms: float | None = None
@@ -407,10 +409,22 @@ class CameraWorker(CameraPreviewMixin):
                 self._last_processing_tick,
                 measured_at,
             )
+            capture_fps_sample = (
+                self._capture_fps_sample
+                if self._capture_fps_sample > 0.0
+                else capture_fps
+            )
+            processing_fps_sample = (
+                self._processing_fps_sample
+                if self._processing_fps_sample > 0.0
+                else processing_fps
+            )
             return {
                 "detection_mode": self._effective_detection_mode,
                 "capture_fps": round(capture_fps, 1),
                 "processing_fps": round(processing_fps, 1),
+                "capture_fps_sample": round(capture_fps_sample, 1),
+                "processing_fps_sample": round(processing_fps_sample, 1),
                 "detector_latency_ms": self._rounded_latency(self._detector_latency_ms),
                 "pipeline_latency_ms": self._rounded_latency(self._pipeline_latency_ms),
                 "jpeg_latency_ms": (
@@ -464,10 +478,12 @@ class CameraWorker(CameraPreviewMixin):
                 self._capture_window_started,
                 self._capture_window_intervals,
                 self._capture_fps,
+                self._capture_fps_sample,
             ) = self._advance_rate_window(
                 self._capture_window_started,
                 self._capture_window_intervals,
                 self._capture_fps,
+                self._capture_fps_sample,
                 self._last_capture_tick,
                 now,
             )
@@ -480,10 +496,12 @@ class CameraWorker(CameraPreviewMixin):
                 self._processing_window_started,
                 self._processing_window_intervals,
                 self._processing_fps,
+                self._processing_fps_sample,
             ) = self._advance_rate_window(
                 self._processing_window_started,
                 self._processing_window_intervals,
                 self._processing_fps,
+                self._processing_fps_sample,
                 self._last_processing_tick,
                 now,
             )
@@ -575,16 +593,23 @@ class CameraWorker(CameraPreviewMixin):
         started_at: float | None,
         intervals: int,
         measured_fps: float,
+        latest_sample: float,
         last_tick: float | None,
         now: float,
-    ) -> tuple[float, int, float]:
+    ) -> tuple[float, int, float, float]:
         if last_tick is None or started_at is None or now - last_tick > _PERFORMANCE_STALE_AFTER_S:
-            return now, 0, 0.0
+            return now, 0, 0.0, 0.0
         intervals += 1
         elapsed = now - started_at
         if elapsed >= 1.0:
-            return now, 0, intervals / elapsed
-        return started_at, intervals, measured_fps
+            sample = intervals / elapsed
+            stable = (
+                sample
+                if measured_fps <= 0.0
+                else measured_fps + _PERFORMANCE_EWMA_ALPHA * (sample - measured_fps)
+            )
+            return now, 0, stable, sample
+        return started_at, intervals, measured_fps, latest_sample
 
     @staticmethod
     def _current_rate(
@@ -822,7 +847,11 @@ class CameraWorker(CameraPreviewMixin):
                 elapsed = now - window_started
                 current_fps = frame_count / elapsed if elapsed > 0.0 else 0.0
                 if elapsed >= 1.0:
-                    measured_fps = current_fps
+                    measured_fps = (
+                        current_fps
+                        if measured_fps <= 0.0
+                        else self._ewma(measured_fps, current_fps)
+                    )
                     frame_count = 0
                     window_started = now
                 fps = measured_fps if measured_fps > 0.0 else current_fps

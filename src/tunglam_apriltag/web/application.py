@@ -1264,6 +1264,8 @@ class WebUiApplication:
                     "state": camera["state"],
                     "capture_fps": camera.get("capture_fps"),
                     "processing_fps": camera.get("processing_fps", camera.get("fps")),
+                    "capture_fps_sample": camera.get("capture_fps_sample"),
+                    "processing_fps_sample": camera.get("processing_fps_sample"),
                     "detector_latency_ms": camera.get("detector_latency_ms"),
                     "pipeline_latency_ms": camera.get("pipeline_latency_ms"),
                     "jpeg_latency_ms": camera.get("jpeg_latency_ms"),

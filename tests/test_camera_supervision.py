@@ -649,6 +649,8 @@ def test_worker_performance_reports_rates_counters_and_ewma_latencies() -> None:
     expected_pipeline = {
         "capture_fps": 5.0,
         "processing_fps": 4.0,
+        "capture_fps_sample": 5.0,
+        "processing_fps_sample": 4.0,
         "detector_latency_ms": 12.0,
         "pipeline_latency_ms": 33.2,
         "jpeg_latency_ms": 5.8,
@@ -687,6 +689,22 @@ def test_worker_performance_restarts_rate_window_after_capture_outage() -> None:
 
     assert worker.performance(now=11.0)["capture_fps"] == 5.0
     assert worker.performance(now=11.0)["captured_frames"] == 6
+
+
+def test_completed_fps_windows_are_smoothed_but_keep_the_raw_sample() -> None:
+    started_at, intervals, stable, sample = monitoring.CameraWorker._advance_rate_window(
+        0.0,
+        4,
+        10.0,
+        10.0,
+        0.8,
+        1.0,
+    )
+
+    assert started_at == 1.0
+    assert intervals == 0
+    assert stable == pytest.approx(9.0)
+    assert sample == pytest.approx(5.0)
 
 
 @pytest.mark.parametrize(

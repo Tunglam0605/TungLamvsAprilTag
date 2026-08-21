@@ -2568,6 +2568,8 @@ class TestWebUi:
             performance = {
                 "capture_fps": 24.8,
                 "processing_fps": 14.9,
+                "capture_fps_sample": 26.7,
+                "processing_fps_sample": 15.8,
                 "detector_latency_ms": 18.25,
                 "pipeline_latency_ms": 21.5,
                 "jpeg_latency_ms": 3.75,

@@ -40,6 +40,9 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 - Manual mode continues to honor the configured FPS, while automatic mode uses
   measured capture FPS when planning detector workload and reports the
   effective capture ceiling in administrator metrics.
+- WebUI camera FPS now uses an EWMA across completed one-second windows instead
+  of exposing bursty RTSP window samples directly. Administrator metrics retain
+  the raw `capture_fps_sample` and `processing_fps_sample` for diagnostics.
 
 ### Validation
 

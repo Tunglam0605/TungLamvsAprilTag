@@ -116,6 +116,10 @@ Automatic GRAY8 selection requires all of:
 
 Operational metrics expose:
 
+- stable `capture_fps` and `processing_fps` values smoothed across completed
+  one-second windows for operator display and adaptive planning;
+- raw `capture_fps_sample` and `processing_fps_sample` window values for
+  diagnosing RTSP burst/gap behaviour without making the WebUI number jump;
 - `recognition_pixel_format`;
 - `recognition_transport_reason`;
 - `recognition_transport_mib_s`;
