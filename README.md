@@ -909,8 +909,12 @@ build/, dist/        sản phẩm build
 img/apriltag-imgs/   thư viện ảnh in tùy chọn, không commit
 ```
 
-Các file lớn như `camera/manager.py`, `camera-detail.js` và `app.css` nên tiếp tục
-được tách module khi mở rộng chức năng; comment không thay thế thiết kế module.
+Khối camera đã tách preview/JPEG, ánh xạ chẩn đoán và quét lại tham chiếu định kỳ
+thành `camera/preview.py`, `camera/detection_diagnostics.py` và
+`camera/reference_relocation.py`. Các phần lớn còn lại như
+`web/application.py`, `camera-detail.js` và `app.css` tiếp tục được tách theo
+ranh giới trách nhiệm; mỗi checkpoint phải giữ nguyên API và chạy toàn bộ
+regression test.
 
 ## Checklist triển khai
 

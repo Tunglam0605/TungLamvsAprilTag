@@ -17,6 +17,18 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 - Rate-limited systemd journal output and an optional 512 MB/14-day journald
   policy for dedicated Ubuntu appliances.
 
+### Changed
+
+- Split demand-driven preview/JPEG work, pure recognition diagnostics and the
+  periodic ROI reference scanner out of `camera/manager.py`. The manager keeps
+  compatibility exports and orchestration boundaries, while recognition, FSM,
+  API and MQTT contracts remain unchanged.
+
+### Validation
+
+- Phase-6 camera-module checkpoint: 390 tests passed, Ruff passed and all
+  Python sources compiled successfully on the Windows development baseline.
+
 ## [0.9.0] - 2026-08-21
 
 ### Added

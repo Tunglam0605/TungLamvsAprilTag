@@ -20,7 +20,12 @@ camera/
   factory.py          source selection
   health.py           stale/frozen-frame evaluation
   models.py           camera config and snapshots
-  manager.py          workers, latest-frame processing and reconnect policy
+  manager.py          worker lifecycle, recognition and camera coordination
+  preview.py          demand-driven MJPEG scheduling and evidence encoding
+  detection_diagnostics.py
+                      pure detector, bit-match and geometry projections
+  reference_relocation.py
+                      safe periodic full-frame reference scan
 
 warehouse/
   models.py           physical slot grid
@@ -40,6 +45,18 @@ The FFmpeg rawvideo pipe is drained by one bounded reader per source. A frame
 watchdog converts a live-but-silent FFmpeg process into an end-of-stream result,
 terminates that process and returns control to the worker's independent retry
 loop. This prevents a blocking pipe read from suppressing reconnect forever.
+
+The camera package keeps coordination separate from low-rate presentation and
+maintenance work. `CameraPreviewMixin` owns latest-only preview queues, client
+accounting and JPEG profiles; it does not own capture or recognition state.
+`detection_diagnostics.py` converts immutable recognition evidence into debug
+payloads without mutating matchers. `reference_relocation.py` consumes fresh
+full-frame samples through a narrow frame-provider protocol and only returns
+relocation proposals; `CameraMonitorManager` remains responsible for telemetry
+and the application remains responsible for the serialized config transaction.
+Compatibility exports stay available from `camera.manager` while downstream
+callers migrate, so this module split does not change the public Python or HTTP
+contracts.
 
 The full AprilTag hot path uses one CPython C++ extension on both supported
 platforms. It resolves `apriltag.dll` through Win32 on Windows and

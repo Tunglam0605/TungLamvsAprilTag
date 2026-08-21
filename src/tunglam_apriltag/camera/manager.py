@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
-import itertools
 import logging
 import math
 import threading
 import time
 from typing import Any, Callable
 
-import cv2
+import cv2  # noqa: F401  # Backward-compatible module export used by integrations/tests.
 import numpy as np
 
 from tunglam_apriltag.camera.adaptive_performance import (
@@ -40,6 +39,27 @@ from tunglam_apriltag.camera.config_persistence import (
     monitoring_config_to_mapping,
     save_monitoring_config,
 )
+from tunglam_apriltag.camera.detection_diagnostics import (
+    bit_match_debug_summary as _bit_match_debug_summary,
+)
+from tunglam_apriltag.camera.detection_diagnostics import (
+    bit_match_summary as _bit_match_summary,
+)
+from tunglam_apriltag.camera.detection_diagnostics import (
+    camera_geometry_status as _camera_geometry_status,
+)
+from tunglam_apriltag.camera.detection_diagnostics import (
+    debug_detection_summary as _debug_detection_summary,
+)
+from tunglam_apriltag.camera.detection_diagnostics import (
+    detection_summary as _detection_summary,
+)
+from tunglam_apriltag.camera.detection_diagnostics import (
+    minimum_tag_edge_px as _minimum_tag_edge_px,
+)
+from tunglam_apriltag.camera.detection_diagnostics import (
+    translate_detection as _translate_detection,
+)
 from tunglam_apriltag.camera.factory import make_camera_source
 from tunglam_apriltag.camera.health import FrameHealth, runtime_state
 from tunglam_apriltag.camera.models import (
@@ -48,6 +68,16 @@ from tunglam_apriltag.camera.models import (
     CameraSnapshot,
     CameraWorkerHealth,
     ROIRegion,
+)
+from tunglam_apriltag.camera.preview import (
+    LEGACY_PREVIEW_PROFILE,
+    PREVIEW_PROFILES,
+    CameraPreviewMixin,
+    normalize_preview_profile,
+)
+from tunglam_apriltag.camera.reference_relocation import (
+    ReferenceRelocation,
+    scan_reference_relocations,
 )
 from tunglam_apriltag.compat.fast_jpeg import encode_jpeg
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
@@ -78,6 +108,7 @@ __all__ = [
     "CameraWorker",
     "CameraWorkerHealth",
     "MonitoringConfig",
+    "PREVIEW_PROFILES",
     "ConfigLoadResult",
     "ConfigurationRecoveryError",
     "OutputIntegrationConfig",
@@ -98,74 +129,6 @@ __all__ = [
 LOGGER = logging.getLogger(__name__)
 _PERFORMANCE_EWMA_ALPHA = 0.2
 _PERFORMANCE_STALE_AFTER_S = 2.0
-_JPEG_SEQUENCE = itertools.count(1)
-
-
-@dataclasses.dataclass(frozen=True)
-class PreviewProfile:
-    """One WebUI-only JPEG profile; detector frames are never resized here."""
-
-    maximum_width: int | None
-    quality: int
-    maximum_fps: float | None
-
-
-PREVIEW_PROFILES: dict[str, PreviewProfile] = {
-    "smooth": PreviewProfile(maximum_width=1280, quality=72, maximum_fps=10.0),
-    # A capable desktop should see every source frame.  Capping a 15 FPS source at
-    # 12 FPS with frame skipping used to produce only about 7.5 FPS in practice.
-    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=None),
-    "original": PreviewProfile(maximum_width=None, quality=82, maximum_fps=None),
-}
-DEFAULT_PREVIEW_PROFILE = "high"
-LEGACY_PREVIEW_PROFILE = "original"
-
-
-def normalize_preview_profile(value: object) -> str:
-    """Return a safe server-side preview profile for untrusted query input."""
-    profile = str(value or "").strip().lower()
-    return profile if profile in PREVIEW_PROFILES else DEFAULT_PREVIEW_PROFILE
-
-
-@dataclasses.dataclass(frozen=True)
-class ReferenceRelocation:
-    """One safely confirmed full-frame update for an assigned camera view."""
-
-    camera_id: str
-    slot_id: str
-    tag_id: int
-    roi: ROIRegion
-    reference_corners: tuple[tuple[float, float], ...]
-    previous_reference_corners: tuple[tuple[float, float], ...]
-    reference_family: str
-    reference_expected_bits: str
-    detected_at: float
-    evidence_jpeg: bytes | None = None
-
-
-@dataclasses.dataclass(frozen=True)
-class _PreviewFrame:
-    """One immutable preview job; a newer queued job replaces an older one."""
-
-    frame: np.ndarray
-    epoch: int
-    debug_detections: tuple[dict[str, Any], ...]
-    frame_width: int
-    frame_height: int
-
-
-@dataclasses.dataclass(frozen=True)
-class _PreviewVariant:
-    """Latest encoded WebUI image for one requested quality profile."""
-
-    jpeg: bytes
-    sequence: int
-    published_at: float
-    debug_detections: tuple[dict[str, Any], ...]
-    frame_width: int
-    frame_height: int
-
-
 @dataclasses.dataclass
 class _BitMatchTarget:
     """One cached matcher bound to a camera's configured slot view."""
@@ -188,7 +151,7 @@ class _BitMatchTarget:
             self.reference_status = "RUNTIME_VERIFIED"
 
 
-class CameraWorker:
+class CameraWorker(CameraPreviewMixin):
     """Read and process one camera independently, always preferring the newest frame."""
 
     def __init__(
@@ -279,18 +242,7 @@ class CameraWorker:
         )
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
-        self._preview_lock = threading.Lock()
-        self._preview_ready = threading.Condition(self._preview_lock)
-        self._preview_clients = 0
-        self._preview_profile_clients = {
-            profile: 0 for profile in PREVIEW_PROFILES
-        }
-        self._preview_variants: dict[str, _PreviewVariant] = {}
-        self._preview_next_encode_at = {
-            profile: 0.0 for profile in PREVIEW_PROFILES
-        }
-        self._preview_epoch = 0
-        self._pending_preview: _PreviewFrame | None = None
+        self._initialize_preview_state(config.camera_id, encode_jpeg)
         self._performance_lock = threading.Lock()
         self._captured_frames = 0
         self._processed_frames = 0
@@ -344,10 +296,6 @@ class CameraWorker:
             target=self._process_frames,
             name=f"apriltag-process-{config.camera_id}",
         )
-        self._preview_thread = threading.Thread(
-            target=self._encode_previews,
-            name=f"apriltag-preview-{config.camera_id}",
-        )
         self._snapshot = CameraSnapshot(None, (), None, 0.0, "starting", None)
 
     def start(self) -> None:
@@ -376,32 +324,6 @@ class CameraWorker:
             if thread.ident is not None:
                 thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def snapshot(self, preview_profile: str | None = None) -> CameraSnapshot:
-        """Return detector state, optionally joined with one preview variant."""
-        with self._lock:
-            snapshot = self._snapshot
-            if preview_profile is None:
-                return snapshot
-            variant = self._preview_variants.get(
-                normalize_preview_profile(preview_profile)
-            )
-            if variant is None:
-                return dataclasses.replace(
-                    snapshot,
-                    jpeg=None,
-                    jpeg_sequence=None,
-                    jpeg_published_at=None,
-                )
-            return dataclasses.replace(
-                snapshot,
-                jpeg=variant.jpeg,
-                jpeg_sequence=variant.sequence,
-                jpeg_published_at=variant.published_at,
-                debug_detections=variant.debug_detections,
-                frame_width=variant.frame_width,
-                frame_height=variant.frame_height,
-            )
-
     def health(self) -> CameraWorkerHealth:
         """Return lifecycle evidence without exposing worker thread objects."""
         return CameraWorkerHealth(
@@ -412,101 +334,6 @@ class CameraWorker:
             last_processing_error=self._last_processing_error,
             started_at=self._started_at,
         )
-
-    def source_jpeg(
-        self,
-        *,
-        maximum_width: int | None = None,
-        quality: int = 82,
-    ) -> bytes | None:
-        """Encode the newest full frame for ROI setup on demand.
-
-        The normal MJPEG preview deliberately uses the configured ROI.  ROI
-        setup needs the uncropped source so an operator can move or enlarge a
-        previously saved region.
-        """
-        with self._frame_ready:
-            latest = self._latest_frame
-        if latest is None:
-            return None
-        image = latest[0]
-        if maximum_width is not None and image.shape[1] > maximum_width:
-            scale = maximum_width / image.shape[1]
-            image = cv2.resize(
-                image,
-                (maximum_width, max(1, round(image.shape[0] * scale))),
-                interpolation=cv2.INTER_AREA,
-            )
-        return encode_jpeg(image, quality=max(1, min(100, int(quality))))
-
-    def history_evidence_jpeg(
-        self,
-        *,
-        roi: tuple[float, float, float, float] | None = None,
-        slot_id: str | None = None,
-        tag_id: int | None = None,
-        state: str | None = None,
-        maximum_width: int | None = 1280,
-        quality: int = 76,
-    ) -> bytes | None:
-        """Encode the full scene with the monitored slot ROI highlighted for evidence snapshot."""
-        with self._frame_ready:
-            latest = self._latest_frame
-        if latest is None:
-            return None
-        image = latest[0].copy()
-        if maximum_width is not None and image.shape[1] > maximum_width:
-            scale = maximum_width / image.shape[1]
-            image = cv2.resize(
-                image,
-                (maximum_width, max(1, round(image.shape[0] * scale))),
-                interpolation=cv2.INTER_AREA,
-            )
-        height, width = image.shape[:2]
-        if roi is not None and len(roi) == 4:
-            rx, ry, rw, rh = roi
-            if rw > 0.001 and rh > 0.001 and (rw < 0.999 or rh < 0.999 or rx > 0.001 or ry > 0.001):
-                x1 = max(0, min(width - 1, int(round(rx * width))))
-                y1 = max(0, min(height - 1, int(round(ry * height))))
-                x2 = max(0, min(width - 1, int(round((rx + rw) * width))))
-                y2 = max(0, min(height - 1, int(round((ry + rh) * height))))
-                if x2 > x1 + 4 and y2 > y1 + 4:
-                    color = (
-                        (50, 205, 50)
-                        if state == "EMPTY"
-                        else ((0, 140, 255) if state == "OCCUPIED" else (0, 215, 255))
-                    )
-                    cv2.rectangle(image, (x1, y1), (x2, y2), (10, 15, 25), thickness=5)
-                    cv2.rectangle(image, (x1, y1), (x2, y2), color, thickness=3)
-                    label_parts = []
-                    if slot_id:
-                        label_parts.append(str(slot_id))
-                    if tag_id is not None:
-                        label_parts.append(f"Tag {tag_id}")
-                    if state:
-                        label_parts.append("TRONG" if state == "EMPTY" else "CO HANG")
-                    label_text = " - ".join(label_parts)
-                    if label_text:
-                        font = cv2.FONT_HERSHEY_SIMPLEX
-                        scale_font = max(0.42, min(0.65, width / 1800.0))
-                        (tw, th), _ = cv2.getTextSize(label_text, font, scale_font, 1)
-                        bx1 = max(0, x1)
-                        by1 = max(0, y1 - th - 10)
-                        bx2 = min(width - 1, x1 + tw + 12)
-                        by2 = max(th + 10, y1)
-                        cv2.rectangle(image, (bx1, by1), (bx2, by2), (15, 23, 42), -1)
-                        cv2.rectangle(image, (bx1, by1), (bx2, by2), color, 1)
-                        cv2.putText(
-                            image,
-                            label_text,
-                            (bx1 + 6, by2 - 5),
-                            font,
-                            scale_font,
-                            (255, 255, 255),
-                            1,
-                            cv2.LINE_AA,
-                        )
-        return encode_jpeg(image, quality=max(1, min(100, int(quality))))
 
     def source_frame(
         self,
@@ -528,39 +355,6 @@ class CameraWorker:
                     return None
                 self._frame_ready.wait(timeout=min(0.25, remaining))
         return None
-
-    def add_preview_client(self, delta: int, profile: str = LEGACY_PREVIEW_PROFILE) -> None:
-        """Enable only the requested WebUI JPEG profile while it has viewers."""
-        profile = normalize_preview_profile(profile)
-        with self._preview_ready:
-            previous = self._preview_clients
-            previous_profile = self._preview_profile_clients[profile]
-            self._preview_profile_clients[profile] = max(0, previous_profile + delta)
-            self._preview_clients = max(0, self._preview_clients + delta)
-            if previous_profile == 0 and self._preview_profile_clients[profile] > 0:
-                # A newly opened viewer receives the very next frame immediately.
-                self._preview_next_encode_at[profile] = 0.0
-            if previous_profile > 0 and self._preview_profile_clients[profile] == 0:
-                self._preview_next_encode_at[profile] = 0.0
-                with self._lock:
-                    self._preview_variants.pop(profile, None)
-            if previous > 0 and self._preview_clients == 0:
-                self._pending_preview = None
-                self._preview_epoch += 1
-                with self._lock:
-                    self._preview_variants.clear()
-                    self._snapshot = dataclasses.replace(
-                        self._snapshot,
-                        jpeg=None,
-                        jpeg_sequence=None,
-                        jpeg_published_at=None,
-                        debug_detections=(),
-                        frame_width=0,
-                        frame_height=0,
-                    )
-                with self._performance_lock:
-                    self._jpeg_latency_ms = None
-            self._preview_ready.notify_all()
 
     def performance(self, *, now: float | None = None) -> dict[str, Any]:
         """Return lightweight pipeline counters without touching frame pixels."""
@@ -624,10 +418,6 @@ class CameraWorker:
                 ),
             }
 
-    def _has_preview_clients(self) -> bool:
-        with self._preview_lock:
-            return self._preview_clients > 0
-
     def _record_capture_performance(self, frame: np.ndarray, now: float) -> None:
         with self._performance_lock:
             self._captured_frames += 1
@@ -675,10 +465,6 @@ class CameraWorker:
             self._detector_latency_ms = self._ewma(self._detector_latency_ms, detector_latency_ms)
             if jpeg_latency_ms is not None:
                 self._jpeg_latency_ms = self._ewma(self._jpeg_latency_ms, jpeg_latency_ms)
-
-    def _record_jpeg_latency(self, jpeg_latency_ms: float) -> None:
-        with self._performance_lock:
-            self._jpeg_latency_ms = self._ewma(self._jpeg_latency_ms, jpeg_latency_ms)
 
     def _record_decode_backend(self, camera: object) -> None:
         backend = getattr(camera, "decode_backend", None)
@@ -793,132 +579,6 @@ class CameraWorker:
         with self._lock:
             self._snapshot = dataclasses.replace(self._snapshot, **changes)
             return self._snapshot
-
-    def _queue_preview(
-        self,
-        frame: np.ndarray,
-        debug_detections: tuple[dict[str, Any], ...],
-    ) -> None:
-        """Offer a processed ROI to the encoder without blocking detection."""
-        with self._preview_ready:
-            if self._stop_event.is_set() or self._preview_clients <= 0:
-                return
-            self._pending_preview = _PreviewFrame(
-                frame=frame,
-                epoch=self._preview_epoch,
-                debug_detections=debug_detections,
-                frame_width=frame.shape[1],
-                frame_height=frame.shape[0],
-            )
-            self._preview_ready.notify()
-
-    def _next_preview(self) -> _PreviewFrame | None:
-        with self._preview_ready:
-            while not self._stop_event.is_set() and self._pending_preview is None:
-                self._preview_ready.wait(timeout=0.25)
-            if self._stop_event.is_set():
-                return None
-            preview = self._pending_preview
-            self._pending_preview = None
-            return preview
-
-    def _encode_previews(self) -> None:
-        """Encode active WebUI profiles without ever blocking detector work."""
-        while not self._stop_event.is_set():
-            preview = self._next_preview()
-            if preview is None:
-                return
-            with self._preview_ready:
-                active_profiles = tuple(
-                    profile
-                    for profile, clients in self._preview_profile_clients.items()
-                    if clients > 0
-                )
-            total_latency_ms = 0.0
-            for profile_name in active_profiles:
-                profile = PREVIEW_PROFILES[profile_name]
-                now = time.perf_counter()
-                if not self._preview_frame_is_due(profile_name, profile, now):
-                    continue
-                image = preview.frame
-                if profile.maximum_width is not None and image.shape[1] > profile.maximum_width:
-                    scale = profile.maximum_width / image.shape[1]
-                    image = cv2.resize(
-                        image,
-                        (
-                            profile.maximum_width,
-                            max(1, round(image.shape[0] * scale)),
-                        ),
-                        interpolation=cv2.INTER_AREA,
-                    )
-                started_at = time.perf_counter()
-                jpeg = encode_jpeg(image, quality=profile.quality)
-                encoded_at = time.perf_counter()
-                total_latency_ms += (encoded_at - started_at) * 1000.0
-                if jpeg is None:
-                    continue
-                with self._preview_ready:
-                    if (
-                        self._stop_event.is_set()
-                        or self._preview_profile_clients[profile_name] <= 0
-                        or preview.epoch != self._preview_epoch
-                    ):
-                        continue
-                    variant = _PreviewVariant(
-                        jpeg=jpeg,
-                        sequence=next(_JPEG_SEQUENCE),
-                        published_at=time.time(),
-                        debug_detections=preview.debug_detections,
-                        frame_width=preview.frame_width,
-                        frame_height=preview.frame_height,
-                    )
-                with self._lock:
-                    self._preview_variants[profile_name] = variant
-                    self._snapshot = dataclasses.replace(
-                        self._snapshot,
-                        jpeg=variant.jpeg,
-                        jpeg_sequence=variant.sequence,
-                        jpeg_published_at=variant.published_at,
-                        debug_detections=variant.debug_detections,
-                        frame_width=variant.frame_width,
-                        frame_height=variant.frame_height,
-                    )
-            if total_latency_ms > 0.0:
-                self._record_jpeg_latency(total_latency_ms)
-
-    def _preview_frame_is_due(
-        self,
-        profile_name: str,
-        profile: PreviewProfile,
-        now: float,
-    ) -> bool:
-        """Schedule capped previews without accidentally halving source FPS.
-
-        Advancing an absolute deadline preserves the requested average rate when
-        source frames do not divide evenly into it (for example 15 FPS -> 10 FPS).
-        After a long pause the deadline is realigned so no stale timing debt is
-        carried into a newly resumed stream.
-        """
-        if profile.maximum_fps is None:
-            return True
-        interval = 1.0 / profile.maximum_fps
-        deadline = self._preview_next_encode_at[profile_name]
-        if deadline > now:
-            return False
-        if deadline <= 0.0 or now - deadline >= interval:
-            self._preview_next_encode_at[profile_name] = now + interval
-        else:
-            self._preview_next_encode_at[profile_name] = deadline + interval
-        return True
-
-    def _invalidate_preview(self) -> None:
-        """Discard queued/in-flight output after a stream or processing failure."""
-        with self._preview_ready:
-            self._pending_preview = None
-            self._preview_epoch += 1
-            with self._lock:
-                self._preview_variants.clear()
-            self._preview_ready.notify_all()
 
     def _begin_connection(self) -> int:
         """Return a generation token that owns frames from one source session."""
@@ -1585,230 +1245,6 @@ def _close_detector(detector: object | None) -> None:
         close()
 
 
-def _detection_summary(detection: TagDetection) -> dict[str, Any]:
-    return {
-        "id": detection.tag_id,
-        "margin": round(float(detection.decision_margin), 1),
-    }
-
-
-def _bit_match_summary(evidence: SlotVisibilityEvidence) -> dict[str, Any]:
-    """Return compact matcher telemetry for status and overview consumers."""
-    result = evidence.result
-    return {
-        "id": evidence.tag_id,
-        "slot_id": evidence.slot_id,
-        "visible": result.visible,
-        "commissioning_status": evidence.commissioning_status,
-        "occupancy_eligible": evidence.occupancy_eligible,
-        "confidence_percent": round(result.tag_visibility_percent, 1),
-        "readable_percent": round(result.coverage_ratio * 100.0, 1),
-        # Compatibility alias retained for older WebUI/package builds.
-        "tag_visibility_percent": round(result.tag_visibility_percent, 1),
-        "total_bits": result.total_bits,
-        "readable_bits": result.readable_bits,
-        "matched_bits": result.matched_bits,
-        "required_matched_bits": result.required_matched_bits,
-        "unknown_bits": result.unknown_bits,
-        "matcher_latency_ms": round(result.matcher_latency_ms, 3),
-        "alignment_offset_x_px": round(result.alignment_offset_x_px, 1),
-        "alignment_offset_y_px": round(result.alignment_offset_y_px, 1),
-        "alignment_searched": result.alignment_searched,
-        "geometry": _geometry_summary(evidence.geometry),
-    }
-
-
-def _bit_match_debug_summary(
-    evidence: SlotVisibilityEvidence, frame_shape: tuple[int, ...]
-) -> dict[str, Any]:
-    """Expose persisted, truthful reference geometry with matcher diagnostics."""
-    result = evidence.result
-    height, width = frame_shape[:2]
-    corners_px = [
-        [round(x * width, 1), round(y * height, 1)]
-        for x, y in evidence.reference_corners
-    ]
-    return {
-        "id": evidence.tag_id,
-        "slot_id": evidence.slot_id,
-        "visible": result.visible,
-        "commissioning_status": evidence.commissioning_status,
-        "occupancy_eligible": evidence.occupancy_eligible,
-        "confidence_percent": round(result.tag_visibility_percent, 1),
-        "readable_percent": round(result.coverage_ratio * 100.0, 1),
-        # Compatibility alias retained for older WebUI/package builds.
-        "tag_visibility_percent": round(result.tag_visibility_percent, 1),
-        "total_bits": result.total_bits,
-        "coverage_ratio": round(result.coverage_ratio, 4),
-        "match_ratio": round(result.match_ratio, 4),
-        "contrast_quality": round(result.contrast_quality, 4),
-        "sharpness_quality": round(result.sharpness_quality, 4),
-        "readable_bits": result.readable_bits,
-        "matched_bits": result.matched_bits,
-        "required_matched_bits": result.required_matched_bits,
-        "mismatched_bits": result.mismatched_bits,
-        "unknown_bits": result.unknown_bits,
-        "matcher_latency_ms": round(result.matcher_latency_ms, 3),
-        "alignment_offset_x_px": round(result.alignment_offset_x_px, 1),
-        "alignment_offset_y_px": round(result.alignment_offset_y_px, 1),
-        "alignment_searched": result.alignment_searched,
-        "geometry": _geometry_summary(evidence.geometry),
-        "corners_px": corners_px,
-        "frame_width": width,
-        "frame_height": height,
-    }
-
-
-def _geometry_summary(assessment: GeometryAssessment | None) -> dict[str, Any] | None:
-    """Return diagnostics that remain explicitly separate from occupancy."""
-    if assessment is None:
-        return None
-    return {
-        "status": assessment.status,
-        "observed_status": assessment.observed_status,
-        "last_verified_status": assessment.last_verified_status,
-        "reason": assessment.reason,
-        "verified": assessment.verified,
-        "center_shift_percent": (
-            round(assessment.center_shift_ratio * 100.0, 1)
-            if assessment.center_shift_ratio is not None
-            else None
-        ),
-        "rotation_delta_deg": (
-            round(assessment.rotation_delta_deg, 1)
-            if assessment.rotation_delta_deg is not None
-            else None
-        ),
-        "scale_percent": (
-            round(assessment.scale_ratio * 100.0, 1)
-            if assessment.scale_ratio is not None
-            else None
-        ),
-        "corner_residual_percent": (
-            round(assessment.corner_residual_ratio * 100.0, 1)
-            if assessment.corner_residual_ratio is not None
-            else None
-        ),
-        "roi_coverage_percent": (
-            round(assessment.roi_coverage_ratio * 100.0, 1)
-            if assessment.roi_coverage_ratio is not None
-            else None
-        ),
-        "decision_margin": assessment.decision_margin,
-        "hamming": assessment.hamming,
-        "consecutive_samples": assessment.consecutive_samples,
-        "blocks_missing_evidence": assessment.blocks_missing_evidence,
-        "current_corners": [list(point) for point in assessment.current_corners],
-    }
-
-
-def _camera_geometry_status(
-    detections: tuple[dict[str, Any], ...],
-) -> dict[str, Any]:
-    """Aggregate slot geometry without turning diagnostics into occupancy."""
-    priority = {
-        "OK": 0,
-        "UNVERIFIED": 1,
-        "UNVERIFIABLE": 2,
-        "SUSPECT": 3,
-        "CHANGED": 4,
-    }
-    worst = "NOT_APPLICABLE"
-    worst_priority = -1
-    alert_slots: list[str] = []
-    alerts: list[dict[str, Any]] = []
-    for detection in detections:
-        geometry = detection.get("geometry")
-        if not isinstance(geometry, dict):
-            continue
-        status = str(geometry.get("status") or "UNVERIFIED")
-        status_priority = priority.get(status, 1)
-        if status_priority > worst_priority:
-            worst = status
-            worst_priority = status_priority
-        if status in {"SUSPECT", "CHANGED"}:
-            slot_id = str(detection.get("slot_id") or "")
-            if slot_id and slot_id not in alert_slots:
-                alert_slots.append(slot_id)
-            alerts.append(
-                {
-                    "slot_id": slot_id,
-                    "tag_id": detection.get("id"),
-                    "status": status,
-                    "reason": geometry.get("reason"),
-                    "center_shift_percent": geometry.get("center_shift_percent"),
-                    "rotation_delta_deg": geometry.get("rotation_delta_deg"),
-                    "scale_percent": geometry.get("scale_percent"),
-                    "roi_coverage_percent": geometry.get("roi_coverage_percent"),
-                }
-            )
-    return {"status": worst, "slots": alert_slots, "alerts": alerts}
-
-
-def _debug_detection_summary(
-    detection: TagDetection,
-    *,
-    frame_width: int,
-    frame_height: int,
-    x_offset: int = 0,
-    y_offset: int = 0,
-) -> dict[str, Any]:
-    """Return detector geometry in the same ROI-local space as the preview."""
-    offset = np.array([x_offset, y_offset], dtype=np.float64)
-    corners = detection.corners_px - offset
-    center = detection.center_px - offset
-    edge_vectors = np.roll(corners, -1, axis=0) - corners
-    edge_lengths = np.linalg.norm(edge_vectors, axis=1)
-    x_coordinates = corners[:, 0]
-    y_coordinates = corners[:, 1]
-    polygon_area = 0.5 * abs(
-        np.dot(x_coordinates, np.roll(y_coordinates, -1))
-        - np.dot(y_coordinates, np.roll(x_coordinates, -1))
-    )
-    bounding_width = float(np.max(x_coordinates) - np.min(x_coordinates))
-    bounding_height = float(np.max(y_coordinates) - np.min(y_coordinates))
-    frame_area = max(1, frame_width * frame_height)
-    return {
-        "id": detection.tag_id,
-        "family": detection.family,
-        "margin": round(float(detection.decision_margin), 1),
-        "hamming": int(detection.hamming),
-        "edge_px": round(float(np.mean(edge_lengths)), 1),
-        "width_px": round(bounding_width, 1),
-        "height_px": round(bounding_height, 1),
-        "area_px2": round(float(polygon_area), 1),
-        "coverage_pct": round(float(polygon_area) * 100 / frame_area, 3),
-        "center_x_px": round(float(center[0]), 1),
-        "center_y_px": round(float(center[1]), 1),
-        "corners_px": [[round(float(x), 1), round(float(y), 1)] for x, y in corners.tolist()],
-    }
-
-
-def _translate_detection(detection: TagDetection, x_offset: int, y_offset: int) -> TagDetection:
-    """Move ROI-local detector coordinates back into the full camera frame."""
-    offset = np.array([x_offset, y_offset], dtype=np.float64)
-    return dataclasses.replace(
-        detection,
-        corners_px=detection.corners_px + offset,
-        center_px=detection.center_px + offset,
-    )
-
-
-def _minimum_tag_edge_px(detections: list[TagDetection]) -> float | None:
-    """Return the shortest visible outer tag edge in ROI/source pixels."""
-    shortest: float | None = None
-    for detection in detections:
-        corners = np.asarray(detection.corners_px, dtype=np.float64)
-        if corners.shape != (4, 2):
-            continue
-        edges = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
-        candidate = float(np.min(edges))
-        if not np.isfinite(candidate) or candidate <= 0.0:
-            continue
-        shortest = candidate if shortest is None else min(shortest, candidate)
-    return shortest
-
-
 def _initial_auto_quad_decimate(config: CameraConfig, source_width: int) -> float:
     """Choose the configured detector work-width ceiling without changing capture."""
     required = (
@@ -1927,168 +1363,6 @@ def _bit_match_targets(
                 exc,
             )
     return tuple(targets)
-
-
-def _confirmed_reference_corners(
-    samples: Any,
-    *,
-    required_samples: int,
-    frame_shape: tuple[int, ...],
-) -> tuple[tuple[float, float], ...] | None:
-    """Average only a complete, tightly clustered set of clean detections."""
-    values = tuple(np.asarray(item, dtype=np.float64) for item in samples)
-    if len(values) != required_samples or any(item.shape != (4, 2) for item in values):
-        return None
-    height, width = frame_shape[:2]
-    if width <= 0 or height <= 0:
-        return None
-    scale = np.asarray([width, height], dtype=np.float64)
-    stack = np.stack(values) * scale
-    mean = np.mean(stack, axis=0)
-    edge = max(1.0, _mean_quad_edge(mean))
-    center_deviation = max(
-        float(np.linalg.norm(np.mean(item, axis=0) - np.mean(mean, axis=0))) / edge
-        for item in stack
-    )
-    corner_deviation = max(
-        float(np.max(np.linalg.norm(item - mean, axis=1))) / edge for item in stack
-    )
-    edge_deviation = max(
-        abs(_mean_quad_edge(item) / edge - 1.0) for item in stack
-    )
-    if center_deviation > 0.08 or corner_deviation > 0.12 or edge_deviation > 0.10:
-        return None
-    normalized = np.clip(mean / scale, 0.0, 1.0)
-    return tuple(tuple(float(value) for value in point) for point in normalized)
-
-
-def _mean_quad_edge(corners: np.ndarray) -> float:
-    """Return the mean edge length for detector corner ordering."""
-    return float(
-        np.mean(
-            [
-                np.linalg.norm(corners[(index + 1) % 4] - corners[index])
-                for index in range(4)
-            ]
-        )
-    )
-
-
-def _roi_for_reference_corners(
-    corners: tuple[tuple[float, float], ...],
-    pattern: Any,
-) -> ROIRegion:
-    """Create the same family-aware padded ROI used by interactive scanning."""
-    points = np.asarray(corners, dtype=np.float64)
-    left, top = np.min(points, axis=0)
-    right, bottom = np.max(points, axis=0)
-    width_at_border = max(1, int(pattern.width_at_border))
-    total_width = max(width_at_border, int(pattern.total_width))
-    pad_factor = (total_width / width_at_border - 1.0) / 2.0 + 0.15
-    pad_x = max(0.01, float(right - left) * pad_factor)
-    pad_y = max(0.01, float(bottom - top) * pad_factor)
-    x = max(0.0, float(left) - pad_x)
-    y = max(0.0, float(top) - pad_y)
-    return ROIRegion(
-        x=x,
-        y=y,
-        width=min(1.0 - x, float(right - left) + 2.0 * pad_x),
-        height=min(1.0 - y, float(bottom - top) + 2.0 * pad_y),
-    )
-
-
-def _reference_relocation_needed(
-    view: SlotCameraView,
-    corners: tuple[tuple[float, float], ...],
-    roi: ROIRegion,
-    frame_shape: tuple[int, ...],
-) -> bool:
-    """Avoid configuration churn for drift already covered by runtime alignment."""
-    if not view.has_bit_match_reference or view.commissioning_status != "ACTIVE":
-        return True
-    guard = GeometryGuard(
-        view.reference_corners,
-        (view.roi_x, view.roi_y, view.roi_width, view.roi_height),
-        confirmation_samples=1,
-        clear_samples=1,
-    )
-    height, width = frame_shape[:2]
-    current_px = np.asarray(corners, dtype=np.float64) * np.asarray(
-        [width, height], dtype=np.float64
-    )
-    assessment = guard.observe(
-        current_px,
-        frame_shape,
-        decision_margin=100.0,
-        hamming=0,
-    )
-    if assessment.observed_status in {"SUSPECT", "CHANGED"}:
-        return True
-    # A meaningful ROI boundary change can matter even when tag geometry stays
-    # just inside the guard's normalized warning limits.
-    return max(
-        abs(view.roi_x - roi.x),
-        abs(view.roi_y - roi.y),
-        abs(view.roi_width - roi.width),
-        abs(view.roi_height - roi.height),
-    ) >= 0.01
-
-
-def _reference_relocation_evidence_jpeg(
-    frame: np.ndarray,
-    previous_corners: tuple[tuple[float, float], ...],
-    new_corners: tuple[tuple[float, float], ...],
-    *,
-    tag_id: int,
-    slot_id: str,
-) -> bytes | None:
-    """Render a compact pre-update frame with old/red and new/green geometry."""
-    if frame.ndim not in (2, 3) or frame.shape[0] <= 0 or frame.shape[1] <= 0:
-        return None
-    image = frame.copy()
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    height, width = image.shape[:2]
-    maximum_width = 1280
-    if width > maximum_width:
-        scale = maximum_width / width
-        image = cv2.resize(
-            image,
-            (maximum_width, max(1, int(round(height * scale)))),
-            interpolation=cv2.INTER_AREA,
-        )
-    output_height, output_width = image.shape[:2]
-
-    def draw(corners: tuple[tuple[float, float], ...], color: tuple[int, int, int]) -> None:
-        if len(corners) != 4:
-            return
-        points = np.asarray(
-            [
-                [
-                    int(round(float(x) * output_width)),
-                    int(round(float(y) * output_height)),
-                ]
-                for x, y in corners
-            ],
-            dtype=np.int32,
-        )
-        cv2.polylines(image, [points], True, color, 3, cv2.LINE_AA)
-
-    draw(previous_corners, (40, 70, 230))
-    draw(new_corners, (65, 210, 110))
-    label = f"{slot_id} | ID {tag_id} | OLD: red | NEW: green"
-    cv2.rectangle(image, (8, 8), (min(output_width - 8, 430), 42), (12, 18, 28), -1)
-    cv2.putText(
-        image,
-        label,
-        (18, 31),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        (245, 245, 245),
-        1,
-        cv2.LINE_AA,
-    )
-    return encode_jpeg(image, quality=80)
 
 
 def _camera_slot_view_signature(
@@ -2638,7 +1912,6 @@ class CameraMonitorManager:
         exactly once, decode with Hamming 0 and remain geometrically consistent
         across all requested frames. Missing or duplicate IDs are ignored.
         """
-        sample_count = max(2, int(confirmation_samples))
         with self._lock:
             config = self._config
             camera = next(
@@ -2658,103 +1931,26 @@ class CameraMonitorManager:
             self._record_reference_rescan(camera_id, started_at, "not_applicable", 0)
             return ()
 
-        expected_ids = {slot.tag_id for slot, _view in assigned}
-        samples: dict[int, list[np.ndarray]] = {tag_id: [] for tag_id in expected_ids}
-        ambiguous_ids: set[int] = set()
-        frame_shape: tuple[int, ...] | None = None
-        evidence_frame: np.ndarray | None = None
-        last_sequence: int | None = None
-        detector = AprilTagDetector(
-            family=camera.family,
-            threads=1,
-            quad_decimate=1.0,
-            refine_edges=True,
-            minimum_decision_margin=10.0,
-        )
         try:
-            for _sample_index in range(sample_count):
-                frame_data = worker.source_frame(
-                    after_sequence=last_sequence,
-                    timeout_s=max(1.0, 2.0 / max(1, camera.fps)),
-                )
-                if frame_data is None:
-                    break
-                frame, captured_at_s, last_sequence = frame_data
-                frame_shape = frame.shape
-                evidence_frame = frame
-                detections = detector.detect(
-                    FramePacket(frame, captured_at_s, last_sequence)
-                )
-                height, width = frame.shape[:2]
-                scale = np.asarray([width, height], dtype=np.float64)
-                by_id: dict[int, list[TagDetection]] = {}
-                for detection in detections:
-                    if (
-                        detection.tag_id in expected_ids
-                        and detection.hamming == 0
-                        and detection.decision_margin >= camera.minimum_decision_margin
-                    ):
-                        by_id.setdefault(detection.tag_id, []).append(detection)
-                for tag_id in expected_ids:
-                    candidates = by_id.get(tag_id, ())
-                    if len(candidates) > 1:
-                        ambiguous_ids.add(tag_id)
-                    elif len(candidates) == 1:
-                        samples[tag_id].append(
-                            np.asarray(candidates[0].corners_px, dtype=np.float64) / scale
-                        )
+            outcome = scan_reference_relocations(
+                camera,
+                worker,
+                assigned,
+                confirmation_samples=confirmation_samples,
+                detector_factory=AprilTagDetector,
+                jpeg_encoder=encode_jpeg,
+            )
         except Exception:
             LOGGER.exception("Camera %s automatic reference rescan failed", camera_id)
             self._record_reference_rescan(camera_id, started_at, "error", 0)
             return ()
-        finally:
-            _close_detector(detector)
-
-        updates: list[ReferenceRelocation] = []
-        if frame_shape is not None:
-            for slot, view in assigned:
-                if slot.tag_id in ambiguous_ids:
-                    continue
-                corners = _confirmed_reference_corners(
-                    samples.get(slot.tag_id, ()),
-                    required_samples=sample_count,
-                    frame_shape=frame_shape,
-                )
-                if corners is None:
-                    continue
-                pattern = get_expected_pattern(camera.family, slot.tag_id)
-                roi = _roi_for_reference_corners(corners, pattern)
-                if not _reference_relocation_needed(view, corners, roi, frame_shape):
-                    continue
-                updates.append(
-                    ReferenceRelocation(
-                        camera_id=camera_id,
-                        slot_id=slot.slot_id,
-                        tag_id=slot.tag_id,
-                        roi=roi,
-                        reference_corners=corners,
-                        previous_reference_corners=view.reference_corners,
-                        reference_family=camera.family,
-                        reference_expected_bits=pattern.expected_bits,
-                        detected_at=time.time(),
-                        evidence_jpeg=(
-                            _reference_relocation_evidence_jpeg(
-                                evidence_frame,
-                                view.reference_corners,
-                                corners,
-                                tag_id=slot.tag_id,
-                                slot_id=slot.slot_id,
-                            )
-                            if evidence_frame is not None
-                            else None
-                        ),
-                    )
-                )
-        result = "updated" if updates else "unchanged"
-        if ambiguous_ids and not updates:
-            result = "ambiguous"
-        self._record_reference_rescan(camera_id, started_at, result, len(updates))
-        return tuple(updates)
+        self._record_reference_rescan(
+            camera_id,
+            started_at,
+            outcome.result,
+            len(outcome.updates),
+        )
+        return outcome.updates
 
     def _record_reference_rescan(
         self,
