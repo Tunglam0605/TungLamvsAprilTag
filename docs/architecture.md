@@ -266,6 +266,9 @@ use them; the production WebUI and warehouse path may not.
 - `web/application.py` has no HTTP or HTML markup.
 - `web/http.py` owns routes and authorization checks.
 - Static pages use external ES modules with one feature owner per module.
+- `web_assets/roi-geometry.js` owns pure normalized ROI/quadrilateral math;
+  `CameraDetail` keeps thin method adapters so editor behavior and call sites
+  remain stable while canvas lifecycle stays in the feature controller.
 - Destructive actions use the shared branded `<dialog>` instead of browser
   `confirm()`. It restores focus, supports Escape/backdrop cancellation and
   focuses the safe cancel action before the destructive action.

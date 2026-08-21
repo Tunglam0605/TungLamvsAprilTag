@@ -26,6 +26,8 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 - Extracted the pure `WAREHOUSE_STATUS_V1` and `WAREHOUSE_ALERTS_V1` projection
   from `web/application.py`; sequence locking, publisher lifecycle and all
   public application methods remain at the existing boundary.
+- Extracted normalized ROI and four-corner quadrilateral math from the camera
+  detail controller into a reusable side-effect-free frontend module.
 
 ### Validation
 
