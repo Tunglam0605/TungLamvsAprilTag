@@ -5,6 +5,11 @@ RTSP, nhận diện AprilTag 2D và tổng hợp thành một trạng thái duy 
 kho. WebUI dùng để kỹ sư thiết lập và chẩn đoán; đầu ra tích hợp chính thức cho
 FMS/server công ty là MQTT một chiều.
 
+Phiên bản hiện tại là **0.9.0 Pilot**. Đây là checkpoint dùng cho thử nghiệm thực
+địa trên Ubuntu trước khi chốt bản production 1.0. Thay đổi theo phiên bản được
+ghi tại [`CHANGELOG.md`](CHANGELOG.md); số liệu chuẩn để so sánh tối ưu nằm tại
+[`docs/performance-baseline.md`](docs/performance-baseline.md).
+
 Nền tảng triển khai sản phẩm chính là **Ubuntu Server x86-64**. Windows được hỗ
 trợ để phát triển, chẩn đoán và tạo bản portable, nhưng không phải nền tảng vận
 hành mặc định của thiết bị server thương mại.
@@ -25,6 +30,7 @@ hành mặc định của thiết bị server thương mại.
 - [MQTT contract cho FMS](#mqtt-contract-cho-fms)
 - [API nội bộ](#api-nội-bộ)
 - [Kiểm thử và đóng gói](#kiểm-thử-và-đóng-gói)
+- [Phiên bản và dependency production](#phiên-bản-và-dependency-production)
 - [Xử lý sự cố](#xử-lý-sự-cố)
 - [Cấu trúc mã nguồn](#cấu-trúc-mã-nguồn)
 - [Checklist triển khai](#checklist-triển-khai)
@@ -47,7 +53,8 @@ sudo apt install -y python3 python3-venv python3-dev build-essential ffmpeg libt
 cd /opt/TungLamvsAprilTag
 python3 -m venv .venv
 ./.venv/bin/python -m pip install --upgrade pip
-./.venv/bin/python -m pip install -e '.[fast-jpeg]'
+./.venv/bin/python -m pip install --requirement requirements-production.lock
+./.venv/bin/python -m pip install --no-deps .
 cp config/monitoring.example.toml config/monitoring.toml
 ```
 
@@ -695,6 +702,17 @@ POST:
 
 HTTP áp `no-store`, `nosniff`, `X-Frame-Options: DENY`; JSON request tối đa 1 MB.
 
+## Phiên bản và dependency production
+
+`pyproject.toml` là khai báo dependency tương thích dành cho phát triển. Máy
+production phải cài từ [`requirements-production.lock`](requirements-production.lock)
+để dùng đúng bộ phiên bản đã kiểm chứng trên Ubuntu, sau đó cài project bằng
+`pip install --no-deps .`. Không dùng `pip install -e` cho release cố định.
+
+Khi chủ động nâng một dependency, sửa pin trong lock, tạo môi trường sạch, chạy
+toàn bộ test trên Python 3.9–3.12 và kiểm chứng camera thật trên Ubuntu trước khi
+commit. Không tự nâng dependency trực tiếp trên máy production đang vận hành.
+
 ## Kiểm thử và đóng gói
 
 ### Kiểm thử phần mềm
@@ -731,7 +749,7 @@ Test thật phải dùng đúng camera, độ phân giải và topology mạng p
 
 ### Build detector C++
 
-Ubuntu production tự build extension khi chạy `pip install -e .`. Có thể build
+Ubuntu production tự build extension khi chạy `pip install --no-deps .`. Có thể build
 và xác nhận lại riêng bằng:
 
 ```bash
