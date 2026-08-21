@@ -23,6 +23,9 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
   periodic ROI reference scanner out of `camera/manager.py`. The manager keeps
   compatibility exports and orchestration boundaries, while recognition, FSM,
   API and MQTT contracts remain unchanged.
+- Extracted the pure `WAREHOUSE_STATUS_V1` and `WAREHOUSE_ALERTS_V1` projection
+  from `web/application.py`; sequence locking, publisher lifecycle and all
+  public application methods remain at the existing boundary.
 
 ### Validation
 

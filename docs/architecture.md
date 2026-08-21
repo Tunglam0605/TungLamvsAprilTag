@@ -33,6 +33,8 @@ warehouse/
 
 web/
   application.py      authenticated application service
+  output_projection.py
+                      pure WAREHOUSE_STATUS/ALERTS contract projection
   http.py             HTTP and MJPEG adapter
   security.py         session and rate-limit policy
   assets.py           allow-listed package assets
@@ -57,6 +59,13 @@ and the application remains responsible for the serialized config transaction.
 Compatibility exports stay available from `camera.manager` while downstream
 callers migrate, so this module split does not change the public Python or HTTP
 contracts.
+
+The application owns output sequence increments, runtime locking and MQTT
+publisher lifecycle. `web/output_projection.py` receives an already selected
+runtime snapshot and produces the two immutable FMS dictionaries. It has no
+camera lifecycle, configuration persistence or broker side effects. This keeps
+`WAREHOUSE_STATUS_V1` and `WAREHOUSE_ALERTS_V1` testable as contract projections
+while the existing `WebUiApplication` methods remain compatibility wrappers.
 
 The full AprilTag hot path uses one CPython C++ extension on both supported
 platforms. It resolves `apriltag.dll` through Win32 on Windows and

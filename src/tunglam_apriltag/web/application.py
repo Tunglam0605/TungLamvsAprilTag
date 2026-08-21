@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import hmac
 import json
 import logging
@@ -40,6 +39,10 @@ from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
+from tunglam_apriltag.web.output_projection import (
+    project_fms_alerts,
+    project_fms_status,
+)
 from tunglam_apriltag.web.relocation_history import ReferenceRelocationHistory
 from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 from tunglam_apriltag.web.slot_history import SlotStateHistory
@@ -637,69 +640,21 @@ class WebUiApplication:
         """Return the MQTT v2, row-major, two-bit state contract for FMS."""
         with self._warehouse_runtime_lock:
             runtime = self._warehouse_runtime
-        state_code_by_name = {
-            "EMPTY": "00",
-            "OCCUPIED": "01",
-            "UNKNOWN": "10",
-            "FAULT": "11",
-        }
-        states: list[str] = []
-        for slot in runtime.registry.slots:
-            slot_state = runtime.engine.state(slot.slot_id)
-            raw_state = (
-                "UNKNOWN"
-                if slot_state is None
-                else getattr(slot_state.state, "value", str(slot_state.state))
-            )
-            # Candidate states are deliberately non-authoritative. Publishing
-            # either candidate as its previous stable value could make FMS act
-            # on evidence that has not completed the confirmation policy.
-            states.append(raw_state if raw_state in state_code_by_name else "UNKNOWN")
-        state_bits = "".join(state_code_by_name[state] for state in states)
         if cameras is None:
             cameras = self.manager.status()
-        misaligned_slots = _misaligned_slot_ids(cameras)
         pending_slots = self._pending_commissioning_slot_ids()
-        diagnostic_states = [
-            "MISALIGNED"
-            if slot.slot_id in misaligned_slots
-            else "PENDING_VERIFICATION"
-            if slot.slot_id in pending_slots
-            else state
-            for slot, state in zip(runtime.registry.slots, states)
-        ]
         with self._output_sequence_lock:
             self._output_sequence += 1
             sequence = self._output_sequence
-        layout = "|".join(
-            f"{index + 1}:{slot.slot_id}:{slot.row}:{slot.column}:{slot.tag_id}"
-            for index, slot in enumerate(runtime.registry.slots)
+        config = self.manager.config
+        return project_fms_status(
+            runtime,
+            cameras,
+            pending_slots,
+            config.integration,
+            config.warehouse.name,
+            sequence=sequence,
         )
-        layout_version = hashlib.sha256(layout.encode("utf-8")).hexdigest()[:12]
-        return {
-            "schema": "WAREHOUSE_STATUS_V1",
-            "source_type": "vision",
-            "company_id": self.manager.config.integration.company_id,
-            "site_id": self.manager.config.integration.site_id,
-            "warehouse_id": self.manager.config.integration.warehouse_id,
-            "warehouse_name": self.manager.config.warehouse.name,
-            "slot_count": len(states),
-            "order": "left_to_right_top_to_bottom",
-            "state_bits": state_bits,
-            "states": states,
-            "diagnostic_states": diagnostic_states,
-            "occupied_count": states.count("OCCUPIED"),
-            "empty_count": states.count("EMPTY"),
-            "unknown_count": states.count("UNKNOWN"),
-            "fault_count": states.count("FAULT"),
-            "misaligned_count": diagnostic_states.count("MISALIGNED"),
-            "pending_verification_count": diagnostic_states.count(
-                "PENDING_VERIFICATION"
-            ),
-            "sequence": sequence,
-            "layout_version": layout_version,
-            "generated_at": _utc(),
-        }
 
     def fms_alert_status(
         self,
@@ -712,120 +667,15 @@ class WebUiApplication:
             cameras = self.manager.status()
         with self._warehouse_runtime_lock:
             registry = self._warehouse_runtime.registry
-        slot_by_id = {slot.slot_id: slot for slot in registry.slots}
-        position_by_id = {
-            slot.slot_id: index for index, slot in enumerate(registry.slots, start=1)
-        }
-        alerts: list[dict[str, Any]] = []
-        camera_problem_details = {
-            "error": ("CAMERA_RUNTIME_ERROR", "Camera gặp lỗi xử lý."),
-            "stale": ("CAMERA_VIDEO_STALE", "Camera không còn cung cấp khung hình mới."),
-            "frozen": ("CAMERA_VIDEO_FROZEN", "Hình ảnh camera đang bị đứng."),
-            "processing_stale": (
-                "CAMERA_PROCESSING_STALE",
-                "Luồng xử lý nhận diện của camera không còn cập nhật.",
-            ),
-            "stopped": ("CAMERA_STOPPED", "Camera đã dừng ngoài dự kiến."),
-            "offline": ("CAMERA_OFFLINE", "Không kết nối được camera."),
-        }
-        for camera in cameras:
-            camera_id = str(camera.get("id") or "")
-            camera_label = str(camera.get("label") or camera_id)
-            state = str(camera.get("state") or "offline")
-            if camera.get("enabled") and state in {
-                "error",
-                "stale",
-                "frozen",
-                "processing_stale",
-                "stopped",
-                "offline",
-            }:
-                message_code, message = camera_problem_details[state]
-                alerts.append(
-                    {
-                        "type": "CAMERA_UNAVAILABLE",
-                        "severity": "CRITICAL",
-                        "status": "ACTIVE",
-                        "camera_id": camera_id,
-                        "camera_label": camera_label,
-                        "camera_state": state.upper(),
-                        "reason": state.upper(),
-                        "message_code": message_code,
-                        "message": message,
-                    }
-                )
-            for geometry in camera.get("geometry_alerts", []):
-                if not isinstance(geometry, dict):
-                    continue
-                geometry_status = str(geometry.get("status") or "SUSPECT")
-                slot_id = str(geometry.get("slot_id") or "")
-                slot = slot_by_id.get(slot_id)
-                alert_type = (
-                    "SLOT_MISALIGNED"
-                    if geometry_status == "CHANGED"
-                    else "SLOT_GEOMETRY_SUSPECT"
-                )
-                alerts.append(
-                    {
-                        "type": alert_type,
-                        "severity": "CRITICAL" if geometry_status == "CHANGED" else "WARNING",
-                        "status": "ACTIVE",
-                        "diagnostic_state": (
-                            "MISALIGNED" if geometry_status == "CHANGED" else "SUSPECT"
-                        ),
-                        "camera_id": camera_id,
-                        "camera_label": camera_label,
-                        "slot_id": slot_id,
-                        "slot_position": position_by_id.get(slot_id),
-                        "tag_id": slot.tag_id if slot is not None else geometry.get("tag_id"),
-                        "reason": geometry.get("reason"),
-                        "center_shift_percent": geometry.get("center_shift_percent"),
-                        "rotation_delta_deg": geometry.get("rotation_delta_deg"),
-                        "scale_percent": geometry.get("scale_percent"),
-                        "roi_coverage_percent": geometry.get("roi_coverage_percent"),
-                        "message_code": "CHECK_CAMERA_OR_TAG_POSITION",
-                        "message": "Cần kiểm tra vị trí camera hoặc mã tại ô kho.",
-                    }
-                )
-        for slot_id in sorted(self._pending_commissioning_slot_ids()):
-            slot = slot_by_id.get(slot_id)
-            alerts.append(
-                {
-                    "type": "SLOT_COMMISSIONING_PENDING",
-                    "severity": "WARNING",
-                    "status": "ACTIVE",
-                    "diagnostic_state": "PENDING_VERIFICATION",
-                    "slot_id": slot_id,
-                    "slot_position": position_by_id.get(slot_id),
-                    "tag_id": slot.tag_id if slot is not None else None,
-                    "camera_ids": (
-                        [view.camera_id for view in slot.views] if slot is not None else []
-                    ),
-                    "message_code": "WAIT_FOR_TAG_VERIFICATION",
-                    "message": "Tham chiếu thủ công đang chờ camera xác nhận mã thật.",
-                }
-            )
-        return {
-            "schema": "WAREHOUSE_ALERTS_V1",
-            "source_type": "vision",
-            "company_id": self.manager.config.integration.company_id,
-            "site_id": self.manager.config.integration.site_id,
-            "warehouse_id": self.manager.config.integration.warehouse_id,
-            "warehouse_name": self.manager.config.warehouse.name,
-            "overall_status": "ALERT" if alerts else "OK",
-            "active_alert_count": len(alerts),
-            "misaligned_slot_count": sum(
-                alert["type"] == "SLOT_MISALIGNED" for alert in alerts
-            ),
-            "alerts": alerts,
-            # The publisher fills these only on an alert-to-recovery
-            # transition. Keeping the fields in every snapshot makes the
-            # WAREHOUSE_ALERTS_V1 shape predictable for FMS consumers.
-            "resolved_alert_count": 0,
-            "resolved_alerts": [],
-            "sequence": sequence,
-            "generated_at": _utc(),
-        }
+        config = self.manager.config
+        return project_fms_alerts(
+            registry,
+            cameras,
+            self._pending_commissioning_slot_ids(),
+            config.integration,
+            config.warehouse.name,
+            sequence=sequence,
+        )
 
     def _output_payloads(self) -> tuple[bytes, bytes, bytes]:
         """Encode status and alerts once for all MQTT topics in one cycle."""
