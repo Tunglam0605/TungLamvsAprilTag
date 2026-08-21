@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -13,6 +14,7 @@ RETENTION_SECONDS = 7 * 24 * 60 * 60
 MAX_STORAGE_BYTES = 1_000_000_000
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+MAX_PUBLIC_HISTORY_OFFSET = 10_000
 ROW_OVERHEAD_BYTES = 512
 RECORDED_STATES = frozenset({"EMPTY", "OCCUPIED"})
 
@@ -117,6 +119,8 @@ class SlotStateHistory:
         limit: int = DEFAULT_PAGE_SIZE,
         offset: int = 0,
         state: str | None = None,
+        start_at: float | None = None,
+        end_at: float | None = None,
     ) -> dict[str, Any]:
         """Return newest-first event metadata without loading image BLOBs."""
         page_size = min(MAX_PAGE_SIZE, max(1, int(limit)))
@@ -124,6 +128,18 @@ class SlotStateHistory:
         normalized_state = str(state or "").upper() or None
         if normalized_state is not None and normalized_state not in RECORDED_STATES:
             raise ValueError("State filter must be EMPTY or OCCUPIED")
+        normalized_start = float(start_at) if start_at is not None else None
+        normalized_end = float(end_at) if end_at is not None else None
+        if normalized_start is not None and not math.isfinite(normalized_start):
+            raise ValueError("Start time must be a finite timestamp")
+        if normalized_end is not None and not math.isfinite(normalized_end):
+            raise ValueError("End time must be a finite timestamp")
+        if (
+            normalized_start is not None
+            and normalized_end is not None
+            and normalized_end <= normalized_start
+        ):
+            raise ValueError("End time must be later than start time")
         now = self._clock()
         with self._lock, self._connect() as connection:
             self._delete_expired(connection, now)
@@ -133,6 +149,12 @@ class SlotStateHistory:
             if normalized_state is not None:
                 where += " AND state = ?"
                 parameters.append(normalized_state)
+            if normalized_start is not None:
+                where += " AND occurred_at >= ?"
+                parameters.append(normalized_start)
+            if normalized_end is not None:
+                where += " AND occurred_at < ?"
+                parameters.append(normalized_end)
             count = int(
                 connection.execute(
                     f"SELECT COUNT(*) FROM slot_state_history WHERE {where}",  # noqa: S608
@@ -171,6 +193,71 @@ class SlotStateHistory:
                     "reason": str(row[6]),
                     "has_image": bool(row[7]),
                     "diagnostics": self._decode_diagnostics(row[8]),
+                }
+                for row in rows
+            ],
+        }
+
+    def list_public_events(
+        self,
+        slot_id: str,
+        *,
+        limit: int = DEFAULT_PAGE_SIZE,
+        offset: int = 0,
+        state: str | None = None,
+    ) -> dict[str, Any]:
+        """Return the lightweight, read-only metadata allowed for guest history."""
+        page_size = int(limit)
+        page_offset = int(offset)
+        if not 1 <= page_size <= MAX_PAGE_SIZE:
+            raise ValueError(f"Limit must be between 1 and {MAX_PAGE_SIZE}")
+        if not 0 <= page_offset <= MAX_PUBLIC_HISTORY_OFFSET:
+            raise ValueError(
+                f"Offset must be between 0 and {MAX_PUBLIC_HISTORY_OFFSET}"
+            )
+        normalized_state = str(state or "").upper() or None
+        if normalized_state is not None and normalized_state not in RECORDED_STATES:
+            raise ValueError("State filter must be EMPTY or OCCUPIED")
+
+        where = "slot_id = ? AND occurred_at >= ?"
+        parameters: list[object] = [
+            str(slot_id),
+            self._clock() - self.retention_seconds,
+        ]
+        if normalized_state is not None:
+            where += " AND state = ?"
+            parameters.append(normalized_state)
+        with self._lock, self._connect() as connection:
+            count = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM slot_state_history WHERE {where}",  # noqa: S608
+                    parameters,
+                ).fetchone()[0]
+            )
+            rows = connection.execute(
+                f"""
+                SELECT occurred_at, state, previous_state,
+                       evidence_jpeg IS NOT NULL
+                FROM slot_state_history
+                WHERE {where}
+                ORDER BY occurred_at DESC, id DESC
+                LIMIT ? OFFSET ?
+                """,  # noqa: S608
+                (*parameters, page_size, page_offset),
+            ).fetchall()
+        return {
+            "slot_id": str(slot_id),
+            "retention_days": int(self.retention_seconds // (24 * 60 * 60)),
+            "total_count": count,
+            "offset": page_offset,
+            "limit": page_size,
+            "has_more": page_offset + len(rows) < count,
+            "events": [
+                {
+                    "occurred_at": float(row[0]),
+                    "state": str(row[1]),
+                    "previous_state": str(row[2]) if row[2] else None,
+                    "has_image": bool(row[3]),
                 }
                 for row in rows
             ],

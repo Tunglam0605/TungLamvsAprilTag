@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from tunglam_apriltag.web.slot_history import ROW_OVERHEAD_BYTES, SlotStateHistory
 
 
@@ -127,6 +129,20 @@ def test_slot_history_deletes_oldest_first_when_storage_limit_is_reached(tmp_pat
     assert result["storage_bytes"] <= result["max_storage_bytes"]
 
 
+def test_slot_history_filters_one_half_open_date_range(tmp_path) -> None:
+    history = SlotStateHistory(tmp_path / "history.db", clock=lambda: 1_000.0)
+    _record(history, occurred_at=100.0, state="EMPTY")
+    included = _record(history, occurred_at=200.0, state="OCCUPIED")
+    _record(history, occurred_at=300.0, state="EMPTY")
+
+    result = history.list_events("R01C01", start_at=150.0, end_at=300.0)
+
+    assert result["total_count"] == 1
+    assert [event["id"] for event in result["events"]] == [included]
+    with pytest.raises(ValueError, match="later than start"):
+        history.list_events("R01C01", start_at=300.0, end_at=300.0)
+
+
 def test_slot_history_rejects_non_occupancy_states(tmp_path) -> None:
     history = SlotStateHistory(tmp_path / "history.db")
 
@@ -136,3 +152,29 @@ def test_slot_history_rejects_non_occupancy_states(tmp_path) -> None:
         assert "EMPTY or OCCUPIED" in str(exc)
     else:
         raise AssertionError("FAULT must not become occupancy history")
+
+
+def test_public_slot_history_is_bounded_and_excludes_private_metadata(tmp_path) -> None:
+    history = SlotStateHistory(tmp_path / "history.db", clock=lambda: 1_000.0)
+    _record(history, occurred_at=999.0, state="EMPTY", image=b"evidence")
+
+    result = history.list_public_events("R01C01")
+
+    assert result["events"] == [
+        {
+            "occurred_at": 999.0,
+            "state": "EMPTY",
+            "previous_state": "OCCUPIED",
+            "has_image": True,
+        }
+    ]
+    serialized = str(result)
+    for private_value in ("camera-a", "tag_id", "diagnostics", "storage_bytes"):
+        assert private_value not in serialized
+
+    for invalid_offset in (-1, 10_001, 9_223_372_036_854_775_808):
+        with pytest.raises(ValueError, match="Offset must be between"):
+            history.list_public_events("R01C01", offset=invalid_offset)
+    for invalid_limit in (0, 101):
+        with pytest.raises(ValueError, match="Limit must be between"):
+            history.list_public_events("R01C01", limit=invalid_limit)

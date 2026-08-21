@@ -12,9 +12,18 @@ const PLAY_ICON = `
     <circle cx="12" cy="12" r="9"></circle>
     <path d="m10 8 6 4-6 4Z"></path>
   </svg>`;
+const FULLSCREEN_CONTROLS_IDLE_MS = 3000;
+const PREVIEW_QUALITY_STORAGE_KEY = "apriltag_preview_quality";
+const PREVIEW_QUALITY_OPTIONS = new Set(["auto", "smooth", "high", "original"]);
 
 export class CameraStreams {
-  constructor({getConfig, text, onOpenCamera, canConfigure = () => false}) {
+  constructor({
+    getConfig,
+    text,
+    onOpenCamera,
+    canConfigure = () => false,
+    previewQualityControls = [],
+  }) {
     this.getConfig = getConfig;
     this.text = text;
     this.onOpenCamera = onOpenCamera;
@@ -23,11 +32,22 @@ export class CameraStreams {
     this.activeOwnerByCameraId = new Map();
     this.revisions = new Map();
     this.runtimeById = new Map();
+    this.fullscreenIdleTimers = new WeakMap();
+    this.previewQualityControls = [...previewQualityControls];
+    const savedQuality = localStorage.getItem(PREVIEW_QUALITY_STORAGE_KEY);
+    this.previewQuality = PREVIEW_QUALITY_OPTIONS.has(savedQuality) ? savedQuality : "auto";
+    this.resolvedPreviewQuality = this.resolvePreviewQuality();
+    this.previewQualityControls.forEach(control => {
+      control.value = this.previewQuality;
+      control.addEventListener("change", () => this.setPreviewQuality(control.value));
+    });
+    window.addEventListener("resize", () => this.handleViewportQualityChange(), {passive: true});
 
     document.addEventListener("fullscreenchange", () => {
       document.querySelectorAll(".camera-card").forEach(c => {
         const isFs = document.fullscreenElement === c;
         c.classList.toggle("is-fullscreen", isFs);
+        this.setFullscreenControls(c, isFs);
         const btn = c.querySelector('[data-stream-action="fullscreen"]');
         if (btn) {
           btn.textContent = this.text(isFs ? "exitFullscreenCamera" : "fullscreenCamera");
@@ -39,8 +59,42 @@ export class CameraStreams {
   streamUrl(cameraId) {
     // Revision chỉ thay đổi khi reload thủ công để trình duyệt bỏ kết nối cache cũ.
     const revision = this.revisions.get(cameraId);
-    return `/api/cameras/${encodeURIComponent(cameraId)}/stream.mjpg`
-      + (revision ? `?revision=${revision}` : "");
+    const query = new URLSearchParams({quality: this.resolvedPreviewQuality});
+    if (revision) query.set("revision", revision);
+    return `/api/cameras/${encodeURIComponent(cameraId)}/stream.mjpg?${query}`;
+  }
+
+  resolvePreviewQuality() {
+    if (this.previewQuality !== "auto") return this.previewQuality;
+    return window.matchMedia("(max-width: 900px)").matches ? "smooth" : "high";
+  }
+
+  setPreviewQuality(value) {
+    const quality = PREVIEW_QUALITY_OPTIONS.has(value) ? value : "auto";
+    this.previewQuality = quality;
+    localStorage.setItem(PREVIEW_QUALITY_STORAGE_KEY, quality);
+    this.previewQualityControls.forEach(control => {
+      control.value = quality;
+    });
+    this.resolvedPreviewQuality = this.resolvePreviewQuality();
+    this.reconnectActivePreviews();
+  }
+
+  handleViewportQualityChange() {
+    if (this.previewQuality !== "auto") return;
+    const resolved = this.resolvePreviewQuality();
+    if (resolved === this.resolvedPreviewQuality) return;
+    this.resolvedPreviewQuality = resolved;
+    this.reconnectActivePreviews();
+  }
+
+  reconnectActivePreviews() {
+    document.querySelectorAll("[data-camera-id] img.preview[src]").forEach(image => {
+      const cameraId = image.closest("[data-camera-id]")?.dataset.cameraId;
+      if (!cameraId) return;
+      this.revisions.set(cameraId, Date.now());
+      image.src = this.streamUrl(cameraId);
+    });
   }
 
   renderGrid(host, cameras, {detail = false} = {}) {
@@ -100,6 +154,7 @@ export class CameraStreams {
     card.className = "camera-card";
     card.dataset.cameraId = camera.id;
     card.dataset.detail = String(detail);
+    this.bindFullscreenActivity(card);
 
     const header = document.createElement("header");
     header.className = "camera-header";
@@ -138,6 +193,36 @@ export class CameraStreams {
     footer.append(metadata, actions);
     card.append(header, geometryAlert, frame, footer);
     return card;
+  }
+
+  bindFullscreenActivity(card) {
+    const showControls = () => this.showFullscreenControls(card);
+    ["pointermove", "pointerdown", "touchstart", "keydown", "focusin"].forEach(eventName => {
+      card.addEventListener(eventName, showControls, {passive: eventName !== "keydown"});
+    });
+  }
+
+  setFullscreenControls(card, fullscreen) {
+    const timer = this.fullscreenIdleTimers.get(card);
+    if (timer) window.clearTimeout(timer);
+    this.fullscreenIdleTimers.delete(card);
+    card.classList.remove("fullscreen-controls-hidden");
+    if (fullscreen) this.showFullscreenControls(card);
+  }
+
+  showFullscreenControls(card) {
+    const fullscreen = document.fullscreenElement === card || card.classList.contains("is-fullscreen");
+    if (!fullscreen) return;
+    card.classList.remove("fullscreen-controls-hidden");
+    const previousTimer = this.fullscreenIdleTimers.get(card);
+    if (previousTimer) window.clearTimeout(previousTimer);
+    const timer = window.setTimeout(() => {
+      if (document.fullscreenElement === card || card.classList.contains("is-fullscreen")) {
+        card.classList.add("fullscreen-controls-hidden");
+      }
+      this.fullscreenIdleTimers.delete(card);
+    }, FULLSCREEN_CONTROLS_IDLE_MS);
+    this.fullscreenIdleTimers.set(card, timer);
   }
 
   updateCard(host, card, camera) {
@@ -293,17 +378,20 @@ export class CameraStreams {
       if (card.requestFullscreen) {
         card.requestFullscreen().catch(() => {
           card.classList.toggle("is-fullscreen");
+          this.setFullscreenControls(card, card.classList.contains("is-fullscreen"));
         });
       } else if (card.webkitRequestFullscreen) {
         card.webkitRequestFullscreen();
       } else {
         card.classList.toggle("is-fullscreen");
+        this.setFullscreenControls(card, card.classList.contains("is-fullscreen"));
       }
     } else {
       if (document.exitFullscreen && document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
       }
       card.classList.remove("is-fullscreen");
+      this.setFullscreenControls(card, false);
     }
   }
 

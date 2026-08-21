@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.assets import get_asset
-from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
+from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE, PUBLIC_HISTORY_PAGE
 
 LOGGER = logging.getLogger(__name__)
 CLIENT_DISCONNECT_ERRORS = (
@@ -24,6 +24,7 @@ CLIENT_DISCONNECT_ERRORS = (
     TimeoutError,
 )
 SSE_HEARTBEAT_SECONDS = 15.0
+PREVIEW_PROFILE_NAMES = frozenset({"smooth", "high", "original"})
 
 
 class WebUiThreadingHTTPServer(ThreadingHTTPServer):
@@ -64,6 +65,7 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             cache_control: str = "no-store",
             content_encoding: str | None = None,
             vary: str | None = None,
+            content_security_policy: str | None = None,
         ) -> None:
             try:
                 if etag and self.headers.get("If-None-Match") == etag:
@@ -72,6 +74,10 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Cache-Control", cache_control)
                     if vary:
                         self.send_header("Vary", vary)
+                    if content_security_policy:
+                        self.send_header(
+                            "Content-Security-Policy", content_security_policy
+                        )
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("X-Frame-Options", "DENY")
                     self.end_headers()
@@ -88,6 +94,13 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Content-Encoding", content_encoding)
                 if vary:
                     self.send_header("Vary", vary)
+                if content_security_policy:
+                    self.send_header("Content-Security-Policy", content_security_policy)
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header(
+                        "Permissions-Policy",
+                        "camera=(), microphone=(), geolocation=()",
+                    )
                 self.end_headers()
                 self.wfile.write(body)
             except CLIENT_DISCONNECT_ERRORS:
@@ -98,6 +111,8 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             status: HTTPStatus,
             value: dict[str, Any],
             cookie: str | None = None,
+            *,
+            cookies: tuple[str, ...] = (),
         ) -> None:
             body = json.dumps(value, ensure_ascii=False).encode("utf-8")
             try:
@@ -109,6 +124,8 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 self.send_header("X-Frame-Options", "DENY")
                 if cookie:
                     self.send_header("Set-Cookie", cookie)
+                for cookie_header in cookies:
+                    self.send_header("Set-Cookie", cookie_header)
                 self.end_headers()
                 self.wfile.write(body)
             except CLIENT_DISCONNECT_ERRORS:
@@ -143,6 +160,35 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 raise ValueError("Request body must be an object")
             return data
 
+        def _require_same_origin_json(self) -> bool:
+            """Reject simple cross-origin form requests before reading JSON."""
+            content_type = self.headers.get("Content-Type", "")
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            if media_type != "application/json":
+                self._send_json(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    {"error": "Content-Type must be application/json"},
+                )
+                return False
+            origin = self.headers.get("Origin")
+            if origin:
+                parsed_origin = urlparse(origin)
+                request_host = self.headers.get("Host", "").lower()
+                if (
+                    parsed_origin.scheme not in {"http", "https"}
+                    or not parsed_origin.netloc
+                    or parsed_origin.netloc.lower() != request_host
+                ):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {
+                            "error": "Cross-origin state change is not allowed",
+                            "code": "origin_not_allowed",
+                        },
+                    )
+                    return False
+            return True
+
         def _authorized(self) -> bool:
             return application.authorized(self.headers.get("Cookie"))
 
@@ -170,9 +216,18 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             )
             return False
 
-        def _stream_mjpeg(self, camera_id: str) -> None:
+        def _stream_mjpeg(
+            self,
+            camera_id: str,
+            preview_profile: str | None = None,
+        ) -> None:
             """Keep one low-latency preview connection open for a camera card."""
-            if not application.add_preview_client(camera_id, 1):
+            subscribed = (
+                application.add_preview_client(camera_id, 1, preview_profile)
+                if preview_profile is not None
+                else application.add_preview_client(camera_id, 1)
+            )
+            if not subscribed:
                 self._send_json(
                     HTTPStatus.NOT_FOUND,
                     {"error": "Camera not found or disabled"},
@@ -199,7 +254,11 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 last_jpeg_sequence: int | None = None
                 last_legacy_jpeg: bytes | None = None
                 while True:
-                    snapshot = application.snapshot_for(camera_id)
+                    snapshot = (
+                        application.snapshot_for(camera_id, preview_profile)
+                        if preview_profile is not None
+                        else application.snapshot_for(camera_id)
+                    )
                     if snapshot is None:
                         return
                     jpeg = snapshot.jpeg
@@ -226,11 +285,29 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
             except CLIENT_DISCONNECT_ERRORS:
                 return
             finally:
-                application.add_preview_client(camera_id, -1)
+                if preview_profile is not None:
+                    application.add_preview_client(camera_id, -1, preview_profile)
+                else:
+                    application.add_preview_client(camera_id, -1)
 
         def _stream_status_events(self) -> None:
             """Stream real-time status updates using Server-Sent Events (SSE)."""
             cookie_header = self.headers.get("Cookie")
+
+            def visible_status(snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+                # Re-evaluate admin privilege for every event. Locking or
+                # expiring the elevated session must downgrade an already-open
+                # SSE connection instead of leaking diagnostic fields until a
+                # browser refresh.
+                return application.project_status(
+                    (
+                        snapshot
+                        if snapshot is not None
+                        else application.status(include_diagnostics=True)
+                    ),
+                    include_diagnostics=application.camera_authorized(cookie_header),
+                )
+
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache, no-transform")
@@ -240,7 +317,7 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
 
             events_queue = application.subscribe_status_events()
             try:
-                initial = application.status()
+                initial = visible_status()
                 payload = json.dumps(initial, ensure_ascii=False, separators=(",", ":"))
                 self.wfile.write(f"event: status\ndata: {payload}\n\n".encode())
                 self.wfile.flush()
@@ -249,7 +326,9 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     if not application.authorized(cookie_header):
                         break
                     try:
-                        status = events_queue.get(timeout=SSE_HEARTBEAT_SECONDS)
+                        status = visible_status(
+                            events_queue.get(timeout=SSE_HEARTBEAT_SECONDS)
+                        )
                         payload = json.dumps(status, ensure_ascii=False, separators=(",", ":"))
                         self.wfile.write(f"event: status\ndata: {payload}\n\n".encode())
                         self.wfile.flush()
@@ -304,6 +383,23 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     LOGIN_PAGE.encode("utf-8"),
                     "text/html; charset=utf-8",
+                    content_security_policy=(
+                        "default-src 'self'; base-uri 'none'; connect-src 'self'; "
+                        "form-action 'self'; frame-ancestors 'none'; img-src 'self'; "
+                        "object-src 'none'; script-src 'self'; style-src 'self'"
+                    ),
+                )
+                return
+            if path == "/history":
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    PUBLIC_HISTORY_PAGE.encode("utf-8"),
+                    "text/html; charset=utf-8",
+                    content_security_policy=(
+                        "default-src 'self'; base-uri 'none'; connect-src 'self'; "
+                        "form-action 'self'; frame-ancestors 'none'; img-src 'self'; "
+                        "object-src 'none'; script-src 'self'; style-src 'self'"
+                    ),
                 )
                 return
             if path == "/":
@@ -314,6 +410,42 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     PAGE.encode("utf-8"),
                     "text/html; charset=utf-8",
+                    content_security_policy=(
+                        "default-src 'self'; base-uri 'none'; connect-src 'self'; "
+                        "form-action 'self'; frame-ancestors 'none'; "
+                        "img-src 'self' blob: data:; object-src 'none'; "
+                        "script-src 'self'; style-src 'self'"
+                    ),
+                )
+                return
+            if path == "/api/public/v1/history-index":
+                self._send_json(HTTPStatus.OK, application.public_history_index())
+                return
+            public_slot_prefix = "/api/public/v1/slots/"
+            public_history_suffix = "/history"
+            if path.startswith(public_slot_prefix) and path.endswith(
+                public_history_suffix
+            ):
+                slot_id = unquote(
+                    path[len(public_slot_prefix) : -len(public_history_suffix)]
+                )
+                query = parse_qs(parsed_url.query)
+                try:
+                    history = application.public_slot_state_history(
+                        slot_id,
+                        limit=int(query.get("limit", ["20"])[0]),
+                        offset=int(query.get("offset", ["0"])[0]),
+                        state=query.get("state", [None])[0],
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, history)
+                return
+            if path == "/api/v1/me":
+                self._send_json(
+                    HTTPStatus.OK,
+                    application.session_identity(self.headers.get("Cookie")),
                 )
                 return
             if path == "/api/config":
@@ -321,7 +453,7 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     self._send_json(
                         HTTPStatus.OK,
                         application.config(
-                            include_camera_sources=self._camera_authorized(),
+                            admin_view=self._camera_authorized(),
                         ),
                     )
                 return
@@ -343,14 +475,19 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/status":
                 if self._require_authorized():
-                    self._send_json(HTTPStatus.OK, application.status())
+                    self._send_json(
+                        HTTPStatus.OK,
+                        application.status(
+                            include_diagnostics=self._camera_authorized(),
+                        ),
+                    )
                 return
             if path == "/api/v1/cameras/health":
                 if self._require_authorized():
                     self._send_json(HTTPStatus.OK, {"cameras": application.camera_health()})
                 return
             if path == "/api/v1/metrics":
-                if self._require_authorized():
+                if self._require_authorized() and self._require_camera_authorized():
                     self._send_json(HTTPStatus.OK, application.metrics())
                 return
             if path == "/api/v1/slots":
@@ -372,6 +509,16 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         limit=int(query.get("limit", ["20"])[0]),
                         offset=int(query.get("offset", ["0"])[0]),
                         state=query.get("state", [None])[0],
+                        start_at=(
+                            float(query["start_at"][0])
+                            if "start_at" in query
+                            else None
+                        ),
+                        end_at=(
+                            float(query["end_at"][0])
+                            if "end_at" in query
+                            else None
+                        ),
                     )
                 except (TypeError, ValueError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -464,7 +611,15 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 if not self._require_authorized():
                     return
                 camera_id = unquote(path[len(prefix) : -len(stream_suffix)])
-                self._stream_mjpeg(camera_id)
+                requested_profile = parse_qs(parsed_url.query).get("quality", [None])[0]
+                preview_profile = (
+                    requested_profile
+                    if requested_profile in PREVIEW_PROFILE_NAMES
+                    else "high"
+                    if requested_profile is not None
+                    else None
+                )
+                self._stream_mjpeg(camera_id, preview_profile)
                 return
             snapshot_suffix = "/snapshot.jpg"
             if path.startswith(prefix) and path.endswith(snapshot_suffix):
@@ -496,10 +651,12 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             try:
+                if not self._require_same_origin_json():
+                    return
                 payload = self._json_body()
                 if path == "/api/auth/login":
                     try:
-                        session_id = application.login(
+                        login_result = application.login_with_role(
                             payload.get("token"),
                             self.client_address[0],
                         )
@@ -509,16 +666,44 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                             {"error": str(exc)},
                         )
                         return
-                    if session_id is None:
+                    if login_result is None:
                         self._send_json(
                             HTTPStatus.UNAUTHORIZED,
                             {"error": "Mã truy cập không đúng"},
                         )
                         return
+                    primary_session_id, admin_session_id, role = login_result
+                    cookie_headers = [
+                        application.cookie_header(primary_session_id),
+                    ]
+                    if admin_session_id is not None:
+                        cookie_headers.append(
+                            application.camera_cookie_header(admin_session_id)
+                        )
+                    else:
+                        # Signing in explicitly as operator must downgrade any
+                        # stale administrator cookie already held by this
+                        # browser. Otherwise the response and effective role
+                        # would disagree until that cookie expired.
+                        application.camera_logout(self.headers.get("Cookie"))
+                        cookie_headers.append(
+                            application.camera_cookie_header("deleted", clear=True)
+                        )
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True},
-                        application.cookie_header(session_id),
+                        {"ok": True, "role": role},
+                        cookies=tuple(cookie_headers),
+                    )
+                    return
+                if path == "/api/auth/logout":
+                    application.logout(self.headers.get("Cookie"))
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "role": "guest"},
+                        cookies=(
+                            application.cookie_header("deleted", clear=True),
+                            application.camera_cookie_header("deleted", clear=True),
+                        ),
                     )
                     return
                 if not self._require_authorized():
@@ -546,21 +731,24 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         return
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True},
-                        application.camera_cookie_header(session_id),
+                        {"ok": True, "role": "admin"},
+                        cookies=(application.camera_cookie_header(session_id),),
                     )
                     return
-                if path == "/api/auth/logout":
-                    application.logout(self.headers.get("Cookie"))
+                if path == "/api/auth/admin/lock":
+                    if not self._require_camera_authorized():
+                        return
+                    application.camera_logout(self.headers.get("Cookie"))
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True},
-                        application.cookie_header("deleted", clear=True),
+                        {"ok": True, "role": "operator"},
+                        cookies=(
+                            application.camera_cookie_header("deleted", clear=True),
+                        ),
                     )
                     return
                 if path == "/api/config":
-                    changes_cameras = "cameras" in payload
-                    if changes_cameras and not self._require_camera_authorized():
+                    if not self._require_camera_authorized():
                         return
                     self._send_json(
                         HTTPStatus.OK,

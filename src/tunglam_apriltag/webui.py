@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import logging
 import os
 import sys
@@ -21,7 +22,24 @@ __all__ = [
     "build_parser",
     "main",
     "make_handler",
+    "webui_access_tokens",
 ]
+
+
+def webui_access_tokens() -> tuple[str, str]:
+    """Load two mandatory, distinct role credentials from the environment."""
+    operator_token = os.environ.get("APRILTAG_WEBUI_TOKEN", "")
+    admin_token = os.environ.get("APRILTAG_CAMERA_ADMIN_TOKEN", "")
+    if not operator_token:
+        raise ValueError("APRILTAG_WEBUI_TOKEN must not be empty")
+    if not admin_token:
+        raise ValueError("APRILTAG_CAMERA_ADMIN_TOKEN must not be empty")
+    if hmac.compare_digest(operator_token, admin_token):
+        raise ValueError(
+            "APRILTAG_CAMERA_ADMIN_TOKEN must be different from "
+            "APRILTAG_WEBUI_TOKEN"
+        )
+    return operator_token, admin_token
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--session-seconds",
         type=int,
         default=1800,
-        help="Session lifetime (minimum: 60)",
+        help="Operator idle timeout and absolute admin lifetime (minimum: 60)",
     )
     parser.add_argument(
         "--log-level",
@@ -66,9 +84,8 @@ def main() -> int:
         level=getattr(logging, args.log_level),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    token = os.environ.get("APRILTAG_WEBUI_TOKEN", "")
-    camera_admin_token = os.environ.get("APRILTAG_CAMERA_ADMIN_TOKEN") or token
     try:
+        token, camera_admin_token = webui_access_tokens()
         application = WebUiApplication(
             args.config,
             token,

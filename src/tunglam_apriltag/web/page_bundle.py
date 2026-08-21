@@ -1,4 +1,4 @@
-"""Load the two static HTML entrypoints for the WebUI."""
+"""Load the package-owned HTML entrypoints for the WebUI."""
 
 from __future__ import annotations
 
@@ -12,3 +12,4 @@ def load_page(name: str) -> str:
 
 PAGE = load_page("app.html")
 LOGIN_PAGE = load_page("login.html")
+PUBLIC_HISTORY_PAGE = load_page("public-history.html")

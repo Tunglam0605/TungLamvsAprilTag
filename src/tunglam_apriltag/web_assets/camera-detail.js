@@ -62,6 +62,7 @@ export class CameraDetail {
     this.debugEnabled = false;
     this.drawDetections = false;
     this.preferenceSaveChain = Promise.resolve();
+    this.lifecycleEpoch = 0;
     // Debug được làm mới liên tục; giữ lựa chọn mở/đóng của người dùng qua mỗi lần render.
     this.openMatcherDetails = new Set();
     this.openRelocationHistory = new Set();
@@ -115,6 +116,7 @@ export class CameraDetail {
   }
 
   open(cameraId) {
+    this.lifecycleEpoch += 1;
     // Mỗi lần mở tăng request ID để bỏ qua response debug muộn của camera trước.
     this.cleanupSelection();
     if (this.cameraId !== cameraId) this.suspendPreview();
@@ -214,6 +216,65 @@ export class CameraDetail {
     this.streams.suspend(this.preview);
   }
 
+  requestContext(cameraId = this.cameraId) {
+    return {epoch: this.lifecycleEpoch, cameraId};
+  }
+
+  isRequestCurrent(context) {
+    return context.epoch === this.lifecycleEpoch && context.cameraId === this.cameraId;
+  }
+
+  isEpochCurrent(epoch) {
+    return epoch === this.lifecycleEpoch;
+  }
+
+  /** Invalidate async editor work when navigation leaves the private page. */
+  deactivate() {
+    this.lifecycleEpoch += 1;
+    this.debugRequestId += 1;
+    this.mode = "idle";
+    this.scanning = false;
+    this.debugLoading = false;
+    this.deleteButton.disabled = false;
+    this.cleanupSelection();
+    this.suspendPreview();
+    this.updateControls();
+  }
+
+  /** Remove administrator-only configuration and diagnostics from memory/DOM. */
+  clearPrivateState() {
+    this.lifecycleEpoch += 1;
+    this.suspendPreview();
+    this.cleanupSelection();
+    this.debugRequestId += 1;
+    this.cameraId = null;
+    this.debugData = null;
+    this.debugLoading = false;
+    this.debugEnabled = false;
+    this.drawDetections = false;
+    this.mode = "idle";
+    this.scanning = false;
+    this.pendingScanDetections = [];
+    this.draftScanDetections = [null];
+    this.savedRois = [this.cloneRoi()];
+    this.draftRois = [this.cloneRoi()];
+    this.savedRoiAssignments = [""];
+    this.draftRoiAssignments = [""];
+    this.openMatcherDetails.clear();
+    this.openRelocationHistory.clear();
+    this.relocationHistoryCache.clear();
+    this.relocationHistoryLoading.clear();
+    this.relocationHistoryVersion = null;
+    this.form.reset();
+    this.deleteButton.disabled = false;
+    this.saveButton.disabled = false;
+    this.debugContent.replaceChildren();
+    this.debugStatus.textContent = "";
+    this.debugPanel.hidden = true;
+    this.notice.textContent = "";
+    this.updateControls();
+  }
+
   pausePreview() {
     this.streams.pause(this.preview);
   }
@@ -260,12 +321,14 @@ export class CameraDetail {
 
   persistDisplayPreferences() {
     const cameraId = this.cameraId;
+    const context = this.requestContext(cameraId);
     const drawDetections = this.drawDetections;
     const debugEnabled = this.debugEnabled;
     if (!cameraId) return;
     this.preferenceSaveChain = this.preferenceSaveChain
       .catch(() => undefined)
       .then(async () => {
+        if (!this.isRequestCurrent(context)) return;
         const config = this.getConfig();
         const cameras = config.cameras.map(camera => camera.id === cameraId
           ? {
@@ -278,10 +341,11 @@ export class CameraDetail {
           method: "POST",
           body: JSON.stringify({cameras}),
         });
+        if (!this.isRequestCurrent(context)) return;
         this.setConfig(saved);
       })
       .catch(error => {
-        if (this.cameraId === cameraId) this.notice.textContent = error.message;
+        if (this.isRequestCurrent(context)) this.notice.textContent = error.message;
       });
   }
 
@@ -293,21 +357,22 @@ export class CameraDetail {
   async refreshDebug() {
     if (!this.cameraId || this.debugPanel.hidden || this.debugLoading) return;
     const cameraId = this.cameraId;
+    const context = this.requestContext(cameraId);
     const requestId = ++this.debugRequestId;
     this.debugLoading = true;
     this.renderDebug();
     try {
       const debug = await this.request(`/api/cameras/${encodeURIComponent(cameraId)}/debug`);
       // Chỉ nhận response còn thuộc đúng camera và vòng request hiện hành.
-      if (this.cameraId === cameraId && requestId === this.debugRequestId) {
+      if (this.isRequestCurrent(context) && requestId === this.debugRequestId) {
         this.debugData = debug;
       }
     } catch (error) {
-      if (this.cameraId === cameraId && requestId === this.debugRequestId) {
+      if (this.isRequestCurrent(context) && requestId === this.debugRequestId) {
         this.debugData = {error: error.message};
       }
     } finally {
-      if (this.cameraId === cameraId && requestId === this.debugRequestId) {
+      if (this.isRequestCurrent(context) && requestId === this.debugRequestId) {
         this.debugLoading = false;
         this.renderDebug();
         this.renderDetectionOverlay();
@@ -639,6 +704,7 @@ export class CameraDetail {
     const existing = this.relocationHistoryCache.get(key);
     if (!append && existing && !existing.error) return;
     const cameraId = this.cameraId;
+    const context = this.requestContext(cameraId);
     this.relocationHistoryLoading.add(key);
     try {
       const offset = append && existing ? existing.events.length : 0;
@@ -651,15 +717,19 @@ export class CameraDetail {
       const page = await this.request(
         `/api/cameras/${encodeURIComponent(cameraId)}/reference-history?${query}`,
       );
-      if (this.cameraId !== cameraId) return;
+      if (!this.isRequestCurrent(context)) return;
       this.relocationHistoryCache.set(key, append && existing
         ? {...page, events: [...existing.events, ...page.events]}
         : page);
     } catch (_error) {
-      if (this.cameraId === cameraId) this.relocationHistoryCache.set(key, {error: true});
+      if (this.isRequestCurrent(context)) {
+        this.relocationHistoryCache.set(key, {error: true});
+      }
     } finally {
-      this.relocationHistoryLoading.delete(key);
-      if (this.cameraId === cameraId) this.renderDebug();
+      if (this.isRequestCurrent(context)) {
+        this.relocationHistoryLoading.delete(key);
+        this.renderDebug();
+      }
     }
   }
 
@@ -922,6 +992,7 @@ export class CameraDetail {
   async save(event) {
     event.preventDefault();
     if (this.mode !== "idle") return;
+    const requestEpoch = this.lifecycleEpoch;
     this.mode = "saving";
     this.notice.textContent = "";
     this.updateControls();
@@ -941,6 +1012,7 @@ export class CameraDetail {
         method: "POST",
         body: JSON.stringify({cameras, slots, schema_version: slots.length ? 2 : config.schema_version}),
       });
+      if (!this.isEpochCurrent(requestEpoch)) return;
       this.setConfig(savedConfig);
       this.cameraId = item.id;
       const saved = savedConfig.cameras.find(camera => camera.id === item.id);
@@ -962,10 +1034,12 @@ export class CameraDetail {
       this.streams.reload(this.preview, item.id);
       if (resumeStream) this.streams.setActive(this.preview, item.id, true);
       await this.refreshStatus();
+      if (!this.isEpochCurrent(requestEpoch)) return;
       this.toast(this.text("cameraSaved"));
       this.mode = "idle";
       this.navigate(`camera/${encodeURIComponent(item.id)}`, {replace: true});
     } catch (error) {
+      if (!this.isEpochCurrent(requestEpoch)) return;
       this.mode = "idle";
       this.notice.textContent = error.message;
       this.updateControls();
@@ -974,36 +1048,39 @@ export class CameraDetail {
 
   async delete() {
     if (!this.cameraId) return;
+    const context = this.requestContext();
+    const cameraId = context.cameraId;
     const confirmed = await this.confirmAction({
       title: this.text("confirmDeleteTitle"),
       message: this.text("confirmDelete"),
       confirmLabel: this.text("confirmDeleteAction"),
       tone: "danger",
     });
-    if (!confirmed) return;
+    if (!confirmed || !this.isRequestCurrent(context)) return;
     this.deleteButton.disabled = true;
     this.notice.textContent = "";
     try {
       const config = this.getConfig();
       const remainingSlots = (config.slots || []).map(slot => ({
         ...slot,
-        views: (slot.views || []).filter(view => view.camera_id !== this.cameraId),
+        views: (slot.views || []).filter(view => view.camera_id !== cameraId),
       }));
       const saved = await this.request("/api/config", {
         method: "POST",
         body: JSON.stringify({
-          cameras: config.cameras.filter(camera => camera.id !== this.cameraId),
+          cameras: config.cameras.filter(camera => camera.id !== cameraId),
           slots: remainingSlots,
         }),
       });
-      this.streams.setActive(this.preview, this.cameraId, false);
+      if (!this.isRequestCurrent(context)) return;
+      this.streams.setActive(this.preview, cameraId, false);
       this.setConfig(saved);
       this.toast(this.text("cameraDeleted"));
       this.navigate("cameras");
     } catch (error) {
-      this.notice.textContent = error.message;
+      if (this.isRequestCurrent(context)) this.notice.textContent = error.message;
     } finally {
-      this.deleteButton.disabled = false;
+      if (this.isRequestCurrent(context)) this.deleteButton.disabled = false;
     }
   }
 
@@ -1089,19 +1166,30 @@ export class CameraDetail {
   async beginSelection() {
     // Chụp một frame tĩnh để việc kéo ROI không giữ stream MJPEG chạy ngầm.
     if (!this.cameraId || this.mode !== "idle") return;
+    const context = this.requestContext();
+    const cameraId = context.cameraId;
+    let pendingSnapshotUrl = null;
     this.mode = "loading";
     this.notice.textContent = this.text("roiLoading");
     this.updateControls();
     try {
       const blob = await this.fetchImage(
-        `/api/cameras/${encodeURIComponent(this.cameraId)}/snapshot.jpg?ts=${Date.now()}`,
+        `/api/cameras/${encodeURIComponent(cameraId)}/snapshot.jpg?ts=${Date.now()}`,
       );
+      if (!this.isRequestCurrent(context)) return;
+      pendingSnapshotUrl = URL.createObjectURL(blob);
+      const image = await this.loadImage(pendingSnapshotUrl);
+      if (!this.isRequestCurrent(context)) {
+        URL.revokeObjectURL(pendingSnapshotUrl);
+        pendingSnapshotUrl = null;
+        return;
+      }
       this.releaseSnapshot();
-      this.snapshotUrl = URL.createObjectURL(blob);
-      const image = await this.loadImage(this.snapshotUrl);
+      this.snapshotUrl = pendingSnapshotUrl;
+      pendingSnapshotUrl = null;
       this.wasStreamActive = this.wasStreamActive
-        || this.streams.isActive(this.preview, this.cameraId);
-      this.streams.setActive(this.preview, this.cameraId, false);
+        || this.streams.isActive(this.preview, cameraId);
+      this.streams.setActive(this.preview, cameraId, false);
       this.roiBeforeSelection = this.draftRois.map(roi => this.cloneRoi(roi));
       this.assignmentsBeforeSelection = [...this.draftRoiAssignments];
       this.scanDetectionsBeforeSelection = [...this.draftScanDetections];
@@ -1125,9 +1213,12 @@ export class CameraDetail {
       this.notice.textContent = "";
       this.updateControls();
     } catch (_error) {
-      this.mode = "idle";
-      this.notice.textContent = this.text("roiSnapshotFailed");
-      this.updateControls();
+      if (pendingSnapshotUrl) URL.revokeObjectURL(pendingSnapshotUrl);
+      if (this.isRequestCurrent(context)) {
+        this.mode = "idle";
+        this.notice.textContent = this.text("roiSnapshotFailed");
+        this.updateControls();
+      }
     }
   }
 
@@ -1530,17 +1621,19 @@ export class CameraDetail {
 
   async scanForTags() {
     if (!this.cameraId || this.scanning) return;
+    const context = this.requestContext();
     if (this.mode === "idle") await this.beginSelection();
-    if (this.mode !== "selecting") return;
+    if (!this.isRequestCurrent(context) || this.mode !== "selecting") return;
     this.scanning = true;
     this.notice.textContent = this.text("scanning");
     this.updateControls();
     try {
       const result = await this.request(
-        `/api/cameras/${encodeURIComponent(this.cameraId)}/scan`,
+        `/api/cameras/${encodeURIComponent(context.cameraId)}/scan`,
         {method: "POST"},
         CAMERA_SCAN_TIMEOUT_MS,
       );
+      if (!this.isRequestCurrent(context)) return;
       const detections = result?.detections || [];
       if (!detections.length) {
         this.notice.textContent = this.text("scanNoTags");
@@ -1569,11 +1662,15 @@ export class CameraDetail {
       }
       this.updateAssignmentEditor();
       this.updateControls();
-    } catch (error) {
-      this.notice.textContent = this.text("scanFailed");
+    } catch (_error) {
+      if (this.isRequestCurrent(context)) {
+        this.notice.textContent = this.text("scanFailed");
+      }
     } finally {
-      this.scanning = false;
-      this.updateControls();
+      if (this.isRequestCurrent(context)) {
+        this.scanning = false;
+        this.updateControls();
+      }
     }
   }
 
@@ -1587,6 +1684,14 @@ export class CameraDetail {
       this.notice.textContent = this.text("roiScanAssignFirst");
       return;
     }
+    const context = this.requestContext();
+    const roi = this.cloneRoi(this.draftRois[index]);
+    const roiSignature = this.roiSignatureOne(roi);
+    const selectionIsCurrent = () => (
+      this.isRequestCurrent(context)
+      && this.draftRoiAssignments[index] === slot.id
+      && this.roiSignatureOne(this.draftRois[index]) === roiSignature
+    );
     this.scanning = true;
     this.notice.textContent = this.text("roiScanningSelected", {
       position: this.slotPosition(slot),
@@ -1594,13 +1699,14 @@ export class CameraDetail {
     this.updateControls();
     try {
       const result = await this.request(
-        `/api/cameras/${encodeURIComponent(this.cameraId)}/scan`,
+        `/api/cameras/${encodeURIComponent(context.cameraId)}/scan`,
         {
           method: "POST",
-          body: JSON.stringify({roi: this.draftRois[index]}),
+          body: JSON.stringify({roi}),
         },
         CAMERA_SCAN_TIMEOUT_MS,
       );
+      if (!selectionIsCurrent()) return;
       const detections = Array.isArray(result?.detections) ? result.detections : [];
       const matching = detections
         .filter(detection => detection.tag_id === slot.tag_id)
@@ -1625,10 +1731,14 @@ export class CameraDetail {
       this.paintCanvas();
       this.updateAssignmentEditor();
     } catch (_error) {
-      this.notice.textContent = this.text("scanFailed");
+      if (this.isRequestCurrent(context)) {
+        this.notice.textContent = this.text("scanFailed");
+      }
     } finally {
-      this.scanning = false;
-      this.updateControls();
+      if (this.isRequestCurrent(context)) {
+        this.scanning = false;
+        this.updateControls();
+      }
     }
   }
 
@@ -1642,30 +1752,39 @@ export class CameraDetail {
       this.notice.textContent = this.text("roiScanAssignFirst");
       return;
     }
+    const context = this.requestContext();
+    const roi = this.cloneRoi(this.draftRois[index]);
+    const roiSignature = this.roiSignatureOne(roi);
+    const selectionIsCurrent = () => (
+      this.isRequestCurrent(context)
+      && this.draftRoiAssignments[index] === slot.id
+      && this.roiSignatureOne(this.draftRois[index]) === roiSignature
+    );
     const confirmed = await this.confirmAction({
       title: this.text("roiManualReferenceTitle"),
       message: this.text("roiManualReferenceConfirm", {position: this.slotPosition(slot)}),
       confirmLabel: this.text("roiManualReferenceAction"),
       tone: "primary",
     });
-    if (!confirmed) return;
+    if (!confirmed || !selectionIsCurrent()) return;
     this.scanning = true;
     this.notice.textContent = this.text("roiManualReferenceCreating");
     this.updateControls();
     try {
       const reference = await this.request(
-        `/api/cameras/${encodeURIComponent(this.cameraId)}/manual-reference`,
+        `/api/cameras/${encodeURIComponent(context.cameraId)}/manual-reference`,
         {
           method: "POST",
           body: JSON.stringify({
             slot_id: slot.id,
             tag_bounds: {
-              ...this.draftRois[index],
-              corners: this.draftRois[index].manual_corners,
+              ...roi,
+              corners: roi.manual_corners,
             },
           }),
         },
       );
+      if (!selectionIsCurrent()) return;
       this.draftRois[index] = this.cloneRoi(reference.roi);
       this.draftScanDetections[index] = {
         family: reference.reference_family,
@@ -1682,10 +1801,12 @@ export class CameraDetail {
       this.paintCanvas();
       this.updateAssignmentEditor();
     } catch (error) {
-      this.notice.textContent = error.message;
+      if (this.isRequestCurrent(context)) this.notice.textContent = error.message;
     } finally {
-      this.scanning = false;
-      this.updateControls();
+      if (this.isRequestCurrent(context)) {
+        this.scanning = false;
+        this.updateControls();
+      }
     }
   }
 

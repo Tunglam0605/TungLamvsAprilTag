@@ -32,7 +32,11 @@ family = "tag36h11"
         """.strip(),
         encoding="utf-8",
     )
-    app = WebUiApplication(config_path, token="admin")
+    app = WebUiApplication(
+        config_path,
+        token="operator-token",
+        camera_admin_token="admin-token",
+    )
     server = WebUiThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     server.closed = False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -61,7 +65,7 @@ def test_sse_endpoint_streams_status_events(
 ) -> None:
     app, port = running_server
     # Create an active session
-    session_id = app.login("admin", "127.0.0.1")
+    session_id = app.login("operator-token", "127.0.0.1")
     assert session_id is not None
     cookie = app.cookie_header(session_id)
 
@@ -121,7 +125,7 @@ def test_sse_emits_browser_visible_heartbeat(
 ) -> None:
     app, port = running_server
     monkeypatch.setattr(web_http, "SSE_HEARTBEAT_SECONDS", 0.01)
-    session_id = app.login("admin", "127.0.0.1")
+    session_id = app.login("operator-token", "127.0.0.1")
     assert session_id is not None
 
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
@@ -150,3 +154,83 @@ def test_sse_emits_browser_visible_heartbeat(
     assert "event: heartbeat\n" in heartbeat_lines
     assert "data: {}\n" in heartbeat_lines
     conn.close()
+
+
+def test_open_admin_sse_downgrades_immediately_after_elevation_is_revoked(
+    running_server: tuple[WebUiApplication, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, port = running_server
+    raw_status = {
+        "version": "test",
+        "cameras": [
+            {
+                "id": "camera-a",
+                "label": "Camera A",
+                "zone": "Kho",
+                "enabled": True,
+                "state": "online",
+                "fps": 15.0,
+                "detector_backend": "native-cpp",
+                "overlay": {
+                    "frame_width": 100,
+                    "frame_height": 100,
+                    "detections": [],
+                },
+            }
+        ],
+        "warehouse": {
+            "rows": 1,
+            "columns": 1,
+            "matrix": [["EMPTY"]],
+            "state_age_s": [[1.0]],
+        },
+    }
+
+    def status(*, include_diagnostics: bool = False):
+        return app.project_status(
+            raw_status,
+            include_diagnostics=include_diagnostics,
+        )
+
+    monkeypatch.setattr(app, "status", status)
+    login = app.login_with_role("admin-token", "127.0.0.1")
+    assert login is not None
+    primary_session, admin_session, role = login
+    assert role == "admin"
+    cookie = "; ".join(
+        (
+            app.cookie_header(primary_session).split(";", 1)[0],
+            app.camera_cookie_header(admin_session).split(";", 1)[0],
+        )
+    )
+
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+    connection.request(
+        "GET",
+        "/api/v1/events/status",
+        headers={"Cookie": cookie},
+    )
+    response = connection.getresponse()
+    assert response.status == HTTPStatus.OK
+
+    initial_payload = _read_status_event(response)
+    assert initial_payload["cameras"][0]["detector_backend"] == "native-cpp"
+
+    app.camera_logout(cookie)
+    app.notify_status_subscribers(raw_status)
+    downgraded_payload = _read_status_event(response)
+    assert "detector_backend" not in downgraded_payload["cameras"][0]
+    connection.close()
+
+
+def _read_status_event(response: http.client.HTTPResponse) -> dict[str, object]:
+    lines: list[str] = []
+    while True:
+        line = response.fp.readline().decode("utf-8")
+        if line in {"\n", "\r\n", ""}:
+            break
+        lines.append(line.rstrip("\r\n"))
+    assert "event: status" in lines
+    data_line = next(line for line in lines if line.startswith("data: "))
+    return json.loads(data_line[6:])

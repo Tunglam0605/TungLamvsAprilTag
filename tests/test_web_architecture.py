@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
+from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE, PUBLIC_HISTORY_PAGE
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "tunglam_apriltag"
 ASSET_ROOT = PACKAGE_ROOT / "web_assets"
@@ -69,7 +69,7 @@ def test_http_adapter_does_not_own_page_markup() -> None:
 
 
 def test_pages_use_only_external_assets_and_event_listeners() -> None:
-    for page in (PAGE, LOGIN_PAGE):
+    for page in (PAGE, LOGIN_PAGE, PUBLIC_HISTORY_PAGE):
         assert "<style" not in page
         assert "onclick=" not in page
         assert "onsubmit=" not in page
@@ -79,11 +79,230 @@ def test_pages_use_only_external_assets_and_event_listeners() -> None:
 
     assert '<script type="module" src="/assets/app.js"></script>' in PAGE
     assert '<script type="module" src="/assets/login.js"></script>' in LOGIN_PAGE
+    assert (
+        '<script type="module" src="/assets/public-history.js"></script>'
+        in PUBLIC_HISTORY_PAGE
+    )
     assert 'id="cameraAccessForm"' in PAGE
     assert 'id="cameraAccessToken" type="password"' in PAGE
     assert 'class="mobile-brand-logo" data-brand-logo' in PAGE
     assert "cameraBackButton" not in PAGE
     assert "autofocus" not in LOGIN_PAGE
+
+
+def test_guest_history_is_a_minimal_read_only_frontend_contract() -> None:
+    script = (ASSET_ROOT / "public-history.js").read_text(encoding="utf-8")
+
+    assert "/api/public/v1/history-index" in script
+    assert "/api/public/v1/slots/" in script
+    assert script.count('requestJson("/api/v1/me")') == 1
+    assert 'method: "GET"' in script
+    assert '"/login?next=%23%2Fwarehouse"' in script
+    assert '"/#/warehouse"' in script
+    assert 'viewState.authenticated ? "openControlCenter" : "managementLogin"' in script
+    assert 'href="/history"' not in LOGIN_PAGE
+    assert "guest-access" not in LOGIN_PAGE
+    for private_resource in (
+        "/api/status",
+        "/api/config",
+        "/api/integration",
+        "EventSource",
+        "stream.mjpg",
+        "snapshot.jpg",
+        "image.jpg",
+        "camera_id",
+        "tag_id",
+        "event?.diagnostics",
+        "event.diagnostics",
+    ):
+        assert private_resource not in script
+
+
+def test_spa_navigation_and_account_menu_follow_server_capabilities() -> None:
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    script = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+
+    assert 'data-nav-group="monitoring"' in page
+    assert 'data-nav-group="system"' in page
+    assert 'data-required-capability="camera.configure"' in page
+    assert 'data-required-capability="integration.write"' in page
+    assert 'data-required-capability="warehouse.write"' in page
+    assert 'data-route="cameras" data-required-capability="camera.configure" hidden' in page
+    assert (
+        'id="warehouseForm" class="panel editor warehouse-settings" '
+        'data-required-capability="warehouse.write" hidden'
+    ) in page
+    assert 'id="accountMenuButton"' in page
+    assert 'aria-haspopup="true"' in page
+    assert 'id="accountElevateButton"' in page
+    assert 'id="accountLockButton"' in page
+    assert 'id="adminAccessCancel"' in page
+
+    assert 'await api("/api/v1/me")' in script
+    assert 'camera: "camera.configure"' in script
+    assert 'integration: "integration.write"' in script
+    assert 'state.identity.capabilities.has(capability)' in script
+    assert 'element.hidden = !hasCapability(element.dataset.requiredCapability)' in script
+    assert 'requestedView === "admin-access"' in script
+    assert '(requiredCapability && !hasCapability(requiredCapability))' in script
+    assert 'state.route === "admin-access" ? "overview" : state.route' in script
+    assert 'event.key === "Escape" && !accountMenu.hidden' in script
+    assert 'api("/api/auth/admin/lock"' in script
+    assert "if (requiredCapabilityForRoute(state.route)) {" in script
+    assert 'navigate("overview", {replace: true});' in script
+    unlock_block = script.split("onUnlocked: async config => {", 1)[1].split(
+        "function setIdentity",
+        1,
+    )[0]
+    assert "await refreshIdentity();" in unlock_block
+    assert "setupEventSource();" in unlock_block
+    assert "function reconcileAdminIdentity()" in script
+    assert 'state.identity.role === "admin"' in script
+    assert "Date.now() - lastIdentityRefreshAt >= 30000" in script
+
+    assert 'cameraAccessTitle: "Mở quyền quản trị hệ thống"' in translations
+    assert "quản trị camera" not in (page + translations).lower()
+
+
+def test_admin_downgrade_invalidates_stale_private_responses_and_events() -> None:
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+    detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    integration = (ASSET_ROOT / "integration.js").read_text(encoding="utf-8")
+    access = (ASSET_ROOT / "camera-access.js").read_text(encoding="utf-8")
+
+    assert "let privilegeGeneration = 0;" in app
+    assert "let statusGeneration = 0;" in app
+    assert "function projectOperatorConfig(config)" in app
+    assert '? config\n    : projectOperatorConfig(config)' in app
+    scrub = app.split("function scrubAdminData()", 1)[1].split(
+        "async function applyOperatorDowngrade",
+        1,
+    )[0]
+    assert "privilegeGeneration += 1;" in scrub
+    assert "statusGeneration += 1;" in scrub
+    assert "closeEventSource();" in scrub
+    assert "detail.clearPrivateState();" in scrub
+    assert "integration.clearPrivateState();" in scrub
+    assert "state.status = {cameras: [], warehouse: {}};" in scrub
+    assert "const requestGeneration = statusGeneration;" in app
+    assert "requestGeneration !== statusGeneration" in app
+    assert "eventGeneration !== statusGeneration || sseSource !== source" in app
+
+    assert "this.lifecycleEpoch = 0;" in detail
+    assert "this.lifecycleEpoch += 1;" in detail
+    assert "requestContext(cameraId = this.cameraId)" in detail
+    assert "isRequestCurrent(context)" in detail
+    assert "isEpochCurrent(epoch)" in detail
+    assert "deactivate()" in detail
+    assert "if (!this.isRequestCurrent(context)) return;" in detail
+    assert "if (!this.isEpochCurrent(requestEpoch)) return;" in detail
+    assert "const cameraId = context.cameraId;" in detail
+
+    assert "this.requestGeneration = 0;" in integration
+    assert "this.requestGeneration += 1;" in integration
+    assert "requestGeneration !== this.requestGeneration" in integration
+
+    assert "this.requestGeneration = 0;" in access
+    assert "this.requestGeneration += 1;" in access
+    assert "await this.discardStaleElevation();" in access
+    assert "requestGeneration !== this.requestGeneration" in access
+
+
+def test_spa_role_labels_and_account_controls_are_fully_translated_and_styled() -> None:
+    translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+
+    role_keys = {
+        "navigationMonitoring",
+        "navigationSystem",
+        "warehouseNavigation",
+        "warehousePageTitle",
+        "warehouseOperatorHint",
+        "warehouseAdminHint",
+        "warehouseReadOnlyNotice",
+        "currentAccess",
+        "roleOperator",
+        "roleOperatorLong",
+        "roleAdmin",
+        "roleAdminLong",
+        "openAdminAccess",
+        "lockAdminAccess",
+        "adminAccessLocked",
+        "adminAccessExpired",
+        "adminAccessLockFailed",
+        "continueMonitoring",
+    }
+    for key in role_keys:
+        assert translations.count(f"    {key}:") == 2, key
+
+    for selector in (
+        ".navigation-group-label",
+        ".topbar-actions",
+        ".account-control",
+        ".account-button",
+        ".account-menu",
+        ".account-menu-action",
+        ".permission-note",
+    ):
+        assert selector in styles, selector
+
+
+def test_operator_warehouse_is_read_only_without_losing_history_selection() -> None:
+    script = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+
+    assert 'state.route === "warehouse-settings" ? "settings" : "monitoring"' in app
+    assert '"warehouse-settings": "warehouse.write"' in app
+    assert "this.readOnly = true;" in script
+    assert "setReadOnly(readOnly)" in script
+    assert "this.form.hidden = this.readOnly" in script
+    assert "input.readOnly = this.readOnly" in script
+    assert 'if (this.readOnly) {' in script
+    assert 'cell.addEventListener("click", () => this.selectSlot(rowNumber, column))' in script
+    assert "this.loadSlotHistory();" in script
+    assert "#view-warehouse.is-read-only .warehouse-table td input" in styles
+    assert "pointer-events: none;" in styles
+
+
+def test_warehouse_monitoring_and_setup_are_separate_routes() -> None:
+    page = PAGE
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+    script = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+
+    assert 'data-route="warehouse"' in page
+    assert (
+        'data-route="warehouse-settings" '
+        'data-required-capability="warehouse.write" hidden'
+    ) in page
+    assert 'id="slotHistoryPanel"' in page
+    assert 'route === "warehouse-settings" ? "settings" : "monitoring"' in app
+    assert 'this.form.hidden = !settingsMode || !canWrite' in script
+    assert "this.historyPanel.hidden = settingsMode" in script
+    assert 'href="/history"' not in page
+
+
+def test_operator_camera_cards_do_not_render_configuration_actions() -> None:
+    streams = (ASSET_ROOT / "camera-stream.js").read_text(encoding="utf-8")
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+
+    assert "canConfigure = () => false" in streams
+    assert "const configurable = this.canConfigure();" in streams
+    assert 'card.dataset.detail !== "true" && configurable' in streams
+    assert 'canConfigure: () => hasCapability("camera.configure")' in app
+
+
+def test_mobile_topbar_compacts_connection_without_hiding_role_access() -> None:
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+
+    mobile = styles.split("@media (max-width: 620px) {", 1)[1]
+    assert ".topbar-actions { grid-column: 2; grid-row: 1;" in mobile
+    assert ".connection-pill { width: 44px; min-width: 44px;" in mobile
+    assert "font-size: 0;" in mobile
+    assert ".account-button { min-width: 44px;" in mobile
+    assert 'indicator.setAttribute("aria-label", indicator.textContent)' in app
 
 
 def test_destructive_confirmations_use_the_centered_branded_dialog() -> None:
@@ -100,7 +319,7 @@ def test_destructive_confirmations_use_the_centered_branded_dialog() -> None:
     assert "await this.confirmAction({" in camera_detail
     assert "confirm(" not in camera_detail
     assert "const remainingSlots = (config.slots || []).map(" in camera_detail
-    assert "view.camera_id !== this.cameraId" in camera_detail
+    assert "view.camera_id !== cameraId" in camera_detail
     assert "slots: remainingSlots" in camera_detail
     assert ".confirmation-dialog::backdrop" in styles
     assert '.confirmation-dialog[data-tone="primary"]' in styles
@@ -262,7 +481,8 @@ def test_manual_roi_can_be_commissioned_without_replacing_the_drawn_region() -> 
 
     assert 'id="roiScanSelected"' in page
     assert "async scanSelectedRoi()" in camera_detail
-    assert "JSON.stringify({roi: this.draftRois[index]})" in camera_detail
+    assert "const roi = this.cloneRoi(this.draftRois[index]);" in camera_detail
+    assert "JSON.stringify({roi})" in camera_detail
     assert "this.draftScanDetections[index] = matching[0]" in camera_detail
     assert "detection.tag_id === slot.tag_id" in camera_detail
     assert "roiScanAssignFirst" in translations
@@ -276,7 +496,7 @@ def test_manual_roi_can_be_commissioned_without_replacing_the_drawn_region() -> 
     assert "this.cornerPoints.length < 4" in camera_detail
     assert "this.orderQuadCorners(this.cornerPoints)" in camera_detail
     assert "manual_corners: corners" in camera_detail
-    assert "corners: this.draftRois[index].manual_corners" in camera_detail
+    assert "corners: roi.manual_corners" in camera_detail
     assert "this.selectedRoiIndex = this.draftRois.length - 1" in camera_detail
     assert "this.draftScanDetections.some(reference => reference !== null)" in camera_detail
 
@@ -392,7 +612,7 @@ def test_webui_contract_supports_fault_and_processing_stale() -> None:
     assert "setActive(host, cameraId, active)" in streams
     assert "host.querySelectorAll(\"[data-camera-id]\")" in streams
     assert "overviewCameras.suspend();" in app
-    assert 'if (viewName !== "camera") detail.suspendPreview();' in app
+    assert 'if (viewName !== "camera") detail.deactivate();' in app
     assert "this.streams.suspend(this.preview);" in detail
     assert "this.streams.pause(this.preview);" in detail
     assert "this.streams.isActive(this.preview, item.id)" in detail
@@ -417,6 +637,20 @@ def test_overview_camera_view_supports_carousel_grid_and_wide_modes() -> None:
     assert 'this.panel.classList.toggle("is-wide", expanded)' in source
     assert ".camera-grid.camera-grid-single" in styles
     assert "#overviewCameraPanel.is-wide" in styles
+
+
+def test_fullscreen_camera_controls_auto_hide_without_blurring_video() -> None:
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+    source = (ASSET_ROOT / "camera-stream.js").read_text(encoding="utf-8")
+
+    assert "const FULLSCREEN_CONTROLS_IDLE_MS = 3000;" in source
+    assert '"pointermove", "pointerdown", "touchstart", "keydown", "focusin"' in source
+    assert 'card.classList.add("fullscreen-controls-hidden")' in source
+    assert ".camera-card.fullscreen-controls-hidden .camera-header" in styles
+    assert ".camera-card.fullscreen-controls-hidden .camera-footer" in styles
+    fullscreen_styles = styles.split("/* Fullscreen mode for individual camera card", 1)[1]
+    fullscreen_styles = fullscreen_styles.split(".camera-frame-fullscreen-btn", 1)[0]
+    assert "backdrop-filter" not in fullscreen_styles
 
 
 def test_warehouse_dimensions_use_family_capacity_instead_of_fixed_fifty() -> None:

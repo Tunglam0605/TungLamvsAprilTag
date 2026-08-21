@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Lịch sử ô kho · AUBOT Vision</title>
+  <link rel="stylesheet" href="/assets/public-history.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skipToContent">Chuyển đến nội dung</a>
+
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="/history" aria-label="AUBOT Vision">
+        <img src="/assets/company-logo.png" width="168" height="48" alt="AUBOT">
+        <span class="brand-copy">
+          <strong>AUBOT Vision</strong>
+          <span data-i18n="brandSubtitle">Lịch sử vận hành công khai</span>
+        </span>
+      </a>
+      <nav class="header-actions" aria-label="Tiện ích trang" data-i18n-aria-label="pageTools">
+        <button id="languageButton" class="icon-button language-button" type="button" aria-label="Switch to English">EN</button>
+        <button id="themeButton" class="icon-button" type="button" aria-label="Bật giao diện sáng">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+          </svg>
+        </button>
+        <a id="publicAccountLink" class="sign-in-link" href="/login">
+          <svg data-guest-account-icon viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+          <svg data-authenticated-account-icon viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="6" height="6"></rect><rect x="14" y="4" width="6" height="6"></rect><rect x="4" y="14" width="6" height="6"></rect><rect x="14" y="14" width="6" height="6"></rect></svg>
+          <span data-i18n="managementLogin">Đăng nhập</span>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <section class="page-intro" aria-labelledby="warehouseTitle">
+      <div>
+        <p class="eyebrow" data-i18n="publicAccess">CHẾ ĐỘ XEM CÔNG KHAI</p>
+        <h1 id="warehouseTitle" data-i18n="loadingWarehouse">Đang tải thông tin kho…</h1>
+        <p data-i18n="pageDescription">Tra cứu các lần thay đổi Trống/Có hàng đã được xác nhận theo từng vị trí kho.</p>
+      </div>
+      <aside class="privacy-note">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.2c0 4.5 3 7.7 7.5 9.8 4.5-2.1 7.5-5.3 7.5-9.8V6L12 3Z"></path><path d="m9 12 2 2 4-4"></path></svg>
+        <p data-i18n="privacyNote">Trang này chỉ hiển thị lịch sử trạng thái đã xác nhận. Dữ liệu trực tiếp, thông số kỹ thuật và cấu hình được bảo vệ bằng đăng nhập.</p>
+      </aside>
+    </section>
+
+    <section class="panel slot-panel" aria-labelledby="slotSelectorTitle">
+      <header class="section-heading">
+        <div>
+          <h2 id="slotSelectorTitle" data-i18n="selectSlot">Chọn vị trí kho</h2>
+          <p data-i18n="selectSlotHint">Chọn một ô để xem lịch sử riêng của vị trí đó.</p>
+        </div>
+        <span id="slotCount" class="count-chip" aria-live="polite"></span>
+      </header>
+      <div id="slotGrid" class="slot-grid" role="group" aria-labelledby="slotSelectorTitle" aria-busy="true">
+        <span class="slot-placeholder"></span>
+        <span class="slot-placeholder"></span>
+        <span class="slot-placeholder"></span>
+        <span class="slot-placeholder"></span>
+      </div>
+      <p id="indexNotice" class="notice" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="panel history-panel" aria-labelledby="historyTitle">
+      <header class="section-heading history-heading">
+        <div>
+          <div class="title-with-badge">
+            <h2 id="historyTitle" tabindex="-1" data-i18n="historyTitle">Lịch sử từng ô kho</h2>
+            <span id="currentSlotBadge" class="slot-badge" hidden></span>
+          </div>
+          <p id="historySummary" data-i18n="chooseSlotPrompt">Hãy chọn một vị trí kho ở phía trên.</p>
+        </div>
+        <button id="refreshButton" class="button secondary" type="button" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5"></path><path d="M4 17v-5h5"></path><path d="M6.1 9a7 7 0 0 1 11.4-2L20 12M4 12l2.5 5a7 7 0 0 0 11.4-2"></path></svg>
+          <span data-i18n="refresh">Làm mới</span>
+        </button>
+      </header>
+
+      <div id="historyList" class="history-list" aria-live="polite" aria-busy="false">
+        <div class="empty-state">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5z"></path><path d="M8 8h8M8 12h8M8 16h5"></path></svg>
+          <p data-i18n="chooseSlotPrompt">Hãy chọn một vị trí kho ở phía trên.</p>
+        </div>
+      </div>
+
+      <nav id="pagination" class="pagination" aria-label="Phân trang lịch sử" data-i18n-aria-label="historyPagination" hidden>
+        <button id="previousButton" class="button secondary" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>
+          <span data-i18n="previousPage">Trang trước</span>
+        </button>
+        <span id="pageIndicator" class="page-indicator" aria-live="polite"></span>
+        <button id="nextButton" class="button secondary" type="button">
+          <span data-i18n="nextPage">Trang sau</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+        </button>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p data-i18n="retentionNotice">Lịch sử được lưu tối đa 7 ngày và có thể được dọn sớm hơn khi đạt giới hạn lưu trữ.</p>
+  </footer>
+
+  <script type="module" src="/assets/public-history.js"></script>
+</body>
+</html>

@@ -5,7 +5,7 @@
  */
 const messages = {
   vi: {
-    description: "Đăng nhập để quản lý hệ thống giám sát kho đa camera.",
+    description: "Dùng mã Vận hành hoặc Quản trị để mở đúng quyền được cấp.",
     token: "Mã truy cập",
     signIn: "Đăng nhập",
     signingIn: "Đang đăng nhập…",
@@ -13,7 +13,7 @@ const messages = {
     switchLanguage: "Switch to English",
   },
   en: {
-    description: "Sign in to manage the multi-camera warehouse monitoring system.",
+    description: "Use an Operations or Administration code to open the assigned access level.",
     token: "Access token",
     signIn: "Sign in",
     signingIn: "Signing in…",
@@ -33,6 +33,7 @@ const STATIC_RETURN_HASHES = new Set([
   "#/overview",
   "#/cameras",
   "#/warehouse",
+  "#/warehouse-settings",
   "#/integration",
   "#/camera/new",
 ]);

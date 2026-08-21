@@ -472,6 +472,73 @@ def test_confirmed_slot_transitions_are_audited_once_with_camera_evidence(
         application.close()
 
 
+def test_public_history_projection_excludes_sensitive_operational_fields(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(_slot_config()),
+    )
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    try:
+        application.slot_history.record(
+            occurred_at=time.time(),
+            slot_id="A01",
+            tag_id=4,
+            state="EMPTY",
+            previous_state="OCCUPIED",
+            camera_id="gate-a",
+            reason="tag_visible_confirmed",
+            evidence_jpeg=b"private-facility-image",
+            diagnostics={"matched_bits": 30, "required_matched_bits": 25},
+        )
+
+        index = application.public_history_index()
+        history = application.public_slot_state_history("A01")
+
+        assert index["slots"] == [{"id": "A01", "row": 1, "column": 1}]
+        event = history["events"][0]
+        assert event == {
+            "occurred_at": event["occurred_at"],
+            "state": "EMPTY",
+            "previous_state": "OCCUPIED",
+            "reason": "confirmed",
+            "has_image": True,
+        }
+        serialized = json.dumps({"index": index, "history": history})
+        for private_field in (
+            "camera_id",
+            "tag_id",
+            "diagnostics",
+            "storage_bytes",
+            "max_storage_bytes",
+            "gate-a",
+            "matched_bits",
+            "tag_visible_confirmed",
+        ):
+            assert private_field not in serialized
+    finally:
+        application.close()
+
+
+def test_public_history_does_not_expose_disabled_slots(tmp_path: pathlib.Path) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["slots"][0]["enabled"] = False
+    save_monitoring_config(
+        config_path,
+        monitoring_config_from_mapping(config),
+    )
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    try:
+        assert application.public_history_index()["slots"] == []
+        with pytest.raises(ValueError, match="Unknown warehouse slot"):
+            application.public_slot_state_history("A01")
+    finally:
+        application.close()
+
+
 def test_history_evidence_uses_a_compact_full_scene_jpeg() -> None:
     manager = CameraMonitorManager(
         monitoring_config_from_mapping({"cameras": [_camera_payload()]})
@@ -764,6 +831,39 @@ def test_preview_encoder_is_async_latest_only_and_keeps_overlay_aligned(
     finally:
         release_first.set()
         release_second.set()
+        worker.stop()
+        worker.join(timeout=1.0)
+
+
+def test_preview_smooth_profile_resizes_only_encoded_web_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encoded = threading.Event()
+    observed: dict[str, object] = {}
+
+    def capture_encode(frame: np.ndarray, quality: int = 80) -> bytes:
+        observed["shape"] = frame.shape
+        observed["quality"] = quality
+        encoded.set()
+        return b"smooth-jpeg"
+
+    monkeypatch.setattr(monitoring, "encode_jpeg", capture_encode)
+    worker = monitoring.CameraWorker(
+        CameraConfig("cam-a", "Camera A", "Kho", "0"),
+        presence_callback=None,
+    )
+    source_frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    worker.add_preview_client(1, "smooth")
+    worker._preview_thread.start()
+    try:
+        worker._queue_preview(source_frame, ())
+        assert encoded.wait(timeout=1.0)
+        snapshot = worker.snapshot("smooth")
+        assert snapshot.jpeg == b"smooth-jpeg"
+        assert observed == {"shape": (720, 1280, 3), "quality": 72}
+        # The source array remains full-resolution for detector/background work.
+        assert source_frame.shape == (1440, 2560, 3)
+    finally:
         worker.stop()
         worker.join(timeout=1.0)
 
@@ -1867,6 +1967,68 @@ class TestWebUi:
         assert body.count(b"jpeg-two") == 1
         assert preview_client_deltas == [1, -1]
 
+    def test_mjpeg_stream_forwards_requested_preview_quality(self) -> None:
+        calls: list[tuple[str, object]] = []
+        snapshots = [
+            CameraSnapshot(
+                b"smooth-jpeg",
+                (),
+                10.0,
+                1.0,
+                "online",
+                None,
+                jpeg_sequence=51,
+            )
+        ]
+
+        class StreamApplication:
+            @staticmethod
+            def authorized(_cookie: str | None) -> bool:
+                return True
+
+            @staticmethod
+            def add_preview_client(
+                _camera_id: str,
+                delta: int,
+                preview_profile: str,
+            ) -> bool:
+                calls.append(("client", (delta, preview_profile)))
+                return True
+
+            @staticmethod
+            def snapshot_for(
+                _camera_id: str,
+                preview_profile: str,
+            ) -> CameraSnapshot | None:
+                calls.append(("snapshot", preview_profile))
+                return snapshots.pop(0) if snapshots else None
+
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(StreamApplication()),  # type: ignore[arg-type]
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urlopen(
+                f"http://127.0.0.1:{server.server_port}"
+                "/api/cameras/cam-a/stream.mjpg?quality=smooth",
+                timeout=3,
+            ) as response:
+                body = response.read()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        assert b"smooth-jpeg" in body
+        assert calls == [
+            ("client", (1, "smooth")),
+            ("snapshot", "smooth"),
+            ("snapshot", "smooth"),
+            ("client", (-1, "smooth")),
+        ]
+
     def test_record_cycle_checks_every_duplicate_detection_within_tag_roi(
         self, tmp_path: pathlib.Path
     ) -> None:
@@ -2578,7 +2740,30 @@ class TestWebUi:
             )
             with urlopen(redacted_config, timeout=3) as response:
                 redacted = json.loads(response.read())
-            assert redacted["cameras"][0]["source"] == ""
+            assert set(redacted) == {
+                "schema_version",
+                "tag_families",
+                "warehouse",
+                "cameras",
+                "slots",
+            }
+            assert set(redacted["cameras"][0]) == {
+                "id",
+                "label",
+                "zone",
+                "resolution_mode",
+                "width",
+                "height",
+                "fps",
+                "enabled",
+            }
+            assert "webui" not in redacted
+            assert "integration" not in redacted
+            assert "source" not in redacted["cameras"][0]
+            assert "roi" not in redacted["cameras"][0]
+            assert "debug_enabled" not in redacted["cameras"][0]
+            for slot in redacted["slots"]:
+                assert all(set(view) == {"camera_id"} for view in slot["views"])
 
             output = Request(
                 f"{base_url}/api/v1/tags/status",
@@ -2698,8 +2883,12 @@ def test_scan_endpoint_requires_camera_admin_and_extracts_id() -> None:
         base_url = f"http://127.0.0.1:{server.server_address[1]}"
         request = Request(
             f"{base_url}/api/cameras/gate-a/scan",
+            data=b"{}",
             method="POST",
-            headers={"Cookie": "cam=1"},
+            headers={
+                "Content-Type": "application/json",
+                "Cookie": "cam=1",
+            },
         )
         with urlopen(request, timeout=5) as response:
             assert response.status == 200

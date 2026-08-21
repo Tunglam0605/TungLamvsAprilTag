@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import hmac
 import json
 import logging
 import math
 import queue
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -43,6 +45,22 @@ from tunglam_apriltag.web.security import CAMERA_ADMIN_COOKIE, SessionStore
 from tunglam_apriltag.web.slot_history import SlotStateHistory
 
 LOGGER = logging.getLogger(__name__)
+
+GUEST_CAPABILITIES = ("public_history.read",)
+OPERATOR_CAPABILITIES = GUEST_CAPABILITIES + (
+    "monitor.read",
+    "video.read",
+    "history.full_read",
+)
+ADMIN_CAPABILITIES = OPERATOR_CAPABILITIES + (
+    "warehouse.write",
+    "camera.configure",
+    "camera.reference",
+    "camera.debug",
+    "integration.read",
+    "integration.write",
+    "admin.lock",
+)
 
 
 def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
@@ -186,16 +204,41 @@ class WebUiApplication:
         # Uptime includes dependency/configuration startup and must not jump
         # when the system clock changes.
         self._started_at = time.monotonic()
-        self.sessions = SessionStore(token, session_seconds)
-        self.camera_admin_sessions = SessionStore(
-            camera_admin_token or token,
-            session_seconds,
-            cookie_name=CAMERA_ADMIN_COOKIE,
-        )
+        if camera_admin_token is None:
+            # Embedded/test callers that omit an admin credential get an
+            # unreachable random elevation secret, never an implicit promotion
+            # of the operator credential. The CLI requires an explicit value.
+            effective_admin_token = secrets.token_urlsafe(32)
+        else:
+            if not camera_admin_token:
+                raise ValueError("APRILTAG_CAMERA_ADMIN_TOKEN must not be empty")
+            if hmac.compare_digest(token, camera_admin_token):
+                raise ValueError(
+                    "APRILTAG_CAMERA_ADMIN_TOKEN must be different from "
+                    "APRILTAG_WEBUI_TOKEN"
+                )
+            effective_admin_token = camera_admin_token
         project_root = (
             self.config_path.parent.parent
             if self.config_path.parent.name.lower() == "config"
             else self.config_path.parent
+        )
+        # The primary sign-in accepts either operational or administrator
+        # credentials. Administrator credentials also receive a separate,
+        # revocable privilege session below.
+        self.sessions = SessionStore(
+            (token, effective_admin_token),
+            session_seconds,
+            storage_path=project_root / "data" / "webui_operator_sessions.json",
+        )
+        self.camera_admin_sessions = SessionStore(
+            effective_admin_token,
+            session_seconds,
+            cookie_name=CAMERA_ADMIN_COOKIE,
+            # Elevated configuration access has an absolute lifetime. Camera
+            # status/SSE traffic must not keep an unattended admin tab
+            # privileged forever.
+            sliding=False,
         )
         self.reference_history = ReferenceRelocationHistory(
             project_root / "data" / "reference-relocations.db"
@@ -297,8 +340,29 @@ class WebUiApplication:
         return self.sessions.authorized(cookie_header)
 
     def login(self, token: Any, client_ip: str) -> str | None:
-        """Exchange a valid primary token for an in-memory session ID."""
+        """Exchange either accepted credential for a primary operator session."""
         return self.sessions.login(token, client_ip)
+
+    def login_with_role(
+        self,
+        token: Any,
+        client_ip: str,
+    ) -> tuple[str, str | None, str] | None:
+        """Sign in once, adding administrator privilege when its token was used."""
+        primary_session_id = self.sessions.login(token, client_ip)
+        if primary_session_id is None:
+            return None
+        if not self.camera_admin_sessions.matches(token):
+            return primary_session_id, None, "operator"
+        try:
+            admin_session_id = self.camera_admin_sessions.login(token, client_ip)
+        except PermissionError:
+            self.sessions.revoke(primary_session_id)
+            raise
+        if admin_session_id is None:
+            self.sessions.revoke(primary_session_id)
+            return None
+        return primary_session_id, admin_session_id, "admin"
 
     def camera_authorized(self, cookie_header: str | None) -> bool:
         """Check the additional camera-administrator session cookie."""
@@ -308,10 +372,35 @@ class WebUiApplication:
         """Exchange the camera-admin token for its separate session ID."""
         return self.camera_admin_sessions.login(token, client_ip)
 
+    def camera_logout(self, cookie_header: str | None) -> None:
+        """Drop administrator privilege while retaining the primary session."""
+        self.camera_admin_sessions.logout(cookie_header)
+
     def logout(self, cookie_header: str | None) -> None:
         """Invalidate both privilege levels represented by the cookie header."""
         self.sessions.logout(cookie_header)
         self.camera_admin_sessions.logout(cookie_header)
+
+    def session_identity(self, cookie_header: str | None) -> dict[str, Any]:
+        """Return the safe role/capability contract for the current request."""
+        authenticated = self.sessions.authorized(cookie_header)
+        if not authenticated:
+            return {
+                "authenticated": False,
+                "role": "guest",
+                "capabilities": list(GUEST_CAPABILITIES),
+            }
+        if self.camera_admin_sessions.authorized(cookie_header):
+            return {
+                "authenticated": True,
+                "role": "admin",
+                "capabilities": list(ADMIN_CAPABILITIES),
+            }
+        return {
+            "authenticated": True,
+            "role": "operator",
+            "capabilities": list(OPERATOR_CAPABILITIES),
+        }
 
     def cookie_header(self, session_id: str, *, clear: bool = False) -> str:
         """Build the primary Set-Cookie value for login or logout."""
@@ -321,21 +410,150 @@ class WebUiApplication:
         """Build the administrator Set-Cookie value for login or logout."""
         return self.camera_admin_sessions.cookie_header(session_id, clear=clear)
 
-    def config(self, *, include_camera_sources: bool = True) -> dict[str, Any]:
-        """Return serializable config, optionally redacting every source URL."""
+    def config(self, *, admin_view: bool = True) -> dict[str, Any]:
+        """Return full admin config or the minimum operator monitoring model."""
         mapping = monitoring_config_to_mapping(self.manager.config)
-        if not include_camera_sources:
-            for camera in mapping["cameras"]:
-                camera["source"] = ""
-        return mapping
+        if admin_view:
+            return mapping
 
-    def status(self) -> dict[str, Any]:
-        """Build the redacted operational snapshot consumed by the overview."""
-        cameras = self.manager.status()
+        # Operator pages need camera labels, stream display geometry, the
+        # warehouse matrix and camera-to-slot assignments. They do not need
+        # RTSP credentials, MQTT destinations, detector tuning, ROI geometry or
+        # bit-reference material. Build an allow-list projection instead of
+        # trying to remember every sensitive key that must be removed.
         return {
+            "schema_version": mapping["schema_version"],
+            "tag_families": mapping["tag_families"],
+            "warehouse": mapping["warehouse"],
+            "cameras": [
+                {
+                    "id": camera["id"],
+                    "label": camera["label"],
+                    "zone": camera["zone"],
+                    "resolution_mode": camera["resolution_mode"],
+                    "width": camera["width"],
+                    "height": camera["height"],
+                    "fps": camera["fps"],
+                    "enabled": camera["enabled"],
+                }
+                for camera in mapping["cameras"]
+            ],
+            "slots": [
+                {
+                    "id": slot["id"],
+                    "row": slot["row"],
+                    "column": slot["column"],
+                    "tag_id": slot["tag_id"],
+                    "enabled": slot["enabled"],
+                    "views": [
+                        {"camera_id": view["camera_id"]}
+                        for view in slot["views"]
+                    ],
+                }
+                for slot in mapping["slots"]
+            ],
+        }
+
+    def status(self, *, include_diagnostics: bool = False) -> dict[str, Any]:
+        """Build a role-appropriate operational snapshot for WebUI clients."""
+        cameras = self.manager.status()
+        status = {
             "version": __version__,
             "cameras": cameras,
             "warehouse": self._warehouse_status(cameras),
+        }
+        return self.project_status(status, include_diagnostics=include_diagnostics)
+
+    @staticmethod
+    def project_status(
+        status: dict[str, Any],
+        *,
+        include_diagnostics: bool,
+    ) -> dict[str, Any]:
+        """Allow-list an operator snapshot while preserving the admin payload."""
+        if include_diagnostics:
+            return status
+
+        safe_cameras: list[dict[str, Any]] = []
+        camera_keys = (
+            "id",
+            "label",
+            "zone",
+            "enabled",
+            "draw_detections",
+            "state",
+            "error",
+            "fps",
+            "source_width",
+            "source_height",
+            "source_resolution",
+            "last_frame_at",
+            "last_processed_frame_at",
+            "reconnect_count",
+            "capture_thread_alive",
+            "processing_thread_alive",
+            "geometry_status",
+            "geometry_alert_slots",
+            "has_frame",
+        )
+        overlay_detection_keys = (
+            "id",
+            "corners_px",
+            "edge_px",
+            "hamming",
+            "visible",
+            "tag_visibility_percent",
+            "confidence_percent",
+        )
+        for camera in status.get("cameras", []):
+            safe_camera = {
+                key: camera[key]
+                for key in camera_keys
+                if key in camera
+            }
+            overlay = camera.get("overlay")
+            if isinstance(overlay, dict):
+                safe_detections = []
+                for detection in overlay.get("detections", []):
+                    if not isinstance(detection, dict):
+                        continue
+                    safe_detection = {
+                        key: detection[key]
+                        for key in overlay_detection_keys
+                        if key in detection
+                    }
+                    geometry = detection.get("geometry")
+                    if isinstance(geometry, dict):
+                        safe_detection["geometry"] = {
+                            key: geometry[key]
+                            for key in ("status", "current_corners")
+                            if key in geometry
+                        }
+                    safe_detections.append(safe_detection)
+                safe_camera["overlay"] = {
+                    "frame_width": overlay.get("frame_width"),
+                    "frame_height": overlay.get("frame_height"),
+                    "detections": safe_detections,
+                }
+            safe_cameras.append(safe_camera)
+
+        warehouse = status.get("warehouse", {})
+        safe_warehouse = {
+            key: warehouse[key]
+            for key in (
+                "generated_at",
+                "rows",
+                "columns",
+                "matrix",
+                "state_age_s",
+                "summary",
+            )
+            if key in warehouse
+        }
+        return {
+            "version": status.get("version"),
+            "cameras": safe_cameras,
+            "warehouse": safe_warehouse,
         }
 
     def subscribe_status_events(self) -> queue.Queue[dict[str, Any]]:
@@ -356,7 +574,11 @@ class WebUiApplication:
             if not self._status_subscribers:
                 return
             subscribers = list(self._status_subscribers)
-        current_status = status if status is not None else self.status()
+        current_status = (
+            status
+            if status is not None
+            else self.status(include_diagnostics=True)
+        )
         for subscriber in subscribers:
             try:
                 if subscriber.full():
@@ -888,6 +1110,8 @@ class WebUiApplication:
         limit: int = 20,
         offset: int = 0,
         state: str | None = None,
+        start_at: float | None = None,
+        end_at: float | None = None,
     ) -> dict[str, Any]:
         """Return bounded EMPTY/OCCUPIED history for one current warehouse slot."""
         with self._warehouse_runtime_lock:
@@ -899,7 +1123,77 @@ class WebUiApplication:
             limit=limit,
             offset=offset,
             state=state,
+            start_at=start_at,
+            end_at=end_at,
         )
+
+    def public_history_index(self) -> dict[str, Any]:
+        """Return the non-sensitive warehouse/slot catalog for guest history."""
+        config = self.manager.config
+        with self._warehouse_runtime_lock:
+            registry = self._warehouse_runtime.registry
+            slots = tuple(slot for slot in registry.slots if slot.enabled)
+        return {
+            "warehouse": {
+                "name": config.warehouse.name,
+                "rows": registry.rows,
+                "columns": registry.columns,
+            },
+            "slots": [
+                {
+                    "id": slot.slot_id,
+                    "row": slot.row,
+                    "column": slot.column,
+                }
+                for slot in slots
+            ],
+        }
+
+    def public_slot_state_history(
+        self,
+        slot_id: str,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        state: str | None = None,
+    ) -> dict[str, Any]:
+        """Project slot history onto the intentionally small guest contract."""
+        with self._warehouse_runtime_lock:
+            public_slot_ids = {
+                slot.slot_id
+                for slot in self._warehouse_runtime.registry.slots
+                if slot.enabled
+            }
+        if slot_id not in public_slot_ids:
+            raise ValueError("Unknown warehouse slot")
+        history = self.slot_history.list_public_events(
+            slot_id,
+            limit=limit,
+            offset=offset,
+            state=state,
+        )
+        return {
+            "slot_id": history["slot_id"],
+            "retention_days": history["retention_days"],
+            "total_count": history["total_count"],
+            "offset": history["offset"],
+            "limit": history["limit"],
+            "has_more": history["has_more"],
+            "events": [
+                {
+                    "occurred_at": event["occurred_at"],
+                    "state": event["state"],
+                    "previous_state": event["previous_state"],
+                    # Keep detector and occupancy-policy details private. The
+                    # authenticated history retains the full technical reason.
+                    "reason": "confirmed",
+                    # Guests can see that stronger evidence exists, but the
+                    # facility image itself remains behind primary login.
+                    "has_image": event["has_image"],
+                }
+                for event in history["events"]
+            ],
+        }
 
     def slot_state_history_image(self, event_id: int) -> bytes | None:
         """Return one authenticated evidence image from the slot-state history."""
@@ -1015,9 +1309,9 @@ class WebUiApplication:
             "reference_status": "PENDING_VERIFICATION",
         }
 
-    def snapshot_for(self, camera_id: str):
+    def snapshot_for(self, camera_id: str, preview_profile: str | None = None):
         """Return the latest immutable worker snapshot for one camera."""
-        return self.manager.snapshot_for(camera_id)
+        return self.manager.snapshot_for(camera_id, preview_profile)
 
     def camera_debug(self, camera_id: str) -> dict[str, object] | None:
         """Return detector geometry only to the camera-management debug surface."""
@@ -1059,9 +1353,14 @@ class WebUiApplication:
             "adaptive_reason": runtime.get("adaptive_reason"),
         }
 
-    def add_preview_client(self, camera_id: str, delta: int) -> bool:
+    def add_preview_client(
+        self,
+        camera_id: str,
+        delta: int,
+        preview_profile: str = "high",
+    ) -> bool:
         """Register or release a browser so JPEG work is demand-driven."""
-        return self.manager.add_preview_client(camera_id, delta)
+        return self.manager.add_preview_client(camera_id, delta, preview_profile)
 
     def slots(self) -> list[dict[str, object]]:
         """Authenticated slot detail view; never includes camera source URLs."""

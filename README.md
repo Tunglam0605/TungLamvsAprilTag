@@ -380,13 +380,24 @@ Hai schema cấu hình kho:
 
 ## WebUI và phân quyền
 
-| Trang | Chức năng |
-| --- | --- |
-| `#/overview` | Tổng quan trạng thái kho, carousel/lưới camera và chế độ rộng. |
-| `#/cameras` | Danh sách, trạng thái và truy cập cấu hình camera. |
-| `#/camera/<id>` | RTSP, ROI, overlay, debug pixel/margin/Hamming/backend. |
-| `#/warehouse` | Tên kho, family, grid và ID. |
-| `#/integration` | Thiết lập MQTT. |
+| Trang | Quyền truy cập | Chức năng |
+| --- | --- | --- |
+| `/history` | Khách, không cần đăng nhập | Tra cứu lịch sử Trống/Có hàng đã xác nhận theo từng ô. |
+| `#/overview` | Vận hành, Quản trị | Tổng quan trạng thái kho, carousel/lưới camera và chế độ rộng. |
+| `#/cameras` | Quản trị | Danh sách, trạng thái và cấu hình camera/ROI. |
+| `#/camera/<id>` | Quản trị | RTSP, ROI, overlay, debug pixel/margin/Hamming/backend. |
+| `#/warehouse` | Vận hành, Quản trị | Vận hành xem trạng thái/lịch sử; Quản trị được sửa ma trận và ID. |
+| `#/integration` | Quản trị | Thiết lập MQTT. |
+
+Trang khách `/history` là một entrypoint và API riêng, không phải bản SPA quản
+trị được che nút bằng CSS. Backend chỉ trả tên kho, danh sách ô, thời điểm,
+trạng thái trước/sau và lý do xác nhận đã khái quát hóa. Trang này không tải
+trạng thái trực tiếp, luồng camera, Tag ID, camera ID, thông số detector, dung
+lượng lưu trữ, cấu hình MQTT hoặc ảnh hiện trường. Nếu một sự kiện có ảnh bằng
+chứng, khách chỉ thấy thông báo cần đăng nhập để xem ảnh.
+Tên kho, mã ô, trạng thái và thời điểm thay đổi chính xác là dữ liệu công khai
+theo thiết kế này; chỉ bật cổng HTTP cho mạng/người dùng đã được phép xem các
+thông tin vận hành đó.
 
 WebUI có tiếng Việt/Anh; theme và chế độ xem camera lưu trong browser.
 Mọi thao tác cần xác nhận dùng modal AUBOT ở giữa màn hình, hỗ trợ
@@ -403,14 +414,31 @@ và danh sách slot đã gỡ các `views` thuộc camera bị xóa. Slot, Tag I
 và ROI của những camera khác được giữ nguyên; registry không bao giờ
 nhận cấu hình có view tham chiếu một camera không còn tồn tại.
 
-### Hai lớp xác thực
+### Các mức truy cập
 
-- `APRILTAG_WEBUI_TOKEN`: đăng nhập WebUI và đọc trạng thái.
-- `APRILTAG_CAMERA_ADMIN_TOKEN`: xem/sửa camera, debug và MQTT. Nếu không đặt,
-  chương trình dùng chung token WebUI.
+- Khách (`guest`): chỉ xem `/history` và contract lịch sử công khai tối thiểu.
+- Vận hành (`operator`): đăng nhập bằng `APRILTAG_WEBUI_TOKEN`, được xem trạng
+  thái, video và lịch sử đầy đủ nhưng hoàn toàn không được ghi cấu hình.
+- Quản trị (`admin`): đăng nhập trực tiếp bằng `APRILTAG_CAMERA_ADMIN_TOKEN` để
+  nhận đồng thời phiên vận hành và quản trị, hoặc nâng quyền từ phiên vận hành
+  qua `/api/auth/camera/login`. Mọi `POST /api/config`, kể cả cấu hình kho, đều
+  yêu cầu quyền này. Hai biến môi trường đều bắt buộc và phải khác nhau; server
+  từ chối khởi động nếu thiếu mã quản trị hoặc hai vai trò dùng chung một mã.
 
-Session mặc định 1.800 giây, tối thiểu 60 giây, sliding expiration và chỉ lưu
-trong RAM. Cookie dùng `HttpOnly`, `SameSite=Strict`; login giới hạn 5 lần sai/IP
+`GET /api/v1/me` là endpoint công khai an toàn để WebUI biết vai trò hiện tại;
+response chỉ có `authenticated`, `role` và danh sách `capabilities`, không chứa
+token hay ID phiên. `POST /api/auth/admin/lock` chỉ khóa quyền quản trị và giữ
+phiên vận hành. `POST /api/auth/logout` vô hiệu hóa và xóa cả hai cookie.
+
+Phiên Vận hành mặc định hết hạn sau 1.800 giây không hoạt động, tối thiểu 60
+giây và được gia hạn khi dashboard còn trao đổi dữ liệu. Danh sách phiên Vận
+hành được ghi nguyên tử vào `data/webui_operator_sessions.json`, vì vậy restart
+WebUI không buộc các dashboard đang hoạt động đăng nhập lại. File chỉ chứa ID
+phiên ngẫu nhiên và thời điểm hết hạn, không chứa mã đăng nhập. Quyền Quản trị
+chỉ nằm trong RAM và có hạn tuyệt đối bằng `--session-seconds` (mặc định 30 phút),
+không được SSE/status tự gia hạn; sau đó WebUI tự hạ về Vận hành trong tối đa 30
+giây. Có thể dùng **Khóa quyền quản trị** sớm hơn khi rời máy. Cookie phiên không
+đặt hạn cố định phía browser, dùng `HttpOnly`, `SameSite=Strict`; login giới hạn 5 lần sai/IP
 trong 5 phút. Server tích hợp là HTTP, không có TLS và cookie không thể đặt
 `Secure`; không mở trực tiếp ra Internet. Qua mạng không tin cậy phải đặt sau
 VPN, SSH tunnel hoặc HTTPS reverse proxy.
@@ -560,10 +588,21 @@ ID vừa phục hồi. Nên bật retain để broker giữ trạng thái cảnh
 ghi `MISALIGNED`; `states/state_bits` vẫn giữ bốn trạng thái occupancy tương
 thích FMS hiện có.
 
-## API nội bộ
+## API WebUI
 
-Các endpoint dưới đây phục vụ WebUI, đều cần session WebUI trừ login. Đây không
-phải public contract cho FMS; FMS phải dùng MQTT.
+Hai endpoint đọc tối thiểu sau phục vụ trang khách và không cần session:
+
+- `GET /api/public/v1/history-index` — tên kho và danh sách ô đang bật.
+- `GET /api/public/v1/slots/{id}/history?limit=20&offset=0` — lịch sử trạng thái
+  đã xác nhận đã loại bỏ camera, Tag ID, chẩn đoán và ảnh hiện trường.
+
+Các endpoint còn lại phục vụ WebUI quản trị và đều cần session WebUI trừ login.
+Đây không phải public contract cho FMS; FMS phải dùng MQTT.
+
+`GET /api/config` trả theo vai trò: Vận hành chỉ nhận nhãn camera, kích thước
+hiển thị, ma trận kho và gán camera–ô; RTSP, MQTT, ROI, bit tham chiếu và tham số
+detector chỉ có trong response Quản trị. `/api/v1/metrics`, cấu hình MQTT,
+debug camera và lịch sử dời tham chiếu cũng yêu cầu quyền Quản trị.
 
 GET:
 

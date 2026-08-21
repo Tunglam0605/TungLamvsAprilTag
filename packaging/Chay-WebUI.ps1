@@ -40,6 +40,9 @@ $cameraAdminToken = Convert-SecureTextToPlainText (Read-Host "Mat khau quan tri 
 if ([string]::IsNullOrWhiteSpace($cameraAdminToken)) {
     throw "Mat khau quan tri camera khong duoc de trong."
 }
+if ($cameraAdminToken -ceq $webUiToken) {
+    throw "Mat khau quan tri he thong phai khac mat khau van hanh."
+}
 
 $env:APRILTAG_WEBUI_TOKEN = $webUiToken
 $env:APRILTAG_CAMERA_ADMIN_TOKEN = $cameraAdminToken

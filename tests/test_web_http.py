@@ -9,7 +9,7 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 
 from tunglam_apriltag.web.http import make_handler
-from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
+from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE, PUBLIC_HISTORY_PAGE
 
 
 class _AuthRoutingApplication:
@@ -103,6 +103,96 @@ def test_assets_remain_public_while_api_remains_unauthorized() -> None:
         thread.join(timeout=2)
 
 
+def test_guest_history_has_a_separate_public_read_only_surface() -> None:
+    class GuestHistoryApplication(_AuthRoutingApplication):
+        def public_history_index(self) -> dict[str, object]:
+            return {
+                "warehouse": {"name": "Kho VP", "rows": 1, "columns": 1},
+                "slots": [{"id": "R01C01", "row": 1, "column": 1}],
+            }
+
+        def public_slot_state_history(
+            self,
+            slot_id: str,
+            *,
+            limit: int,
+            offset: int,
+            state: str | None,
+        ) -> dict[str, object]:
+            if not 0 <= offset <= 10_000:
+                raise ValueError("Offset must be between 0 and 10000")
+            assert (slot_id, limit, offset, state) == ("R01C01", 20, 0, None)
+            return {
+                "slot_id": slot_id,
+                "total_count": 1,
+                "events": [
+                    {
+                        "occurred_at": 1_000.0,
+                        "state": "EMPTY",
+                        "previous_state": "OCCUPIED",
+                        "reason": "confirmed",
+                        "has_image": True,
+                    }
+                ],
+            }
+
+    app = GuestHistoryApplication()
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_handler(app),  # type: ignore[arg-type]
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, headers, body = _get(server.server_port, "/history")
+        assert status == HTTPStatus.OK
+        assert headers["Cache-Control"] == "no-store"
+        assert "default-src 'self'" in headers["Content-Security-Policy"]
+        assert headers["Referrer-Policy"] == "no-referrer"
+        assert "camera=()" in headers["Permissions-Policy"]
+        assert body == PUBLIC_HISTORY_PAGE.encode("utf-8")
+
+        status, _, body = _get(server.server_port, "/assets/public-history.js")
+        assert status == HTTPStatus.OK
+        assert b"/api/public/v1/history-index" in body
+
+        status, _, body = _get(server.server_port, "/assets/public-history.css")
+        assert status == HTTPStatus.OK
+        assert b".history-event" in body
+
+        status, _, body = _get(server.server_port, "/api/public/v1/history-index")
+        assert status == HTTPStatus.OK
+        assert json.loads(body)["slots"][0]["id"] == "R01C01"
+
+        status, _, body = _get(
+            server.server_port,
+            "/api/public/v1/slots/R01C01/history?limit=20&offset=0",
+        )
+        assert status == HTTPStatus.OK
+        event = json.loads(body)["events"][0]
+        assert event["state"] == "EMPTY"
+        assert "camera_id" not in event
+        assert "tag_id" not in event
+        assert "diagnostics" not in event
+        assert "id" not in event
+
+        status, _, body = _get(
+            server.server_port,
+            "/api/public/v1/slots/R01C01/history?offset=9223372036854775808",
+        )
+        assert status == HTTPStatus.BAD_REQUEST
+        assert "Offset must be between" in json.loads(body)["error"]
+
+        # The original evidence-image route remains private even though the
+        # public event indicates that authenticated evidence is available.
+        status, _, _ = _get(server.server_port, "/api/slot-history/7/image.jpg")
+        assert status == HTTPStatus.UNAUTHORIZED
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_relocation_history_and_image_require_camera_admin_access() -> None:
     class HistoryApplication(_AuthRoutingApplication):
         def camera_authorized(self, cookie: str | None) -> bool:
@@ -161,6 +251,49 @@ def test_relocation_history_and_image_require_camera_admin_access() -> None:
         assert status == HTTPStatus.OK
         assert headers["Content-Type"] == "image/jpeg"
         assert body == b"jpeg-evidence"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_authenticated_slot_history_forwards_date_range_filters() -> None:
+    class SlotHistoryApplication(_AuthRoutingApplication):
+        def slot_state_history(
+            self,
+            slot_id: str,
+            *,
+            limit: int,
+            offset: int,
+            state: str | None,
+            start_at: float | None,
+            end_at: float | None,
+        ) -> dict[str, object]:
+            assert (slot_id, limit, offset, state, start_at, end_at) == (
+                "R01C01",
+                20,
+                0,
+                None,
+                100.0,
+                200.0,
+            )
+            return {"total_count": 0, "events": []}
+
+    app = SlotHistoryApplication()
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_handler(app),  # type: ignore[arg-type]
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _, body = _get(
+            server.server_port,
+            "/api/v1/slots/R01C01/history?start_at=100&end_at=200",
+            cookie="webui_session=valid",
+        )
+        assert status == HTTPStatus.OK
+        assert json.loads(body) == {"total_count": 0, "events": []}
     finally:
         server.shutdown()
         server.server_close()

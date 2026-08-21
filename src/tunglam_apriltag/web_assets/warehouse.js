@@ -20,7 +20,13 @@ export class WarehouseView {
     this.request = request;
     this.text = text;
     this.toast = toast;
+    // Fail closed until /api/v1/me explicitly grants warehouse.write.
+    this.readOnly = true;
     this.form = document.getElementById("warehouseForm");
+    this.view = document.getElementById("view-warehouse");
+    this.pageHint = document.getElementById("warehousePageHint");
+    this.pageTitle = document.querySelector("#view-warehouse [data-i18n='warehousePageTitle']");
+    this.readOnlyNotice = document.getElementById("warehouseReadOnlyNotice");
     this.grid = document.getElementById("warehouseGrid");
     this.overviewGrid = document.getElementById("overviewWarehouseGrid");
     this.rows = document.getElementById("warehouseRows");
@@ -35,6 +41,9 @@ export class WarehouseView {
     this.familyLimit = document.getElementById("warehouseFamilyLimit");
     this.gridConstraint = document.getElementById("warehouseGridConstraint");
     this.count = document.getElementById("warehouseCount");
+    this.gridTitle = document.getElementById("warehouseGridTitle");
+    this.gridHint = document.getElementById("warehouseGridHint");
+    this.historyPanel = document.getElementById("slotHistoryPanel");
     this.notice = document.getElementById("warehouseNotice");
     this.saveButton = document.getElementById("warehouseSave");
     this.historySlot = document.getElementById("slotHistorySlot");
@@ -43,6 +52,8 @@ export class WarehouseView {
     this.historyStorage = document.getElementById("slotHistoryStorage");
     this.historyMore = document.getElementById("slotHistoryMore");
     this.historyRefresh = document.getElementById("slotHistoryRefresh");
+    this.historyDate = document.getElementById("slotHistoryDate");
+    this.historyClearDate = document.getElementById("slotHistoryClearDate");
     this.currentBadge = document.getElementById("slotHistoryCurrentBadge");
     this.historyOffset = 0;
     this.historyLoading = false;
@@ -77,9 +88,72 @@ export class WarehouseView {
     if (this.historyRefresh) {
       this.historyRefresh.addEventListener("click", () => this.loadSlotHistory());
     }
+    if (this.historyDate) {
+      this.historyDate.max = this.localDateValue(new Date());
+      this.historyDate.addEventListener("change", () => {
+        this.historyClearDate.disabled = !this.historyDate.value;
+        this.loadSlotHistory();
+      });
+    }
+    if (this.historyClearDate) {
+      this.historyClearDate.addEventListener("click", () => {
+        this.historyDate.value = "";
+        this.historyClearDate.disabled = true;
+        this.loadSlotHistory();
+        this.historyDate.focus({preventScroll: true});
+      });
+    }
     if (this.historyMore) {
       this.historyMore.addEventListener("click", () => this.loadSlotHistory({append: true}));
     }
+  }
+
+  /** Apply capability-based presentation without treating hidden controls as security. */
+  setReadOnly(readOnly) {
+    this.readOnly = Boolean(readOnly);
+    this.form.hidden = this.readOnly;
+    this.form.setAttribute("aria-hidden", String(this.readOnly));
+    this.readOnlyNotice.hidden = !this.readOnly;
+    this.view.classList.toggle("is-read-only", this.readOnly);
+    this.pageHint.dataset.i18n = this.readOnly ? "warehouseOperatorHint" : "warehouseAdminHint";
+    this.pageHint.textContent = this.text(this.pageHint.dataset.i18n);
+    this.grid.querySelectorAll("[data-warehouse-cell]").forEach(input => {
+      input.readOnly = this.readOnly;
+      input.tabIndex = this.readOnly ? -1 : 0;
+      input.setAttribute("aria-readonly", String(this.readOnly));
+    });
+  }
+
+  /** Separate the operational state/history screen from administrator setup. */
+  setMode(mode, canWrite = false) {
+    const settingsMode = mode === "settings";
+    this.readOnly = !settingsMode || !canWrite;
+    this.form.hidden = !settingsMode || !canWrite;
+    this.form.setAttribute("aria-hidden", String(this.form.hidden));
+    this.historyPanel.hidden = settingsMode;
+    this.readOnlyNotice.hidden = true;
+    this.view.classList.toggle("is-read-only", this.readOnly);
+    this.view.classList.toggle("is-monitoring", !settingsMode);
+    this.pageTitle.dataset.i18n = settingsMode
+      ? "warehouseSettingsPageTitle"
+      : "warehousePageTitle";
+    this.pageHint.dataset.i18n = settingsMode
+      ? "warehouseSettingsHint"
+      : "warehouseOperatorHint";
+    this.gridTitle.dataset.i18n = settingsMode
+      ? "warehouseGridTitle"
+      : "warehouseStatusGridTitle";
+    this.gridHint.dataset.i18n = settingsMode
+      ? "warehouseGridHint"
+      : "warehouseStatusGridHint";
+    [this.pageTitle, this.pageHint, this.gridTitle, this.gridHint].forEach(element => {
+      element.textContent = this.text(element.dataset.i18n);
+    });
+    this.grid.querySelectorAll("[data-warehouse-cell]").forEach(input => {
+      input.readOnly = this.readOnly;
+      input.tabIndex = this.readOnly ? -1 : 0;
+      input.setAttribute("aria-readonly", String(this.readOnly));
+    });
   }
 
   renderEditor() {
@@ -407,6 +481,9 @@ export class WarehouseView {
         input.dataset.row = String(rowNumber);
         input.dataset.column = String(column);
         input.value = String(overrides[key] ?? generatedTagId(rowNumber, column));
+        input.readOnly = this.readOnly;
+        input.tabIndex = this.readOnly ? -1 : 0;
+        input.setAttribute("aria-readonly", String(this.readOnly));
         input.setAttribute(
           "aria-label",
           `${this.text("row")} ${rowNumber}, ${this.text("column")} ${column}`,
@@ -422,6 +499,10 @@ export class WarehouseView {
 
   async save(event) {
     event.preventDefault();
+    if (this.readOnly) {
+      this.notice.textContent = this.text("warehouseReadOnlyNotice");
+      return;
+    }
     this.notice.textContent = "";
     this.saveButton.disabled = true;
     this.saveButton.textContent = this.text("warehouseSaving");
@@ -632,6 +713,11 @@ export class WarehouseView {
       const state = this.historyState.value;
       const query = new URLSearchParams({limit: "20", offset: String(offset)});
       if (state) query.set("state", state);
+      const dateRange = this.selectedHistoryDateRange();
+      if (dateRange) {
+        query.set("start_at", String(dateRange.startAt));
+        query.set("end_at", String(dateRange.endAt));
+      }
       const history = await this.request(
         `/api/v1/slots/${encodeURIComponent(slotId)}/history?${query}`,
       );
@@ -639,7 +725,9 @@ export class WarehouseView {
       const cards = history.events.map(event => this.renderHistoryEvent(event));
       if (append) this.historyList.append(...cards);
       else if (cards.length) this.historyList.replaceChildren(...cards);
-      else this.renderHistoryEmpty(this.text("slotHistoryEmpty"));
+      else this.renderHistoryEmpty(this.text(
+        dateRange ? "slotHistoryEmptyForDate" : "slotHistoryEmpty",
+      ));
       this.historyOffset = offset + history.events.length;
       this.historyMore.hidden = !history.has_more;
       this.historyStorage.textContent = this.text("slotHistoryPolicy", {
@@ -656,6 +744,30 @@ export class WarehouseView {
         this.historyMore.disabled = false;
       }
     }
+  }
+
+  localDateValue(date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  selectedHistoryDateRange() {
+    const parts = String(this.historyDate?.value || "").split("-").map(Number);
+    if (parts.length !== 3 || parts.some(value => !Number.isInteger(value))) return null;
+    const [year, month, day] = parts;
+    const start = new Date(year, month - 1, day);
+    if (
+      start.getFullYear() !== year
+      || start.getMonth() !== month - 1
+      || start.getDate() !== day
+    ) return null;
+    const end = new Date(year, month - 1, day + 1);
+    return {
+      startAt: start.getTime() / 1000,
+      endAt: end.getTime() / 1000,
+    };
   }
 
   renderHistoryEvent(event) {

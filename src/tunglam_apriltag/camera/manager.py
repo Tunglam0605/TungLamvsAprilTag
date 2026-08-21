@@ -96,6 +96,30 @@ _JPEG_SEQUENCE = itertools.count(1)
 
 
 @dataclasses.dataclass(frozen=True)
+class PreviewProfile:
+    """One WebUI-only JPEG profile; detector frames are never resized here."""
+
+    maximum_width: int | None
+    quality: int
+    maximum_fps: float | None
+
+
+PREVIEW_PROFILES: dict[str, PreviewProfile] = {
+    "smooth": PreviewProfile(maximum_width=1280, quality=72, maximum_fps=10.0),
+    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=12.0),
+    "original": PreviewProfile(maximum_width=None, quality=82, maximum_fps=None),
+}
+DEFAULT_PREVIEW_PROFILE = "high"
+LEGACY_PREVIEW_PROFILE = "original"
+
+
+def normalize_preview_profile(value: object) -> str:
+    """Return a safe server-side preview profile for untrusted query input."""
+    profile = str(value or "").strip().lower()
+    return profile if profile in PREVIEW_PROFILES else DEFAULT_PREVIEW_PROFILE
+
+
+@dataclasses.dataclass(frozen=True)
 class ReferenceRelocation:
     """One safely confirmed full-frame update for an assigned camera view."""
 
@@ -117,6 +141,18 @@ class _PreviewFrame:
 
     frame: np.ndarray
     epoch: int
+    debug_detections: tuple[dict[str, Any], ...]
+    frame_width: int
+    frame_height: int
+
+
+@dataclasses.dataclass(frozen=True)
+class _PreviewVariant:
+    """Latest encoded WebUI image for one requested quality profile."""
+
+    jpeg: bytes
+    sequence: int
+    published_at: float
     debug_detections: tuple[dict[str, Any], ...]
     frame_width: int
     frame_height: int
@@ -238,6 +274,13 @@ class CameraWorker:
         self._preview_lock = threading.Lock()
         self._preview_ready = threading.Condition(self._preview_lock)
         self._preview_clients = 0
+        self._preview_profile_clients = {
+            profile: 0 for profile in PREVIEW_PROFILES
+        }
+        self._preview_variants: dict[str, _PreviewVariant] = {}
+        self._preview_last_encoded_at = {
+            profile: 0.0 for profile in PREVIEW_PROFILES
+        }
         self._preview_epoch = 0
         self._pending_preview: _PreviewFrame | None = None
         self._performance_lock = threading.Lock()
@@ -325,10 +368,31 @@ class CameraWorker:
             if thread.ident is not None:
                 thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def snapshot(self) -> CameraSnapshot:
-        """Return the latest immutable camera result under the state lock."""
+    def snapshot(self, preview_profile: str | None = None) -> CameraSnapshot:
+        """Return detector state, optionally joined with one preview variant."""
         with self._lock:
-            return self._snapshot
+            snapshot = self._snapshot
+            if preview_profile is None:
+                return snapshot
+            variant = self._preview_variants.get(
+                normalize_preview_profile(preview_profile)
+            )
+            if variant is None:
+                return dataclasses.replace(
+                    snapshot,
+                    jpeg=None,
+                    jpeg_sequence=None,
+                    jpeg_published_at=None,
+                )
+            return dataclasses.replace(
+                snapshot,
+                jpeg=variant.jpeg,
+                jpeg_sequence=variant.sequence,
+                jpeg_published_at=variant.published_at,
+                debug_detections=variant.debug_detections,
+                frame_width=variant.frame_width,
+                frame_height=variant.frame_height,
+            )
 
     def health(self) -> CameraWorkerHealth:
         """Return lifecycle evidence without exposing worker thread objects."""
@@ -457,15 +521,22 @@ class CameraWorker:
                 self._frame_ready.wait(timeout=min(0.25, remaining))
         return None
 
-    def add_preview_client(self, delta: int) -> None:
-        """Enable JPEG work only while at least one browser is watching."""
+    def add_preview_client(self, delta: int, profile: str = LEGACY_PREVIEW_PROFILE) -> None:
+        """Enable only the requested WebUI JPEG profile while it has viewers."""
+        profile = normalize_preview_profile(profile)
         with self._preview_ready:
             previous = self._preview_clients
+            previous_profile = self._preview_profile_clients[profile]
+            self._preview_profile_clients[profile] = max(0, previous_profile + delta)
             self._preview_clients = max(0, self._preview_clients + delta)
+            if previous_profile > 0 and self._preview_profile_clients[profile] == 0:
+                with self._lock:
+                    self._preview_variants.pop(profile, None)
             if previous > 0 and self._preview_clients == 0:
                 self._pending_preview = None
                 self._preview_epoch += 1
                 with self._lock:
+                    self._preview_variants.clear()
                     self._snapshot = dataclasses.replace(
                         self._snapshot,
                         jpeg=None,
@@ -740,40 +811,81 @@ class CameraWorker:
             return preview
 
     def _encode_previews(self) -> None:
-        """Encode only the newest queued ROI and atomically publish its overlay."""
+        """Encode active WebUI profiles without ever blocking detector work."""
         while not self._stop_event.is_set():
             preview = self._next_preview()
             if preview is None:
                 return
-            started_at = time.perf_counter()
-            jpeg = encode_jpeg(preview.frame, quality=82)
-            latency_ms = (time.perf_counter() - started_at) * 1000.0
-            if jpeg is None:
-                continue
             with self._preview_ready:
+                active_profiles = tuple(
+                    profile
+                    for profile, clients in self._preview_profile_clients.items()
+                    if clients > 0
+                )
+            total_latency_ms = 0.0
+            for profile_name in active_profiles:
+                profile = PREVIEW_PROFILES[profile_name]
+                now = time.perf_counter()
                 if (
-                    self._stop_event.is_set()
-                    or self._preview_clients <= 0
-                    or preview.epoch != self._preview_epoch
+                    profile.maximum_fps is not None
+                    and now - self._preview_last_encoded_at[profile_name]
+                    < 1.0 / profile.maximum_fps
                 ):
                     continue
-                with self._lock:
-                    self._snapshot = dataclasses.replace(
-                        self._snapshot,
+                image = preview.frame
+                if profile.maximum_width is not None and image.shape[1] > profile.maximum_width:
+                    scale = profile.maximum_width / image.shape[1]
+                    image = cv2.resize(
+                        image,
+                        (
+                            profile.maximum_width,
+                            max(1, round(image.shape[0] * scale)),
+                        ),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                started_at = time.perf_counter()
+                jpeg = encode_jpeg(image, quality=profile.quality)
+                encoded_at = time.perf_counter()
+                total_latency_ms += (encoded_at - started_at) * 1000.0
+                if jpeg is None:
+                    continue
+                with self._preview_ready:
+                    if (
+                        self._stop_event.is_set()
+                        or self._preview_profile_clients[profile_name] <= 0
+                        or preview.epoch != self._preview_epoch
+                    ):
+                        continue
+                    variant = _PreviewVariant(
                         jpeg=jpeg,
-                        jpeg_sequence=next(_JPEG_SEQUENCE),
-                        jpeg_published_at=time.time(),
+                        sequence=next(_JPEG_SEQUENCE),
+                        published_at=time.time(),
                         debug_detections=preview.debug_detections,
                         frame_width=preview.frame_width,
                         frame_height=preview.frame_height,
                     )
-                self._record_jpeg_latency(latency_ms)
+                    self._preview_last_encoded_at[profile_name] = encoded_at
+                with self._lock:
+                    self._preview_variants[profile_name] = variant
+                    self._snapshot = dataclasses.replace(
+                        self._snapshot,
+                        jpeg=variant.jpeg,
+                        jpeg_sequence=variant.sequence,
+                        jpeg_published_at=variant.published_at,
+                        debug_detections=variant.debug_detections,
+                        frame_width=variant.frame_width,
+                        frame_height=variant.frame_height,
+                    )
+            if total_latency_ms > 0.0:
+                self._record_jpeg_latency(total_latency_ms)
 
     def _invalidate_preview(self) -> None:
         """Discard queued/in-flight output after a stream or processing failure."""
         with self._preview_ready:
             self._pending_preview = None
             self._preview_epoch += 1
+            with self._lock:
+                self._preview_variants.clear()
             self._preview_ready.notify_all()
 
     def _begin_connection(self) -> int:
@@ -1997,6 +2109,7 @@ class CameraMonitorManager:
         # them to the newly created worker instead of leaving its JPEG output
         # disabled until the user refreshes the page.
         self._preview_clients: dict[str, int] = {}
+        self._preview_profile_clients: dict[str, dict[str, int]] = {}
         self._reference_rescan_status: dict[str, dict[str, Any]] = {}
         self._performance_controller = AdaptivePerformanceController(
             maximum_threads_per_camera=4,
@@ -2035,9 +2148,16 @@ class CameraMonitorManager:
                     )
                     self._workers[camera.camera_id] = worker
                     created_workers.append(worker)
-                    preview_clients = self._preview_clients.get(camera.camera_id, 0)
-                    if preview_clients:
-                        worker.add_preview_client(preview_clients)
+                    for profile, preview_clients in self._preview_profile_clients.get(
+                        camera.camera_id,
+                        {},
+                    ).items():
+                        if preview_clients:
+                            self._update_worker_preview_clients(
+                                worker,
+                                preview_clients,
+                                profile,
+                            )
             for worker in created_workers:
                 worker.start()
             if self._supervisor_thread is None:
@@ -2092,6 +2212,15 @@ class CameraMonitorManager:
                 camera_id: count
                 for camera_id, count in self._preview_clients.items()
                 if camera_id in enabled_cameras and count > 0
+            }
+            self._preview_profile_clients = {
+                camera_id: {
+                    profile: count
+                    for profile, count in profiles.items()
+                    if count > 0
+                }
+                for camera_id, profiles in self._preview_profile_clients.items()
+                if camera_id in enabled_cameras
             }
         for worker in workers_to_stop:
             worker.stop()
@@ -2382,9 +2511,16 @@ class CameraMonitorManager:
             )
             # A stream handler can disconnect while the old worker is stopping.
             # Read the manager-owned count only when attaching the replacement.
-            preview_clients = self._preview_clients.get(camera_id, 0)
-            if preview_clients:
-                replacement.add_preview_client(preview_clients)
+            for profile, preview_clients in self._preview_profile_clients.get(
+                camera_id,
+                {},
+            ).items():
+                if preview_clients:
+                    self._update_worker_preview_clients(
+                        replacement,
+                        preview_clients,
+                        profile,
+                    )
             self._workers[camera_id] = replacement
             # Keep attach and start atomic with respect to replace_config/close.
             replacement.start()
@@ -2604,11 +2740,15 @@ class CameraMonitorManager:
                 "last_update_count": max(0, int(update_count)),
             }
 
-    def snapshot_for(self, camera_id: str) -> CameraSnapshot | None:
+    def snapshot_for(
+        self,
+        camera_id: str,
+        preview_profile: str | None = None,
+    ) -> CameraSnapshot | None:
         """Return the latest immutable frame state for a camera stream client."""
         with self._lock:
             worker = self._workers.get(camera_id)
-        return worker.snapshot() if worker is not None else None
+        return worker.snapshot(preview_profile) if worker is not None else None
 
     def scan_camera(
         self,
@@ -2692,8 +2832,26 @@ class CameraMonitorManager:
         finally:
             _close_detector(detector)
 
-    def add_preview_client(self, camera_id: str, delta: int) -> bool:
+    @staticmethod
+    def _update_worker_preview_clients(
+        worker: CameraWorker,
+        delta: int,
+        profile: str,
+    ) -> None:
+        """Keep legacy workers compatible with the default preview profile."""
+        if profile == LEGACY_PREVIEW_PROFILE:
+            worker.add_preview_client(delta)
+        else:
+            worker.add_preview_client(delta, profile)
+
+    def add_preview_client(
+        self,
+        camera_id: str,
+        delta: int,
+        profile: str = LEGACY_PREVIEW_PROFILE,
+    ) -> bool:
         """Update demand-driven JPEG subscribers for one configured camera."""
+        profile = normalize_preview_profile(profile)
         with self._lock:
             worker = self._workers.get(camera_id)
             current = self._preview_clients.get(camera_id, 0)
@@ -2707,6 +2865,14 @@ class CameraMonitorManager:
                 self._preview_clients[camera_id] = count
             else:
                 self._preview_clients.pop(camera_id, None)
+            profiles = self._preview_profile_clients.setdefault(camera_id, {})
+            profile_count = max(0, profiles.get(profile, 0) + delta)
+            if profile_count:
+                profiles[profile] = profile_count
+            else:
+                profiles.pop(profile, None)
+            if not profiles:
+                self._preview_profile_clients.pop(camera_id, None)
         if worker is not None:
-            worker.add_preview_client(delta)
+            self._update_worker_preview_clients(worker, delta, profile)
         return True

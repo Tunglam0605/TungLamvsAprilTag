@@ -34,6 +34,7 @@ export class OutputIntegration {
     this.saveButton = document.getElementById("integrationSave");
     this.loading = false;
     this.lastStatus = {};
+    this.requestGeneration = 0;
 
     this.enabled.addEventListener("change", () => this.updateRequirements());
     this.companyId.addEventListener("input", () => this.updateTopicPreview());
@@ -46,17 +47,44 @@ export class OutputIntegration {
   async open() {
     // Chặn hai lần nạp khi người dùng điều hướng hoặc bấm nhanh liên tiếp.
     if (this.loading) return;
+    const requestGeneration = this.requestGeneration;
     this.loading = true;
     this.notice.textContent = "";
     try {
       const payload = await this.request("/api/integration");
+      if (requestGeneration !== this.requestGeneration) return;
       this.fill(payload.integration || {});
       this.renderStatus(payload.status || {});
     } catch (error) {
-      this.notice.textContent = error.message || this.text("requestFailed");
+      if (requestGeneration === this.requestGeneration) {
+        this.notice.textContent = error.message || this.text("requestFailed");
+      }
     } finally {
-      this.loading = false;
+      if (requestGeneration === this.requestGeneration) this.loading = false;
     }
+  }
+
+  /** Clear broker/account details immediately when administrator access ends. */
+  clearPrivateState() {
+    this.requestGeneration += 1;
+    this.form.reset();
+    this.companyId.value = "";
+    this.siteId.value = "";
+    this.warehouseId.value = "";
+    this.warehouseName.textContent = "-";
+    this.mqttHost.value = "";
+    this.mqttUsername.value = "";
+    this.mqttPassword.value = "";
+    this.mqttClientId.value = "";
+    this.mqttJsonTopic.textContent = "";
+    this.mqttBitsTopic.textContent = "";
+    this.mqttAlertsTopic.textContent = "";
+    this.notice.textContent = "";
+    this.status.textContent = "";
+    this.lastStatus = {};
+    this.loading = false;
+    this.saveButton.disabled = false;
+    this.updateRequirements();
   }
 
   fill(config) {
@@ -101,6 +129,7 @@ export class OutputIntegration {
 
   async save(event) {
     event.preventDefault();
+    const requestGeneration = this.requestGeneration;
     this.notice.textContent = "";
     this.saveButton.disabled = true;
     try {
@@ -128,13 +157,18 @@ export class OutputIntegration {
         method: "POST",
         body: JSON.stringify(body),
       });
+      if (requestGeneration !== this.requestGeneration) return;
       this.fill(saved.integration || body.integration);
       this.renderStatus(saved.status || {});
       this.toast(this.text("integrationSaved"));
     } catch (error) {
-      this.notice.textContent = error.message || this.text("requestFailed");
+      if (requestGeneration === this.requestGeneration) {
+        this.notice.textContent = error.message || this.text("requestFailed");
+      }
     } finally {
-      this.saveButton.disabled = false;
+      if (requestGeneration === this.requestGeneration) {
+        this.saveButton.disabled = false;
+      }
     }
   }
 

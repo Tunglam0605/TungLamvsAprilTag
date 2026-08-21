@@ -17,19 +17,25 @@
       </div>
 
       <nav id="mainNavigation" class="navigation" aria-label="Điều hướng chính">
+        <span class="navigation-group-label" data-nav-group="monitoring" data-i18n="navigationMonitoring">GIÁM SÁT</span>
         <button type="button" data-route="overview">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
           <span data-i18n="overview">Tổng quan</span>
         </button>
-        <button type="button" data-route="cameras">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="14" height="12" rx="2"/><path d="m17 10 4-2v8l-4-2"/></svg>
-          <span data-i18n="cameras">Quản lý camera</span>
-        </button>
         <button type="button" data-route="warehouse">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V7l9-4 9 4v14"/><path d="m3 7 9 4 9-4M7 9v12m5-10v10m5-12v12"/></svg>
-          <span data-i18n="warehouse">Quản lý kho</span>
+          <span data-i18n="warehouseNavigation">Trạng thái &amp; lịch sử kho</span>
         </button>
-        <button type="button" data-route="integration">
+        <span class="navigation-group-label" data-nav-group="system" data-i18n="navigationSystem" hidden>THIẾT LẬP HỆ THỐNG</span>
+        <button type="button" data-route="warehouse-settings" data-required-capability="warehouse.write" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V7l9-4 9 4v14"/><path d="m3 7 9 4 9-4M8 21v-7h8v7"/><path d="M18 3v4M16 5h4"/></svg>
+          <span data-i18n="warehouseSettingsNavigation">Thiết lập kho</span>
+        </button>
+        <button type="button" data-route="cameras" data-required-capability="camera.configure" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="14" height="12" rx="2"/><path d="m17 10 4-2v8l-4-2"/></svg>
+          <span data-i18n="cameras">Camera &amp; ROI</span>
+        </button>
+        <button type="button" data-route="integration" data-required-capability="integration.write" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8m-6-3 3 3-3 3"/><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2"/></svg>
           <span data-i18n="integration">MQTT</span>
         </button>
@@ -53,8 +59,35 @@
           <h1 id="pageTitle" data-i18n="title">Trung tâm giám sát kho</h1>
           <p id="pageDescription" data-i18n="description">Luồng trực tiếp, AprilTag và trạng thái thiết bị.</p>
         </div>
-        <div class="connection">
-          <span id="connectionState" class="connection-pill connecting">Đang kết nối</span>
+        <div class="topbar-actions">
+          <div class="connection">
+            <span id="connectionState" class="connection-pill connecting">Đang kết nối</span>
+          </div>
+          <div id="accountControl" class="account-control">
+            <button id="accountMenuButton" class="account-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.2c0 4.5 3 7.7 7.5 9.8 4.5-2.1 7.5-5.3 7.5-9.8V6L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span id="accountRoleLabel" data-i18n="roleOperator">Vận hành</span>
+              <svg class="account-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div id="accountMenu" class="account-menu" hidden>
+              <div class="account-menu-heading">
+                <span data-i18n="currentAccess">Quyền hiện tại</span>
+                <strong id="accountMenuRole" data-i18n="roleOperatorLong">Vận hành · Giám sát</strong>
+              </div>
+              <button id="accountElevateButton" class="account-menu-action" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                <span data-i18n="openAdminAccess">Mở quyền quản trị</span>
+              </button>
+              <button id="accountLockButton" class="account-menu-action" type="button" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/></svg>
+                <span data-i18n="lockAdminAccess">Khóa quyền quản trị</span>
+              </button>
+              <button class="account-menu-action danger-text" data-logout-button type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h5M14 8l4 4-4 4m4-4H9"/></svg>
+                <span data-i18n="logout">Đăng xuất</span>
+              </button>
+            </div>
+          </div>
         </div>
         <div class="mobile-account-tools">
           <button class="icon-button text-button" data-language-button type="button" aria-label="Switch to English">EN</button>
@@ -82,6 +115,15 @@
             <div class="section-heading">
               <div><h2 data-i18n="live">Camera giám sát</h2><p data-i18n="liveHint">Chỉ mở hình ảnh khi cần xem; tác vụ nhận diện vẫn chạy nền.</p></div>
               <div class="camera-view-actions">
+                <label class="preview-quality-control" for="overviewPreviewQuality">
+                  <span data-i18n="previewQuality">Chất lượng xem</span>
+                  <select id="overviewPreviewQuality" data-preview-quality-select data-i18n-title="previewQualityHint">
+                    <option value="auto" data-i18n="previewQualityAuto">Tự động</option>
+                    <option value="smooth" data-i18n="previewQualitySmooth">Mượt</option>
+                    <option value="high" data-i18n="previewQualityHigh">Chất lượng cao</option>
+                    <option value="original" data-i18n="previewQualityOriginal">Gốc</option>
+                  </select>
+                </label>
                 <div id="cameraLayoutControl" class="segmented-control camera-layout-control" role="group" data-i18n-aria-label="cameraDisplayMode">
                   <button class="icon-button" type="button" data-camera-layout="single" aria-pressed="false" data-i18n-aria-label="singleCameraView" data-i18n-title="singleCameraView">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8m-8 4h8m-8 4h5"/></svg>
@@ -123,14 +165,15 @@
             <div class="camera-access-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2"/></svg>
             </div>
-            <h2 id="cameraAccessTitle" data-i18n="cameraAccessTitle">Đăng nhập quản trị camera</h2>
-            <p data-i18n="cameraAccessHint">Nhập mã quản trị để xem và thay đổi cấu hình camera.</p>
+            <h2 id="cameraAccessTitle" data-i18n="cameraAccessTitle">Mở quyền quản trị hệ thống</h2>
+            <p data-i18n="cameraAccessHint">Nhập mã quản trị để cấu hình camera, kho và MQTT.</p>
             <form id="cameraAccessForm">
               <div class="field">
-                <label for="cameraAccessToken" data-i18n="cameraAccessToken">Mã quản trị camera</label>
+                <label for="cameraAccessToken" data-i18n="cameraAccessToken">Mã quản trị hệ thống</label>
                 <input id="cameraAccessToken" type="password" autocomplete="current-password" required>
               </div>
-              <button id="cameraAccessSubmit" class="button primary full-width" type="submit" data-i18n="cameraAccessSignIn">Mở quản lý camera</button>
+              <button id="cameraAccessSubmit" class="button primary full-width" type="submit" data-i18n="cameraAccessSignIn">Mở quyền quản trị</button>
+              <button id="adminAccessCancel" class="button secondary full-width admin-access-cancel" type="button" data-i18n="continueMonitoring">Tiếp tục giám sát</button>
               <p id="cameraAccessNotice" class="form-notice" role="alert" aria-live="polite"></p>
             </form>
           </article>
@@ -146,10 +189,14 @@
 
         <section id="view-warehouse" class="view" data-view="warehouse" hidden>
           <div class="section-heading">
-            <div><h2><span data-i18n="warehouse">Quản lý kho</span><span id="warehouseDisplayName"></span></h2><p data-i18n="warehouseHint">Tạo ma trận vị trí và hiệu chỉnh mã dán thực tế tại từng ô.</p></div>
+            <div><h2><span data-i18n="warehousePageTitle">Trạng thái và lịch sử kho</span><span id="warehouseDisplayName"></span></h2><p id="warehousePageHint" data-i18n="warehouseOperatorHint">Chọn từng ô để xem trạng thái, lịch sử và ảnh bằng chứng.</p></div>
           </div>
+          <aside id="warehouseReadOnlyNotice" class="permission-note" hidden aria-hidden="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.2c0 4.5 3 7.7 7.5 9.8 4.5-2.1 7.5-5.3 7.5-9.8V6L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span data-i18n="warehouseReadOnlyNotice">Chế độ Vận hành: có thể xem lịch sử và bằng chứng; cấu hình kho chỉ dành cho Quản trị.</span>
+          </aside>
           <div class="warehouse-layout">
-            <form id="warehouseForm" class="panel editor warehouse-settings">
+            <form id="warehouseForm" class="panel editor warehouse-settings" data-required-capability="warehouse.write" hidden>
               <div class="warehouse-settings-heading">
                 <h3 data-i18n="warehouseSetup">Thiết lập ma trận</h3>
               </div>
@@ -183,12 +230,12 @@
             </form>
             <article class="panel warehouse-board">
               <div class="section-heading compact">
-                <div><h3 data-i18n="warehouseGridTitle">Bảng vị trí</h3><p data-i18n="warehouseGridHint">Có thể sửa mã từng ô khi AprilTag bị dán sai vị trí.</p></div>
+                <div><h3 id="warehouseGridTitle" data-i18n="warehouseStatusGridTitle">Trạng thái từng vị trí</h3><p id="warehouseGridHint" data-i18n="warehouseStatusGridHint">Chọn một ô để xem lịch sử và ảnh bằng chứng bên dưới.</p></div>
                 <span id="warehouseCount" class="count-chip">0</span>
               </div>
               <div id="warehouseGrid" class="table-scroll"></div>
             </article>
-            <article class="panel slot-history-panel" aria-labelledby="slotHistoryTitle">
+            <article id="slotHistoryPanel" class="panel slot-history-panel" aria-labelledby="slotHistoryTitle">
               <div class="section-heading compact slot-history-heading">
                 <div class="slot-history-heading-main">
                   <div class="slot-history-title-row">
@@ -198,6 +245,13 @@
                   <p data-i18n="slotHistoryHint">Chỉ ghi các lần chuyển Trống/Có hàng đã được xác nhận, kèm ảnh tại thời điểm thay đổi.</p>
                 </div>
                 <div class="slot-history-heading-actions">
+                  <div class="slot-history-date-filter">
+                    <label for="slotHistoryDate">
+                      <span data-i18n="slotHistoryDate">Ngày</span>
+                      <input id="slotHistoryDate" type="date" data-i18n-aria-label="slotHistoryDate">
+                    </label>
+                    <button id="slotHistoryClearDate" class="button secondary" type="button" data-i18n="slotHistoryClearDate" disabled>Xóa lọc</button>
+                  </div>
                   <span id="slotHistoryStorage" class="slot-history-storage" aria-live="polite"></span>
                   <button id="slotHistoryRefresh" class="button secondary" type="button" data-i18n="refresh">Làm mới</button>
                 </div>
@@ -268,6 +322,18 @@
 
           <div id="cameraDetailLayout" class="camera-detail-layout">
             <article id="detailPreviewPanel" class="panel detail-preview-panel">
+              <div class="detail-preview-toolbar">
+                <label class="preview-quality-control" for="detailPreviewQuality">
+                  <span data-i18n="previewQuality">Chất lượng xem</span>
+                  <select id="detailPreviewQuality" data-preview-quality-select data-i18n-title="previewQualityHint">
+                    <option value="auto" data-i18n="previewQualityAuto">Tự động</option>
+                    <option value="smooth" data-i18n="previewQualitySmooth">Mượt</option>
+                    <option value="high" data-i18n="previewQualityHigh">Chất lượng cao</option>
+                    <option value="original" data-i18n="previewQualityOriginal">Gốc</option>
+                  </select>
+                </label>
+                <small data-i18n="previewQualityHint">Chỉ thay đổi hình ảnh xem trên WebUI, không ảnh hưởng nhận diện.</small>
+              </div>
               <div id="detailPreview"></div>
             </article>
 
