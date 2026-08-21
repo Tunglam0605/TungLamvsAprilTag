@@ -918,6 +918,13 @@ sang `web/output_projection.py` nhưng giữ nguyên các phương thức tươn
 chi tiết camera và `app.css` tiếp tục được tách theo ranh giới trách nhiệm; mỗi
 checkpoint phải giữ nguyên API và chạy toàn bộ regression test.
 
+Trên Linux, camera RTSP đã commissioning ở chế độ `bit_match` dùng luồng nhận
+diện GRAY8 trực tiếp từ FFmpeg để giảm 66,7% raw pipe. Preview màu mở bằng luồng
+độc lập chỉ khi có người xem; không có WebUI thì không phát sinh decode BGR cho
+preview. Có thể rollback tức thời bằng biến môi trường
+`APRILTAG_RECOGNITION_TRANSPORT=bgr24`. Số liệu và quy trình kiểm chứng nằm tại
+[`docs/stage7-native-image-pipeline.md`](docs/stage7-native-image-pipeline.md).
+
 ## Checklist triển khai
 
 - [ ] Chốt IP, subnet, gateway/VPN và tuyến từ PC đến từng camera/broker.

@@ -89,8 +89,10 @@ def runtime_state(
     return "online"
 
 
-def _fingerprint(frame_bgr: np.ndarray) -> np.ndarray:
-    thumbnail = cv2.resize(frame_bgr, (32, 18), interpolation=cv2.INTER_AREA)
+def _fingerprint(frame: np.ndarray) -> np.ndarray:
+    thumbnail = cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA)
+    if thumbnail.ndim == 2:
+        return thumbnail
     return cv2.cvtColor(thumbnail, cv2.COLOR_BGR2GRAY)
 
 

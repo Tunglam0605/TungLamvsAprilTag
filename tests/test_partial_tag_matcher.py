@@ -103,6 +103,35 @@ def test_clean_tag_has_complete_matching_evidence() -> None:
     assert not result.alignment_searched
 
 
+@pytest.mark.parametrize("occluded_fraction", [0.0, 0.2, 0.3, 0.9])
+def test_gray8_and_bgr24_transport_produce_identical_occupancy_evidence(
+    occluded_fraction: float,
+) -> None:
+    gray, reference, (left, top, size, _cell) = _clean_fixture()
+    if occluded_fraction:
+        gray = _erase(
+            gray,
+            (left, top, left + round(size * occluded_fraction), top + size),
+        )
+    corners = tuple(
+        tuple(float(value) for value in point)
+        for point in reference.normalized_corners
+    )
+    gray_matcher = PartialTagMatcher(reference.pattern, corners)
+    bgr_matcher = PartialTagMatcher(reference.pattern, corners)
+
+    gray_result = gray_matcher.match(gray)
+    bgr_result = bgr_matcher.match(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
+
+    assert gray_result.visible is bgr_result.visible
+    assert gray_result.matched_bits == bgr_result.matched_bits
+    assert gray_result.readable_bits == bgr_result.readable_bits
+    assert gray_result.mismatched_bits == bgr_result.mismatched_bits
+    assert gray_result.unknown_bits == bgr_result.unknown_bits
+    assert gray_result.readings == bgr_result.readings
+    assert gray_result.visibility_score == pytest.approx(bgr_result.visibility_score)
+
+
 def test_small_camera_translation_is_reacquired_and_tracked() -> None:
     frame, matcher, _geometry = _clean_fixture()
     shifted = cv2.warpAffine(

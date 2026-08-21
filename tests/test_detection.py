@@ -16,6 +16,7 @@ import pytest
 from tunglam_apriltag.camera import source
 from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.ffmpeg_rtsp import FfmpegRtspSource
+from tunglam_apriltag.camera.health import FrameHealth
 from tunglam_apriltag.camera.redaction import redact_camera_source
 from tunglam_apriltag.camera.source import OpenCvCameraSource
 from tunglam_apriltag.detection import apriltag_detector as detector_module
@@ -223,6 +224,15 @@ class TestCameraSimulated:
 
         assert opencv.output_fps_capped is False
         assert ffmpeg.output_fps_capped is True
+
+    def test_frame_health_accepts_gray8_transport(self) -> None:
+        health = FrameHealth(1.0, frozen_detection_enabled=True)
+        frame = np.full((48, 64), 120, dtype=np.uint8)
+
+        health.observe(frame, 1, 10.0)
+
+        assert health.last_frame_at == 10.0
+        assert health.last_content_change_at == 10.0
 
     def test_opencv_source_rejects_unopened_read(self) -> None:
         cam = OpenCvCameraSource()
@@ -533,6 +543,72 @@ class TestCameraSimulated:
         assert not frame.flags.owndata
         assert not frame.flags.writeable
         assert captured_at_s is not None
+
+    def test_ffmpeg_gray8_reduces_pipe_frame_and_returns_two_dimensions(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        command: list[str] = []
+        payload = bytes(range(6))
+
+        class CommandProcess:
+            stdout = object()
+
+        def fake_popen(args: list[str], **_kwargs: object) -> CommandProcess:
+            command.extend(args)
+            return CommandProcess()
+
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which", lambda _name: None
+        )
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream",
+            width=3,
+            height=2,
+            fps=15,
+            pixel_format="gray8",
+        )
+
+        camera._spawn_process("ffmpeg", "software")  # noqa: SLF001
+
+        class ReadOutput:
+            def __init__(self) -> None:
+                self._read = False
+
+            def read(self, size: int) -> bytes:
+                assert size == len(payload)
+                if self._read:
+                    return b""
+                self._read = True
+                return payload
+
+        class ReadProcess:
+            def __init__(self) -> None:
+                self.stdout = ReadOutput()
+
+        camera._process = ReadProcess()  # noqa: SLF001
+        frame, captured_at_s = camera.read()
+
+        assert command[command.index("-pix_fmt") + 1] == "gray8"
+        assert frame is not None
+        assert frame.shape == (2, 3)
+        assert frame.tobytes() == payload
+        assert frame.nbytes == 6
+        assert not frame.flags.owndata
+        assert not frame.flags.writeable
+        assert captured_at_s is not None
+        assert camera.output_pixel_format == "gray8"
+
+    def test_ffmpeg_rejects_unknown_raw_pixel_format(self) -> None:
+        with pytest.raises(ValueError, match="pixel_format"):
+            FfmpegRtspSource(
+                "rtsp://example.invalid/stream",
+                width=3,
+                height=2,
+                fps=15,
+                pixel_format="nv12",
+            )
 
     def test_ffmpeg_read_watchdog_terminates_a_stalled_pipe(self) -> None:
         """A live FFmpeg process with no bytes must return control for reconnect."""

@@ -17,6 +17,7 @@ def make_camera_source(
     fps: int,
     read_timeout_s: float = 5.0,
     prefer_native_resolution: bool = False,
+    pixel_format: str = "bgr24",
 ) -> CameraSource:
     """Create a source without adding a second reconnect loop."""
     if (
@@ -31,5 +32,8 @@ def make_camera_source(
             fps=fps,
             read_timeout_s=read_timeout_s,
             prefer_native_resolution=prefer_native_resolution,
+            pixel_format=pixel_format,
         )
+    if pixel_format != "bgr24":
+        raise ValueError("grayscale capture requires an FFmpeg RTSP source")
     return OpenCvCameraSource(source, width=width, height=height, fps=fps)

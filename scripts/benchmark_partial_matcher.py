@@ -26,21 +26,32 @@ def _benchmark(callable_, iterations: int) -> tuple[float, float]:
     return iterations / elapsed, elapsed * 1000.0 / iterations
 
 
+def _transport_mib(width: int, height: int, channels: float, fps: float) -> dict[str, float]:
+    """Return deterministic raw-frame transport size independent of hardware."""
+    bytes_per_frame = width * height * channels
+    return {
+        "mib_per_frame": round(bytes_per_frame / (1024.0**2), 3),
+        "mib_per_second": round(bytes_per_frame * fps / (1024.0**2), 3),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--fps", type=float, default=15.0)
     args = parser.parse_args()
-    if args.iterations < 1 or args.width < 640 or args.height < 480:
+    if args.iterations < 1 or args.width < 640 or args.height < 480 or args.fps <= 0:
         parser.error("iterations and frame dimensions are too small")
 
-    sample = cv2.imread(
-        str(
-            Path(__file__).resolve().parents[1]
-            / "src/tunglam_apriltag/web_assets/apriltag-sample-tagStandard41h12.png"
-        )
+    relative_asset = Path(
+        "src/tunglam_apriltag/web_assets/apriltag-sample-tagStandard41h12.png"
     )
+    project_root = Path(__file__).resolve().parents[1]
+    if not (project_root / relative_asset).is_file():
+        project_root = Path.cwd()
+    sample = cv2.imread(str(project_root / relative_asset))
     if sample is None:
         raise RuntimeError("AprilTag sample asset is unavailable")
     tag_size = min(args.height // 2 // 9 * 9, args.width // 2 // 9 * 9)
@@ -73,7 +84,7 @@ def main() -> int:
             )
             for x, y in detection.corners_px.tolist()
         )
-        matcher = PartialTagMatcher(
+        matcher_bgr = PartialTagMatcher(
             get_expected_pattern("tagStandard41h12", 0),
             corners,
             normalized_roi=(
@@ -83,30 +94,92 @@ def main() -> int:
                 (roi_bottom - roi_top) / args.height,
             ),
         )
-        commissioned_result = matcher.match(frame)
-        if not commissioned_result.visible:
+        matcher_gray = PartialTagMatcher(
+            get_expected_pattern("tagStandard41h12", 0),
+            corners,
+            normalized_roi=(
+                roi_left / args.width,
+                roi_top / args.height,
+                (roi_right - roi_left) / args.width,
+                (roi_bottom - roi_top) / args.height,
+            ),
+        )
+        grayscale = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        commissioned_result = matcher_bgr.match(frame)
+        gray_result = matcher_gray.match(grayscale)
+        if not commissioned_result.visible or not gray_result.visible:
             raise RuntimeError("commissioned sample tag did not pass partial-bit matching")
         detector_fps, detector_ms = _benchmark(lambda: detector.detect(packet), args.iterations)
-        matcher_fps, matcher_ms = _benchmark(lambda: matcher.match(frame), args.iterations)
+        matcher_bgr_fps, matcher_bgr_ms = _benchmark(
+            lambda: matcher_bgr.match(frame), args.iterations
+        )
+        matcher_gray_fps, matcher_gray_ms = _benchmark(
+            lambda: matcher_gray.match(grayscale), args.iterations
+        )
+        bgr_copy_fps, bgr_copy_ms = _benchmark(frame.copy, args.iterations)
+        gray_copy_fps, gray_copy_ms = _benchmark(grayscale.copy, args.iterations)
+        full_gray_fps, full_gray_ms = _benchmark(
+            lambda: cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), args.iterations
+        )
+        roi_gray_fps, roi_gray_ms = _benchmark(
+            lambda: cv2.cvtColor(
+                frame[roi_top:roi_bottom, roi_left:roi_right],
+                cv2.COLOR_BGR2GRAY,
+            ),
+            args.iterations,
+        )
     finally:
         detector.close()
     print(
         json.dumps(
             {
                 "frame": f"{args.width}x{args.height}",
+                "source_fps": args.fps,
                 "iterations": args.iterations,
+                "raw_transport": {
+                    "bgr24": _transport_mib(args.width, args.height, 3.0, args.fps),
+                    "gray8": _transport_mib(args.width, args.height, 1.0, args.fps),
+                    "nv12": _transport_mib(args.width, args.height, 1.5, args.fps),
+                    "gray8_reduction_percent": 66.667,
+                },
+                "memory_and_preprocess": {
+                    "bgr_copy": {
+                        "fps": round(bgr_copy_fps, 2),
+                        "latency_ms": round(bgr_copy_ms, 3),
+                    },
+                    "gray_copy": {
+                        "fps": round(gray_copy_fps, 2),
+                        "latency_ms": round(gray_copy_ms, 3),
+                    },
+                    "full_bgr_to_gray": {
+                        "fps": round(full_gray_fps, 2),
+                        "latency_ms": round(full_gray_ms, 3),
+                    },
+                    "roi_bgr_to_gray": {
+                        "fps": round(roi_gray_fps, 2),
+                        "latency_ms": round(roi_gray_ms, 3),
+                    },
+                },
                 "apriltag_detector": {
                     "fps": round(detector_fps, 2),
                     "latency_ms": round(detector_ms, 3),
                 },
-                "partial_bit_matcher": {
-                    "fps": round(matcher_fps, 2),
-                    "latency_ms": round(matcher_ms, 3),
+                "partial_bit_matcher_bgr": {
+                    "fps": round(matcher_bgr_fps, 2),
+                    "latency_ms": round(matcher_bgr_ms, 3),
                     "visibility_percent": round(
                         commissioned_result.tag_visibility_percent, 1
                     ),
                 },
-                "speedup": round(matcher_fps / detector_fps, 2),
+                "partial_bit_matcher_gray": {
+                    "fps": round(matcher_gray_fps, 2),
+                    "latency_ms": round(matcher_gray_ms, 3),
+                    "visibility_percent": round(gray_result.tag_visibility_percent, 1),
+                },
+                "speedup_bgr_vs_detector": round(matcher_bgr_fps / detector_fps, 2),
+                "gray_matcher_speedup_vs_bgr": round(
+                    matcher_gray_fps / matcher_bgr_fps, 2
+                ),
             },
             indent=2,
         )

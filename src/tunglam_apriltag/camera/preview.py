@@ -82,6 +82,9 @@ class CameraPreviewMixin:
         self._preview_next_encode_at = {profile: 0.0 for profile in PREVIEW_PROFILES}
         self._preview_epoch = 0
         self._pending_preview: _PreviewFrame | None = None
+        self._external_color_preview = False
+        self._latest_color_frame: np.ndarray | None = None
+        self._latest_preview_debug: tuple[dict[str, Any], ...] = ()
         self._preview_thread = threading.Thread(
             target=self._encode_previews,
             name=f"apriltag-preview-{camera_id}",
@@ -122,7 +125,12 @@ class CameraPreviewMixin:
             latest = self._latest_frame
         if latest is None:
             return None
-        image = _resize_to_width(latest[0], maximum_width)
+        with self._preview_lock:
+            color_frame = self._latest_color_frame
+        image = _resize_to_width(
+            color_frame if color_frame is not None else latest[0],
+            maximum_width,
+        )
         return self._preview_jpeg_encoder(image, quality=max(1, min(100, int(quality))))
 
     def history_evidence_jpeg(
@@ -140,7 +148,12 @@ class CameraPreviewMixin:
             latest = self._latest_frame
         if latest is None:
             return None
-        image = _resize_to_width(latest[0].copy(), maximum_width)
+        with self._preview_lock:
+            color_frame = self._latest_color_frame
+        image = _resize_to_width(
+            (color_frame if color_frame is not None else latest[0]).copy(),
+            maximum_width,
+        )
         _draw_evidence_roi(image, roi, slot_id=slot_id, tag_id=tag_id, state=state)
         return self._preview_jpeg_encoder(image, quality=max(1, min(100, int(quality))))
 
@@ -160,6 +173,7 @@ class CameraPreviewMixin:
                     self._preview_variants.pop(profile, None)
             if previous > 0 and self._preview_clients == 0:
                 self._pending_preview = None
+                self._latest_color_frame = None
                 self._preview_epoch += 1
                 with self._lock:
                     self._preview_variants.clear()
@@ -175,6 +189,34 @@ class CameraPreviewMixin:
                 with self._performance_lock:
                     self._jpeg_latency_ms = None
             self._preview_ready.notify_all()
+            active = self._preview_clients > 0
+        changed = getattr(self, "_preview_clients_changed", None)
+        if callable(changed):
+            changed(active)
+
+    def _use_external_color_preview(self) -> None:
+        """Prevent grayscale recognition frames from replacing color preview."""
+        with self._preview_ready:
+            self._external_color_preview = True
+
+    def _publish_recognition_preview(
+        self,
+        frame: np.ndarray,
+        debug_detections: tuple[dict[str, Any], ...],
+    ) -> None:
+        """Update overlay data and queue only legacy BGR recognition frames."""
+        with self._preview_ready:
+            self._latest_preview_debug = debug_detections
+            external = self._external_color_preview
+        if not external:
+            self._queue_preview(frame, debug_detections)
+
+    def _offer_external_color_frame(self, frame: np.ndarray) -> None:
+        """Queue one BGR frame from the demand-driven independent source."""
+        with self._preview_ready:
+            self._latest_color_frame = frame
+            debug = self._latest_preview_debug
+        self._queue_preview(frame, debug)
 
     def _has_preview_clients(self) -> bool:
         with self._preview_lock:

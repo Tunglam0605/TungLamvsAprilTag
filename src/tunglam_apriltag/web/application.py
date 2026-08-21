@@ -1271,6 +1271,15 @@ class WebUiApplication:
                     "processed_frames": camera.get("processed_frames", 0),
                     "skipped_frames": camera.get("skipped_frames", 0),
                     "frame_bytes": camera.get("frame_bytes", 0),
+                    "recognition_pixel_format": camera.get(
+                        "recognition_pixel_format", "bgr24"
+                    ),
+                    "recognition_transport_reason": camera.get(
+                        "recognition_transport_reason"
+                    ),
+                    "recognition_transport_mib_s": camera.get(
+                        "recognition_transport_mib_s", 0.0
+                    ),
                     "preview_clients": camera.get("preview_clients", 0),
                     "configured_fps": camera.get("configured_fps"),
                     "performance_mode": camera.get("performance_mode"),

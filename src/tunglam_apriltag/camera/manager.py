@@ -75,10 +75,12 @@ from tunglam_apriltag.camera.preview import (
     CameraPreviewMixin,
     normalize_preview_profile,
 )
+from tunglam_apriltag.camera.preview_capture import DemandColorPreviewCapture
 from tunglam_apriltag.camera.reference_relocation import (
     ReferenceRelocation,
     scan_reference_relocations,
 )
+from tunglam_apriltag.camera.transport import recognition_transport_policy
 from tunglam_apriltag.compat.fast_jpeg import encode_jpeg
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.detection.geometry_guard import GeometryAssessment, GeometryGuard
@@ -243,6 +245,19 @@ class CameraWorker(CameraPreviewMixin):
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._initialize_preview_state(config.camera_id, encode_jpeg)
+        transport_policy = recognition_transport_policy(config)
+        self._recognition_pixel_format = transport_policy.pixel_format
+        self._recognition_transport_reason = transport_policy.reason
+        self._color_preview_capture: DemandColorPreviewCapture | None = None
+        if self._recognition_pixel_format == "gray8":
+            self._use_external_color_preview()
+            self._color_preview_capture = DemandColorPreviewCapture(
+                config,
+                self._stop_event,
+                self._has_preview_clients,
+                self._offer_external_color_frame,
+                read_timeout_s=self._read_timeout_s,
+            )
         self._performance_lock = threading.Lock()
         self._captured_frames = 0
         self._processed_frames = 0
@@ -302,12 +317,16 @@ class CameraWorker(CameraPreviewMixin):
         """Start preview, capture and processing exactly once."""
         self._started_at = time.monotonic()
         self._preview_thread.start()
+        if self._color_preview_capture is not None:
+            self._color_preview_capture.start()
         self._capture_thread.start()
         self._process_thread.start()
 
     def stop(self) -> None:
         """Request bounded shutdown and unblock camera/preview waits."""
         self._stop_event.set()
+        if self._color_preview_capture is not None:
+            self._color_preview_capture.stop()
         self._invalidate_connection()
         with self._preview_ready:
             self._pending_preview = None
@@ -323,6 +342,13 @@ class CameraWorker(CameraPreviewMixin):
         for thread in (self._preview_thread, self._capture_thread, self._process_thread):
             if thread.ident is not None:
                 thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        if self._color_preview_capture is not None:
+            self._color_preview_capture.join(max(0.0, deadline - time.monotonic()))
+
+    def _preview_clients_changed(self, active: bool) -> None:
+        """Start or stop the independent color stream without touching recognition."""
+        if self._color_preview_capture is not None:
+            self._color_preview_capture.clients_changed(active)
 
     def health(self) -> CameraWorkerHealth:
         """Return lifecycle evidence without exposing worker thread objects."""
@@ -393,6 +419,12 @@ class CameraWorker(CameraPreviewMixin):
                 "processed_frames": self._processed_frames,
                 "skipped_frames": self._skipped_frames,
                 "frame_bytes": self._frame_bytes,
+                "recognition_pixel_format": self._recognition_pixel_format,
+                "recognition_transport_reason": self._recognition_transport_reason,
+                "recognition_transport_mib_s": round(
+                    self._frame_bytes * self.config.fps / (1024.0**2),
+                    3,
+                ),
                 "preview_clients": preview_clients,
                 "configured_fps": self.config.fps,
                 "performance_mode": self.config.performance_mode,
@@ -619,7 +651,7 @@ class CameraWorker(CameraPreviewMixin):
         with self._generation_lock:
             if generation != self._connection_generation:
                 return False
-            self._queue_preview(frame, debug_detections)
+            self._publish_recognition_preview(frame, debug_detections)
             return True
 
     def _capture_frames(self) -> None:
@@ -629,14 +661,16 @@ class CameraWorker(CameraPreviewMixin):
             while not self._stop_event.is_set():
                 self._frame_health.reset()
                 connection_generation = self._begin_connection()
-                camera = make_camera_source(
-                    self.config.source,
-                    width=self.config.width,
-                    height=self.config.height,
-                    fps=self.config.fps,
-                    read_timeout_s=self._read_timeout_s,
-                    prefer_native_resolution=self.config.resolution_mode == "auto",
-                )
+                source_options: dict[str, Any] = {
+                    "width": self.config.width,
+                    "height": self.config.height,
+                    "fps": self.config.fps,
+                    "read_timeout_s": self._read_timeout_s,
+                    "prefer_native_resolution": self.config.resolution_mode == "auto",
+                }
+                if self._recognition_pixel_format != "bgr24":
+                    source_options["pixel_format"] = self._recognition_pixel_format
+                camera = make_camera_source(self.config.source, **source_options)
                 self._camera = camera
                 failure: Exception | None = None
                 try:
@@ -1852,6 +1886,9 @@ class CameraMonitorManager:
             "processed_frames": 0,
             "skipped_frames": 0,
             "frame_bytes": 0,
+            "recognition_pixel_format": "bgr24",
+            "recognition_transport_reason": "camera_disabled",
+            "recognition_transport_mib_s": 0.0,
             "preview_clients": 0,
             "configured_fps": config.fps,
             "performance_mode": config.performance_mode,

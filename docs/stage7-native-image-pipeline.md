@@ -1,0 +1,100 @@
+# Stage 7 — Native Linux image pipeline
+
+## Objective and safety boundary
+
+Stage 7 reduces the raw decoded-frame traffic crossing the FFmpeg/Python pipe
+without changing occupancy semantics. Python continues to own configuration,
+camera supervision, warehouse FSM, HTTP and MQTT. The commissioned matcher and
+its absolute `matched_bits >= minimum_matched_bits` rule are unchanged.
+
+The Linux RTSP `bit_match` path now requests `gray8` directly from FFmpeg. Color
+conversion therefore happens inside FFmpeg's native filter pipeline before the
+pipe, and Python receives one byte per pixel instead of three. Full AprilTag,
+non-RTSP and Windows paths remain BGR24 in this checkpoint.
+
+Color WebUI preview is independent. A second BGR24 capture is opened only while
+one or more preview clients exist and is closed after the last client leaves.
+Recognition, FSM and MQTT never wait for this optional capture. If the color
+preview cannot connect, grayscale recognition continues safely.
+
+## Deterministic transport reduction
+
+At 2304×1296 and 15 FPS:
+
+| Transport | MiB/frame | MiB/s/camera |
+| --- | ---: | ---: |
+| BGR24 baseline | 8.543 | 128.145 |
+| GRAY8 recognition | 2.848 | 42.715 |
+| Reduction | 66.7% | 66.7% |
+
+At 2560×1440, one real Ubuntu GRAY8 frame contained 3,686,400 bytes instead of
+11,059,200 BGR24 bytes. Four cameras at 2304×1296@15 FPS therefore reduce the
+steady recognition pipe estimate from about 512.6 MiB/s to 170.9 MiB/s while no
+browser is viewing video.
+
+Run the reproducible microbenchmark with:
+
+```bash
+python scripts/benchmark_partial_matcher.py \
+  --width 2304 --height 1296 --fps 15 --iterations 100
+```
+
+Ubuntu i5-14600K checkpoint results:
+
+| Operation | Latency |
+| --- | ---: |
+| BGR full-frame copy | 9.428 ms |
+| GRAY full-frame copy | 0.943 ms |
+| BGR-to-gray in OpenCV | 0.153 ms |
+| Partial matcher from BGR | 0.508 ms |
+| Partial matcher from GRAY | 0.451 ms |
+| Full AprilTag detector | 13.040 ms |
+
+The benchmark shows that the stateful matcher itself is not the 500–600 MiB/s
+bottleneck. Moving it wholesale to new C++ code at this point would add
+equivalence risk for little gain. FFmpeg grayscale output and the existing
+OpenCV C++ kernels perform the suitable native preprocessing while eliminating
+the dominant raw transport. A libavcodec-owned capture bridge remains a later
+option only if profiling still shows pipe/copy pressure after this checkpoint.
+
+## Equivalence and real-camera validation
+
+- 403 automated tests passed on Windows, including BGR/GRAY equivalence for a
+  clear tag and 20%, 30% and 90% occlusion.
+- The compared fields include `visible`, matched/readable/mismatched/unknown
+  bits, cell readings and visibility score.
+- Ubuntu VAAPI produced five valid 2560×1440 GRAY8 frames.
+- The independent color preview produced three valid 2304×1296 BGR frames from
+  `camera-vp` and shut down after its client was removed.
+- Thirty real GRAY8 frames were evaluated against all ten commissioned
+  `camera-vp` views. Every view was visible in 30/30 frames. The lowest observed
+  matched-bit count was 25, above the configured threshold of 18.
+
+These checks do not replace the production soak test. Deployment must still
+compare processing FPS, reconnect count, RAM and warehouse transitions before
+the checkpoint is accepted.
+
+## Selection, telemetry and rollback
+
+Automatic GRAY8 selection requires all of:
+
+- Linux;
+- an RTSP source handled by FFmpeg;
+- configured detector mode `bit_match`.
+
+Operational metrics expose:
+
+- `recognition_pixel_format`;
+- `recognition_transport_reason`;
+- `recognition_transport_mib_s`;
+- existing `frame_bytes`, capture/processing FPS and reconnect counters.
+
+Rollback does not require a code rollback. Set the systemd environment value:
+
+```ini
+APRILTAG_RECOGNITION_TRANSPORT=bgr24
+```
+
+Then restart the service. Invalid values and unsupported pipelines fail safe to
+BGR24. Remove the override or set it to `auto` to restore Linux automatic
+selection.

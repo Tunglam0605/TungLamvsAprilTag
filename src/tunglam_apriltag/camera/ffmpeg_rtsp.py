@@ -69,7 +69,7 @@ def _remember_native_resolution(source: str, resolution: tuple[int, int]) -> Non
 
 
 class FfmpegRtspSource(CameraSource):
-    """Receive scaled BGR frames from one FFmpeg RTSP process."""
+    """Receive scaled BGR24 or GRAY8 frames from one FFmpeg RTSP process."""
 
     def __init__(
         self,
@@ -80,6 +80,7 @@ class FfmpegRtspSource(CameraSource):
         fps: int,
         read_timeout_s: float = 5.0,
         prefer_native_resolution: bool = False,
+        pixel_format: str = "bgr24",
     ) -> None:
         """Store RTSP and output settings; FFmpeg starts lazily in ``open``."""
         self._source = source
@@ -89,8 +90,12 @@ class FfmpegRtspSource(CameraSource):
         self._height = height
         self._fps = fps
         self._prefer_native_resolution = prefer_native_resolution
+        if pixel_format not in {"bgr24", "gray8"}:
+            raise ValueError("pixel_format must be 'bgr24' or 'gray8'")
+        self._pixel_format = pixel_format
+        self._channels = 3 if pixel_format == "bgr24" else 1
         self._read_timeout_us = max(0, round(read_timeout_s * 1_000_000))
-        self._frame_size = width * height * 3
+        self._frame_size = width * height * self._channels
         self._process: subprocess.Popen[bytes] | None = None
         self._reader_process: subprocess.Popen[bytes] | None = None
         self._reader_queue: queue.Queue[bytes] | None = None
@@ -109,7 +114,7 @@ class FfmpegRtspSource(CameraSource):
             self._closed = False
         try:
             self._width, self._height = self._resolve_output_resolution()
-            self._frame_size = self._width * self._height * 3
+            self._frame_size = self._width * self._height * self._channels
             ffmpeg_path = shutil.which("ffmpeg")
             self._decode_backend = self._select_decode_backend(ffmpeg_path)
             self._decode_fallback_reason = (
@@ -193,7 +198,7 @@ class FfmpegRtspSource(CameraSource):
                 "-vsync",
                 "0",
                 "-pix_fmt",
-                "bgr24",
+                self._pixel_format,
                 "-f",
                 "rawvideo",
                 "-",
@@ -301,7 +306,7 @@ class FfmpegRtspSource(CameraSource):
         raise error
 
     def read(self) -> tuple[np.ndarray, float] | tuple[None, None]:
-        """Read exactly one raw BGR frame, falling back to software if needed."""
+        """Read one immutable raw frame, falling back to software if needed."""
         with self._lock:
             process = self._process
         if process is None or process.stdout is None:
@@ -333,12 +338,13 @@ class FfmpegRtspSource(CameraSource):
         self._frames_read += 1
         # ``raw_frame`` is immutable bytes. NumPy keeps it alive as the
         # backing store, so this view is safe to return without duplicating
-        # the full BGR frame.
-        frame = np.frombuffer(raw_frame, dtype=np.uint8).reshape(
-            self._height,
-            self._width,
-            3,
+        # the full frame. GRAY8 avoids two thirds of the raw pipe traffic.
+        shape = (
+            (self._height, self._width, 3)
+            if self._pixel_format == "bgr24"
+            else (self._height, self._width)
         )
+        frame = np.frombuffer(raw_frame, dtype=np.uint8).reshape(shape)
         return frame, time.monotonic()
 
     @property
@@ -531,6 +537,11 @@ class FfmpegRtspSource(CameraSource):
     def decode_fallback_reason(self) -> str | None:
         """Return why software decoding was selected, when applicable."""
         return self._decode_fallback_reason
+
+    @property
+    def output_pixel_format(self) -> str:
+        """Return the raw FFmpeg pipe format used by recognition."""
+        return self._pixel_format
 
     @property
     def output_fps_capped(self) -> bool:

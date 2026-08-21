@@ -2519,6 +2519,9 @@ class TestWebUi:
                 "processed_frames",
                 "skipped_frames",
                 "frame_bytes",
+                "recognition_pixel_format",
+                "recognition_transport_reason",
+                "recognition_transport_mib_s",
                 "preview_clients",
                 "configured_fps",
             ):
@@ -2540,6 +2543,9 @@ class TestWebUi:
             assert camera_metrics["processed_frames"] == 0
             assert camera_metrics["skipped_frames"] == 0
             assert camera_metrics["frame_bytes"] == 0
+            assert camera_metrics["recognition_pixel_format"] == "bgr24"
+            assert camera_metrics["recognition_transport_reason"] is None
+            assert camera_metrics["recognition_transport_mib_s"] == 0.0
             assert camera_metrics["preview_clients"] == 0
             assert camera_metrics["configured_fps"] is None
         finally:
@@ -2569,6 +2575,9 @@ class TestWebUi:
                 "processed_frames": 750,
                 "skipped_frames": 450,
                 "frame_bytes": 8_294_400,
+                "recognition_pixel_format": "gray8",
+                "recognition_transport_reason": "linux_bit_match_auto",
+                "recognition_transport_mib_s": 42.715,
                 "preview_clients": 2,
                 "configured_fps": 25,
             }

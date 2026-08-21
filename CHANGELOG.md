@@ -16,6 +16,10 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
   disk space after the seven-day/1 GB retention cleanup.
 - Rate-limited systemd journal output and an optional 512 MB/14-day journald
   policy for dedicated Ubuntu appliances.
+- Reproducible image-pipeline benchmark covering raw BGR/GRAY transport,
+  copy/conversion latency, full AprilTag and commissioned bit matching.
+- Demand-driven independent BGR color capture for WebUI preview on the Linux
+  grayscale recognition path.
 
 ### Changed
 
@@ -28,6 +32,9 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
   public application methods remain at the existing boundary.
 - Extracted normalized ROI and four-corner quadrilateral math from the camera
   detail controller into a reusable side-effect-free frontend module.
+- Linux RTSP bit-match recognition now asks FFmpeg for GRAY8, reducing raw pipe
+  traffic by 66.7% while keeping BGR24 for full detection and as an explicit
+  runtime fallback.
 
 ### Validation
 
