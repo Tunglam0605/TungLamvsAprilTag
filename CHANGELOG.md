@@ -20,6 +20,8 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
   copy/conversion latency, full AprilTag and commissioned bit matching.
 - Demand-driven independent BGR color capture for WebUI preview on the Linux
   grayscale recognition path.
+- Native-rate RTSP capture policy: automatic mode accepts the camera's real
+  frame rate up to 60 FPS without duplicating slower camera frames.
 
 ### Changed
 
@@ -35,6 +37,9 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 - Linux RTSP bit-match recognition now asks FFmpeg for GRAY8, reducing raw pipe
   traffic by 66.7% while keeping BGR24 for full detection and as an explicit
   runtime fallback.
+- Manual mode continues to honor the configured FPS, while automatic mode uses
+  measured capture FPS when planning detector workload and reports the
+  effective capture ceiling in administrator metrics.
 
 ### Validation
 
@@ -43,6 +48,8 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 - Stage-7 checkpoint: 403 tests passed; Ubuntu VAAPI GRAY8, on-demand BGR
   preview, 30-frame/10-ROI matcher validation and the initial production soak
   completed without reconnects, MQTT errors or false occupied states.
+- Native-rate capture checkpoint: 406 tests passed, Ruff passed and all Python
+  sources compiled successfully on the Windows development baseline.
 
 ## [0.9.0] - 2026-08-21
 

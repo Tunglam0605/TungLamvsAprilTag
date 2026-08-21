@@ -1282,6 +1282,7 @@ class WebUiApplication:
                     ),
                     "preview_clients": camera.get("preview_clients", 0),
                     "configured_fps": camera.get("configured_fps"),
+                    "capture_fps_limit": camera.get("capture_fps_limit"),
                     "performance_mode": camera.get("performance_mode"),
                     "decode_backend": camera.get("decode_backend"),
                     "decode_fallback_reason": camera.get("decode_fallback_reason"),

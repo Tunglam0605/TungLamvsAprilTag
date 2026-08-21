@@ -17,6 +17,14 @@ one or more preview clients exist and is closed after the last client leaves.
 Recognition, FSM and MQTT never wait for this optional capture. If the color
 preview cannot connect, grayscale recognition continues safely.
 
+Automatic RTSP mode no longer treats the persisted `fps` value as a 15 FPS
+ceiling. FFmpeg accepts the source's native cadence up to a safe 60 FPS bound
+and never duplicates frames from a slower source. A 20 FPS camera therefore
+runs at 20 FPS and a 25 FPS camera at 25 FPS. Manual mode still enforces the
+engineer's selected FPS. The adaptive AprilTag planner uses measured capture
+FPS after startup; the lightweight commissioned bit matcher consumes the same
+native-rate frames without changing its visibility or warehouse-state rules.
+
 ## Deterministic transport reduction
 
 At 2304×1296 and 15 FPS:
@@ -111,6 +119,7 @@ Operational metrics expose:
 - `recognition_pixel_format`;
 - `recognition_transport_reason`;
 - `recognition_transport_mib_s`;
+- `capture_fps_limit`;
 - existing `frame_bytes`, capture/processing FPS and reconnect counters.
 
 Rollback does not require a code rollback. Set the systemd environment value:

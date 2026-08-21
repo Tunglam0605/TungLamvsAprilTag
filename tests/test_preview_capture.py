@@ -73,6 +73,7 @@ def test_color_source_opens_only_while_preview_has_clients(
         capture.clients_changed(True)
         assert _wait_for(lambda: len(offered) == 1)
         assert created[0]["pixel_format"] == "bgr24"
+        assert created[0]["fps"] == 15
 
         active = False
         capture.clients_changed(False)

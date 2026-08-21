@@ -80,7 +80,10 @@ from tunglam_apriltag.camera.reference_relocation import (
     ReferenceRelocation,
     scan_reference_relocations,
 )
-from tunglam_apriltag.camera.transport import recognition_transport_policy
+from tunglam_apriltag.camera.transport import (
+    capture_fps_limit,
+    recognition_transport_policy,
+)
 from tunglam_apriltag.compat.fast_jpeg import encode_jpeg
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.detection.geometry_guard import GeometryAssessment, GeometryGuard
@@ -246,6 +249,7 @@ class CameraWorker(CameraPreviewMixin):
         self._lock = threading.Lock()
         self._initialize_preview_state(config.camera_id, encode_jpeg)
         transport_policy = recognition_transport_policy(config)
+        self._capture_fps_limit = capture_fps_limit(config)
         self._recognition_pixel_format = transport_policy.pixel_format
         self._recognition_transport_reason = transport_policy.reason
         self._color_preview_capture: DemandColorPreviewCapture | None = None
@@ -257,6 +261,7 @@ class CameraWorker(CameraPreviewMixin):
                 self._has_preview_clients,
                 self._offer_external_color_frame,
                 read_timeout_s=self._read_timeout_s,
+                fps_limit=self._capture_fps_limit,
             )
         self._performance_lock = threading.Lock()
         self._captured_frames = 0
@@ -422,11 +427,12 @@ class CameraWorker(CameraPreviewMixin):
                 "recognition_pixel_format": self._recognition_pixel_format,
                 "recognition_transport_reason": self._recognition_transport_reason,
                 "recognition_transport_mib_s": round(
-                    self._frame_bytes * self.config.fps / (1024.0**2),
+                    self._frame_bytes * capture_fps / (1024.0**2),
                     3,
                 ),
                 "preview_clients": preview_clients,
                 "configured_fps": self.config.fps,
+                "capture_fps_limit": self._capture_fps_limit,
                 "performance_mode": self.config.performance_mode,
                 "decode_backend": self._decode_backend,
                 "decode_fallback_reason": self._decode_fallback_reason,
@@ -664,7 +670,7 @@ class CameraWorker(CameraPreviewMixin):
                 source_options: dict[str, Any] = {
                     "width": self.config.width,
                     "height": self.config.height,
-                    "fps": self.config.fps,
+                    "fps": self._capture_fps_limit,
                     "read_timeout_s": self._read_timeout_s,
                     "prefer_native_resolution": self.config.resolution_mode == "auto",
                 }
@@ -677,7 +683,7 @@ class CameraWorker(CameraPreviewMixin):
                     with camera:
                         self._record_decode_backend(camera)
                         output_fps_capped = bool(getattr(camera, "output_fps_capped", False))
-                        frame_interval_s = 1.0 / self.config.fps
+                        frame_interval_s = 1.0 / self._capture_fps_limit
                         early_tolerance_s = min(frame_interval_s * 0.1, 0.01)
                         next_publish_at: float | None = None
                         for frame, captured_at_s in camera:
@@ -1718,7 +1724,11 @@ class CameraMonitorManager:
                     camera_id=camera_id,
                     source_width=snapshot.source_width or camera.width,
                     source_height=snapshot.source_height or camera.height,
-                    target_fps=camera.fps,
+                    target_fps=(
+                        max(1.0, float(performance.get("capture_fps") or camera.fps))
+                        if camera.performance_mode == "auto"
+                        else camera.fps
+                    ),
                     roi_width_ratio=camera.detector_max_roi_width_ratio(),
                     roi_height_ratio=camera.detector_max_roi_height_ratio(),
                     roi_area_ratio=camera.detector_roi_area(),

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from tunglam_apriltag.camera.models import CameraConfig
 
 RECOGNITION_TRANSPORT_ENV = "APRILTAG_RECOGNITION_TRANSPORT"
+AUTO_RTSP_FPS_LIMIT = 60
 
 
 @dataclasses.dataclass(frozen=True)
@@ -18,6 +19,23 @@ class RecognitionTransportPolicy:
 
     pixel_format: str
     reason: str
+
+
+def capture_fps_limit(config: CameraConfig) -> int:
+    """Return the capture ceiling without duplicating camera frames.
+
+    Automatic RTSP deployments should consume the camera's native frame rate.
+    FFmpeg's select filter therefore uses a deliberately high ceiling: a
+    20/25/30 FPS source passes through unchanged, while an unusually fast
+    source remains bounded at 60 FPS. Manual mode continues to honor the FPS
+    selected by the engineer exactly.
+    """
+    automatic_rtsp = (
+        config.performance_mode == "auto"
+        and isinstance(config.source, str)
+        and config.source.lower().startswith("rtsp://")
+    )
+    return AUTO_RTSP_FPS_LIMIT if automatic_rtsp else config.fps
 
 
 def recognition_transport_policy(

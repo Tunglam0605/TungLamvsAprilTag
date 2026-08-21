@@ -741,7 +741,7 @@ def test_worker_capture_honors_source_fps_capability_without_sequence_gaps(
     skipped_frames: int,
 ) -> None:
     worker = monitoring.CameraWorker(
-        _config().cameras[0],
+        dataclasses.replace(_config().cameras[0], performance_mode="manual"),
         presence_callback=None,
     )
     published: list[tuple[int, int]] = []

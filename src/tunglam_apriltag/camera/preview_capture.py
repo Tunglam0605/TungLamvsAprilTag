@@ -26,12 +26,14 @@ class DemandColorPreviewCapture:
         offer_frame: Callable[[np.ndarray], None],
         *,
         read_timeout_s: float,
+        fps_limit: int | None = None,
     ) -> None:
         self._config = config
         self._stop_event = stop_event
         self._has_clients = has_clients
         self._offer_frame = offer_frame
         self._read_timeout_s = read_timeout_s
+        self._fps_limit = config.fps if fps_limit is None else fps_limit
         self._wake = threading.Event()
         self._lock = threading.Lock()
         self._source: CameraSource | None = None
@@ -77,7 +79,7 @@ class DemandColorPreviewCapture:
                 self._config.source,
                 width=self._config.width,
                 height=self._config.height,
-                fps=self._config.fps,
+                fps=self._fps_limit,
                 read_timeout_s=self._read_timeout_s,
                 prefer_native_resolution=self._config.resolution_mode == "auto",
                 pixel_format="bgr24",
