@@ -259,6 +259,7 @@ class CameraWorker(CameraPreviewMixin):
                 config,
                 self._stop_event,
                 self._has_preview_clients,
+                self._external_preview_capture_options,
                 self._offer_external_color_frame,
                 read_timeout_s=self._read_timeout_s,
                 fps_limit=self._capture_fps_limit,

@@ -512,6 +512,25 @@ class TestCameraSimulated:
         )
         assert not video_filter.startswith("fps=")
 
+    def test_ffmpeg_preview_width_preserves_source_aspect_ratio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which",
+            lambda _name: None,
+        )
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream",
+            width=3840,
+            height=2160,
+            fps=20,
+            prefer_native_resolution=True,
+            maximum_width=1920,
+        )
+
+        assert camera._output_resolution(2560, 1440) == (1920, 1080)
+        assert camera._output_resolution(1280, 720) == (1280, 720)
+
     def test_ffmpeg_read_returns_immutable_bytes_backed_frame_without_copy(self) -> None:
         class FakeOutput:
             def __init__(self, payload: bytes) -> None:

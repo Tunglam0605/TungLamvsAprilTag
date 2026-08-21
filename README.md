@@ -264,7 +264,7 @@ camera sẽ giải phóng preview client mà không dừng nhận diện nền.
 | --- | ---: | ---: | ---: |
 | `Tự động` | Điện thoại dùng `Mượt`, desktop dùng `Chất lượng cao` | Theo profile | Theo profile |
 | `Mượt` | Tối đa 1280 px | 72 | Tối đa 10 FPS, lập lịch theo deadline |
-| `Chất lượng cao` | Tối đa 1920 px | 80 | Toàn bộ FPS nguồn camera |
+| `Chất lượng cao` | Tối đa 1920 px | 80 | Tối đa 20 FPS, ưu tiên độ trễ thấp |
 | `Nguyên bản` | Không resize | 82 | Toàn bộ FPS nguồn camera |
 
 Profile có giới hạn FPS dùng deadline tuyệt đối để giữ đúng tốc độ trung bình,
@@ -860,7 +860,7 @@ cạnh tag. Ưu tiên auto mode, ROI chính xác và hardware decode. Không gi�
 mức cạnh tag dưới `minimum_working_tag_edge_px`.
 
 Nếu nhận diện vẫn đạt 15 FPS nhưng hình WebUI giật, đo riêng nhịp multipart MJPEG
-và kiểm tra profile đang chọn. `Chất lượng cao` phải tiến gần FPS nguồn; `Mượt`
+và kiểm tra profile đang chọn. `Chất lượng cao` phải tiến gần 20 FPS; `Mượt`
 được giới hạn 10 FPS. Với camera qua WireGuard/VPN, đo thêm ping jitter: không mất
 gói nhưng độ trễ dao động hàng trăm mili giây vẫn gây khựng cho một camera riêng.
 

@@ -23,6 +23,7 @@ class DemandColorPreviewCapture:
         config: CameraConfig,
         stop_event: threading.Event,
         has_clients: Callable[[], bool],
+        capture_options: Callable[[], tuple[int | None, float | None]],
         offer_frame: Callable[[np.ndarray], None],
         *,
         read_timeout_s: float,
@@ -31,12 +32,14 @@ class DemandColorPreviewCapture:
         self._config = config
         self._stop_event = stop_event
         self._has_clients = has_clients
+        self._capture_options = capture_options
         self._offer_frame = offer_frame
         self._read_timeout_s = read_timeout_s
         self._fps_limit = config.fps if fps_limit is None else fps_limit
         self._wake = threading.Event()
         self._lock = threading.Lock()
         self._source: CameraSource | None = None
+        self._active_options: tuple[int | None, float | None] | None = None
         self._thread = threading.Thread(
             target=self._run,
             name=f"apriltag-color-preview-{config.camera_id}",
@@ -49,11 +52,12 @@ class DemandColorPreviewCapture:
     def clients_changed(self, active: bool) -> None:
         """Wake on first viewer and promptly close capture after the last."""
         self._wake.set()
-        if active:
-            return
         with self._lock:
             source = self._source
-        if source is not None:
+            active_options = self._active_options
+        if source is not None and (
+            not active or active_options != self._capture_options()
+        ):
             source.release()
 
     def stop(self) -> None:
@@ -75,17 +79,25 @@ class DemandColorPreviewCapture:
                 self._wake.wait(timeout=0.25)
                 self._wake.clear()
                 continue
+            maximum_width, maximum_fps = self._capture_options()
+            effective_fps = (
+                self._fps_limit
+                if maximum_fps is None
+                else min(self._fps_limit, max(1, round(maximum_fps)))
+            )
             source = make_camera_source(
                 self._config.source,
                 width=self._config.width,
                 height=self._config.height,
-                fps=self._fps_limit,
+                fps=effective_fps,
                 read_timeout_s=self._read_timeout_s,
                 prefer_native_resolution=self._config.resolution_mode == "auto",
                 pixel_format="bgr24",
+                maximum_width=maximum_width,
             )
             with self._lock:
                 self._source = source
+                self._active_options = (maximum_width, maximum_fps)
             try:
                 with source:
                     for frame, _captured_at_s in source:
@@ -104,5 +116,6 @@ class DemandColorPreviewCapture:
                 with self._lock:
                     if self._source is source:
                         self._source = None
+                        self._active_options = None
             if self._has_clients() and not self._stop_event.is_set():
                 self._stop_event.wait(1.0)

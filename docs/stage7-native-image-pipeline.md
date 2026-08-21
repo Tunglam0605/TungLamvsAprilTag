@@ -17,6 +17,13 @@ one or more preview clients exist and is closed after the last client leaves.
 Recognition, FSM and MQTT never wait for this optional capture. If the color
 preview cannot connect, grayscale recognition continues safely.
 
+Preview capture now follows the largest profile actually requested by viewers
+instead of always transporting native-resolution BGR. `high` asks FFmpeg for at
+most 1920 pixels and 20 FPS; `smooth` uses 1280 pixels and 10 FPS; `original`
+retains native dimensions/rate as an explicit engineering choice. The MJPEG
+socket send buffer is bounded so a slow browser resumes from the newest encoded
+frame rather than receiving seconds of queued stale frames.
+
 Automatic RTSP mode no longer treats the persisted `fps` value as a 15 FPS
 ceiling. FFmpeg accepts the source's native cadence up to a safe 60 FPS bound
 and never duplicates frames from a slower source. A 20 FPS camera therefore

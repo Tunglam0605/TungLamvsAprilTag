@@ -43,6 +43,10 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 - WebUI camera FPS now uses an EWMA across completed one-second windows instead
   of exposing bursty RTSP window samples directly. Administrator metrics retain
   the raw `capture_fps_sample` and `processing_fps_sample` for diagnostics.
+- Demand color capture now scales in FFmpeg to the active preview profile,
+  bounds high-quality overview video at 1920 px/20 FPS, and limits the MJPEG
+  socket queue so multi-camera viewing drops stale frames instead of building
+  visible latency. Recognition resolution/FPS and MQTT/FSM remain independent.
 
 ### Validation
 

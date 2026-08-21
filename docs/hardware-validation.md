@@ -20,7 +20,7 @@ checklist does not claim that a soak test has passed.
   mode `600`; corrupt a copied test config, never the live production file.
 - With at least one active browser, measure multipart MJPEG frame-arrival FPS,
   p50/p95/max inter-frame gaps, JPEG latency and network throughput for every
-  preview profile. High quality should approach source FPS; preview testing must
+  preview profile. High quality should approach its 20 FPS low-latency cap; preview testing must
   not reduce capture or processing FPS.
 - Repeat network measurements separately for LAN and VPN/WireGuard cameras.
   Record latency jitter even when packet loss is zero.

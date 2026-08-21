@@ -870,8 +870,8 @@ def test_preview_smooth_profile_resizes_only_encoded_web_image(
     assert not worker._preview_thread.is_alive()
 
 
-def test_preview_profiles_prioritize_full_source_rate_for_high_quality() -> None:
-    assert monitoring.PREVIEW_PROFILES["high"].maximum_fps is None
+def test_preview_profiles_bound_overview_load_but_keep_original_unlimited() -> None:
+    assert monitoring.PREVIEW_PROFILES["high"].maximum_fps == 20.0
     assert monitoring.PREVIEW_PROFILES["original"].maximum_fps is None
 
 

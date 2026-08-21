@@ -26,9 +26,9 @@ class PreviewProfile:
 
 PREVIEW_PROFILES: dict[str, PreviewProfile] = {
     "smooth": PreviewProfile(maximum_width=1280, quality=72, maximum_fps=10.0),
-    # A capable desktop should see every source frame. Capping a 15 FPS source
-    # at 12 FPS with frame skipping used to produce about 7.5 FPS in practice.
-    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=None),
+    # Keep four-camera overview traffic bounded. Twenty fresh frames have lower
+    # operator latency than buffering every 25 FPS native frame behind BGR/JPEG.
+    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=20.0),
     "original": PreviewProfile(maximum_width=None, quality=82, maximum_fps=None),
 }
 DEFAULT_PREVIEW_PROFILE = "high"
@@ -221,6 +221,28 @@ class CameraPreviewMixin:
     def _has_preview_clients(self) -> bool:
         with self._preview_lock:
             return self._preview_clients > 0
+
+    def _external_preview_capture_options(self) -> tuple[int | None, float | None]:
+        """Return the largest active profile needed by the color RTSP source."""
+        with self._preview_lock:
+            profiles = tuple(
+                PREVIEW_PROFILES[name]
+                for name, clients in self._preview_profile_clients.items()
+                if clients > 0
+            )
+        if not profiles:
+            return None, None
+        maximum_width = (
+            None
+            if any(profile.maximum_width is None for profile in profiles)
+            else max(int(profile.maximum_width or 0) for profile in profiles)
+        )
+        maximum_fps = (
+            None
+            if any(profile.maximum_fps is None for profile in profiles)
+            else max(float(profile.maximum_fps or 0.0) for profile in profiles)
+        )
+        return maximum_width, maximum_fps
 
     def _record_jpeg_latency(self, jpeg_latency_ms: float) -> None:
         with self._performance_lock:

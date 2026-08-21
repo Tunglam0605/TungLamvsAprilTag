@@ -81,6 +81,7 @@ class FfmpegRtspSource(CameraSource):
         read_timeout_s: float = 5.0,
         prefer_native_resolution: bool = False,
         pixel_format: str = "bgr24",
+        maximum_width: int | None = None,
     ) -> None:
         """Store RTSP and output settings; FFmpeg starts lazily in ``open``."""
         self._source = source
@@ -90,6 +91,7 @@ class FfmpegRtspSource(CameraSource):
         self._height = height
         self._fps = fps
         self._prefer_native_resolution = prefer_native_resolution
+        self._maximum_width = maximum_width
         if pixel_format not in {"bgr24", "gray8"}:
             raise ValueError("pixel_format must be 'bgr24' or 'gray8'")
         self._pixel_format = pixel_format
@@ -262,6 +264,12 @@ class FfmpegRtspSource(CameraSource):
         return self._output_resolution(source_width, source_height)
 
     def _output_resolution(self, source_width: int, source_height: int) -> tuple[int, int]:
+        if self._maximum_width is not None and source_width > self._maximum_width:
+            scaled_height = max(
+                2,
+                round(source_height * self._maximum_width / source_width / 2) * 2,
+            )
+            return self._maximum_width, scaled_height
         requested = self._requested_width, self._requested_height
         if self._prefer_native_resolution:
             LOGGER.info(

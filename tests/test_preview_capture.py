@@ -61,8 +61,10 @@ def test_color_source_opens_only_while_preview_has_clients(
         ),
         stopped,
         lambda: active,
+        lambda: (1920, 20.0),
         offered.append,
         read_timeout_s=1.0,
+        fps_limit=60,
     )
     capture.start()
     try:
@@ -73,7 +75,8 @@ def test_color_source_opens_only_while_preview_has_clients(
         capture.clients_changed(True)
         assert _wait_for(lambda: len(offered) == 1)
         assert created[0]["pixel_format"] == "bgr24"
-        assert created[0]["fps"] == 15
+        assert created[0]["fps"] == 20
+        assert created[0]["maximum_width"] == 1920
 
         active = False
         capture.clients_changed(False)

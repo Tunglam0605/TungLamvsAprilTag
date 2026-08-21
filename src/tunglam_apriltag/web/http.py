@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import socket
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -238,6 +239,16 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 # Abandoned MJPEG clients must not retain handler threads when
                 # their TCP receive buffers stop accepting frames.
                 self.connection.settimeout(5.0)
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                # Bound queued MJPEG data. If a browser/network is slower than
+                # the encoder, the handler blocks near the current frame and
+                # then resumes from the latest published JPEG instead of
+                # accumulating seconds of stale video in the kernel buffer.
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET,
+                    socket.SO_SNDBUF,
+                    512 * 1024,
+                )
                 self.send_response(HTTPStatus.OK)
                 self.send_header(
                     "Content-Type",
@@ -248,6 +259,7 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     "no-store, no-cache, must-revalidate",
                 )
                 self.send_header("Pragma", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("X-Frame-Options", "DENY")
                 self.end_headers()
