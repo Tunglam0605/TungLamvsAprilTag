@@ -13,6 +13,7 @@ import time
 import numpy as np
 import pytest
 
+from tunglam_apriltag.camera import ffmpeg_rtsp as ffmpeg_module
 from tunglam_apriltag.camera import source
 from tunglam_apriltag.camera.base import CameraSource
 from tunglam_apriltag.camera.ffmpeg_rtsp import FfmpegRtspSource
@@ -530,6 +531,53 @@ class TestCameraSimulated:
 
         assert camera._output_resolution(2560, 1440) == (1920, 1080)
         assert camera._output_resolution(1280, 720) == (1280, 720)
+
+    def test_low_latency_preview_reuses_cached_resolution_without_probe(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = "rtsp://cached-preview.example.invalid/stream"
+        ffmpeg_module._remember_native_resolution(source, (2304, 1296))
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.shutil.which",
+            lambda _name: pytest.fail("cached preview must not launch ffprobe"),
+        )
+        camera = FfmpegRtspSource(
+            source,
+            width=3840,
+            height=2160,
+            fps=20,
+            prefer_native_resolution=True,
+            maximum_width=1920,
+            prefer_cached_resolution=True,
+        )
+
+        assert camera._resolve_output_resolution() == (1920, 1080)
+
+    def test_low_latency_preview_uses_aggressive_rtsp_probe_options(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        command: list[str] = []
+
+        class FakeProcess:
+            stdout = object()
+
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.subprocess.Popen",
+            lambda args, **_kwargs: (command.extend(args) or FakeProcess()),
+        )
+        camera = FfmpegRtspSource(
+            "rtsp://fast-preview.example.invalid/stream",
+            width=1920,
+            height=1080,
+            fps=20,
+            low_latency_start=True,
+        )
+
+        camera._spawn_process("ffmpeg", "software")
+
+        assert command[command.index("-analyzeduration") + 1] == "0"
+        assert command[command.index("-probesize") + 1] == "32"
+        assert command[command.index("-max_delay") + 1] == "0"
 
     def test_ffmpeg_read_returns_immutable_bytes_backed_frame_without_copy(self) -> None:
         class FakeOutput:

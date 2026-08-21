@@ -94,6 +94,8 @@ class DemandColorPreviewCapture:
                 prefer_native_resolution=self._config.resolution_mode == "auto",
                 pixel_format="bgr24",
                 maximum_width=maximum_width,
+                prefer_cached_resolution=True,
+                low_latency_start=True,
             )
             with self._lock:
                 self._source = source

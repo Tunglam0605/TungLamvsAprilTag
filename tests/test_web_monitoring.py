@@ -870,6 +870,38 @@ def test_preview_smooth_profile_resizes_only_encoded_web_image(
     assert not worker._preview_thread.is_alive()
 
 
+def test_external_color_preview_bootstraps_from_latest_gray_frame() -> None:
+    encoded = threading.Event()
+    observed: dict[str, object] = {}
+
+    def encode(image: np.ndarray, quality: int) -> bytes:
+        observed.update(shape=image.shape, quality=quality)
+        encoded.set()
+        return b"gray-bootstrap"
+
+    worker = monitoring.CameraWorker(
+        CameraConfig("cam-a", "Camera A", "Kho", "0"),
+        presence_callback=None,
+    )
+    worker._preview_jpeg_encoder = encode
+    worker._use_external_color_preview()
+    with worker._frame_ready:
+        worker._latest_frame = (
+            np.zeros((720, 1280), dtype=np.uint8),
+            1.0,
+            1,
+            worker._connection_generation,
+        )
+    worker._preview_thread.start()
+    try:
+        worker.add_preview_client(1, "high")
+        assert encoded.wait(timeout=1.0)
+        assert worker.snapshot("high").jpeg == b"gray-bootstrap"
+        assert observed == {"shape": (720, 1280), "quality": 80}
+    finally:
+        worker.stop()
+        worker.join(timeout=1.0)
+
 def test_preview_profiles_bound_overview_load_but_keep_original_unlimited() -> None:
     assert monitoring.PREVIEW_PROFILES["high"].maximum_fps == 20.0
     assert monitoring.PREVIEW_PROFILES["original"].maximum_fps is None

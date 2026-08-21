@@ -47,6 +47,12 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
   bounds high-quality overview video at 1920 px/20 FPS, and limits the MJPEG
   socket queue so multi-camera viewing drops stale frames instead of building
   visible latency. Recognition resolution/FPS and MQTT/FSM remain independent.
+- WebUI preview startup reuses the native resolution already cached by the
+  continuously running recognition source, avoiding a redundant RTSP `ffprobe`
+  and its multi-second/tunnel timeout whenever an operator presses View.
+- Linux GRAY8 recognition supplies an immediate live bootstrap image while the
+  independent color decoder waits for an HEVC keyframe; supported cameras also
+  use aggressive FFmpeg probe settings with automatic standard-start fallback.
 
 ### Validation
 

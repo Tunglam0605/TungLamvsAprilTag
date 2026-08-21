@@ -82,6 +82,8 @@ class FfmpegRtspSource(CameraSource):
         prefer_native_resolution: bool = False,
         pixel_format: str = "bgr24",
         maximum_width: int | None = None,
+        prefer_cached_resolution: bool = False,
+        low_latency_start: bool = False,
     ) -> None:
         """Store RTSP and output settings; FFmpeg starts lazily in ``open``."""
         self._source = source
@@ -92,6 +94,8 @@ class FfmpegRtspSource(CameraSource):
         self._fps = fps
         self._prefer_native_resolution = prefer_native_resolution
         self._maximum_width = maximum_width
+        self._prefer_cached_resolution = prefer_cached_resolution
+        self._low_latency_start = low_latency_start
         if pixel_format not in {"bgr24", "gray8"}:
             raise ValueError("pixel_format must be 'bgr24' or 'gray8'")
         self._pixel_format = pixel_format
@@ -107,6 +111,7 @@ class FfmpegRtspSource(CameraSource):
         self._decode_backend: str | None = None
         self._decode_fallback_reason: str | None = None
         self._software_fallback_attempted = False
+        self._standard_start_fallback_attempted = False
         self._frames_read = 0
 
     def open(self) -> None:
@@ -125,6 +130,7 @@ class FfmpegRtspSource(CameraSource):
                 else None
             )
             self._software_fallback_attempted = False
+            self._standard_start_fallback_attempted = False
             self._frames_read = 0
             process = self._spawn_process(
                 ffmpeg_path or "ffmpeg",
@@ -179,6 +185,21 @@ class FfmpegRtspSource(CameraSource):
                 "nobuffer",
                 "-flags",
                 "low_delay",
+            ]
+        )
+        if self._low_latency_start and not self._standard_start_fallback_attempted:
+            command.extend(
+                [
+                    "-analyzeduration",
+                    "0",
+                    "-probesize",
+                    "32",
+                    "-max_delay",
+                    "0",
+                ]
+            )
+        command.extend(
+            [
                 # ``-timeout`` is the RTSP input option supported by current
                 # Windows FFmpeg builds.  ``-rw_timeout`` makes FFmpeg exit
                 # before opening the stream on FFmpeg 8.x.
@@ -224,6 +245,14 @@ class FfmpegRtspSource(CameraSource):
 
     def _resolve_output_resolution(self) -> tuple[int, int]:
         """Limit processing size without ever upscaling a smaller RTSP stream."""
+        if self._prefer_cached_resolution:
+            cached = _cached_native_resolution(self._source)
+            if cached is not None:
+                LOGGER.debug(
+                    "Using cached RTSP resolution %dx%d for low-latency open",
+                    *cached,
+                )
+                return self._output_resolution(*cached)
         probe = shutil.which("ffprobe")
         if probe is None:
             return self._resolution_after_probe_failure("ffprobe is unavailable")
@@ -321,13 +350,35 @@ class FfmpegRtspSource(CameraSource):
             raise RuntimeError("Camera not opened — call open() first")
         raw_frame, timed_out = self._read_from_process(process)
         if timed_out:
-            LOGGER.warning(
-                "FFmpeg produced no complete frame for %.1f seconds from %s; reconnecting",
-                self._read_timeout_seconds,
-                redact_camera_source(self._source),
-            )
-            self._expire_process(process)
-            return None, None
+            if (
+                self._low_latency_start
+                and self._frames_read == 0
+                and not self._standard_start_fallback_attempted
+            ):
+                process = self._fallback_to_standard_start(process)
+                if process is not None:
+                    raw_frame, timed_out = self._read_from_process(process)
+            if timed_out:
+                LOGGER.warning(
+                    "FFmpeg produced no complete frame for %.1f seconds from %s; reconnecting",
+                    self._read_timeout_seconds,
+                    redact_camera_source(self._source),
+                )
+                self._expire_process(process)
+                return None, None
+        if (
+            len(raw_frame) != self._frame_size
+            and self._frames_read == 0
+            and self._low_latency_start
+            and not self._standard_start_fallback_attempted
+        ):
+            process = self._fallback_to_standard_start(process)
+            if process is None:
+                return None, None
+            raw_frame, timed_out = self._read_from_process(process)
+            if timed_out:
+                self._expire_process(process)
+                return None, None
         if (
             len(raw_frame) != self._frame_size
             and self._frames_read == 0
@@ -343,6 +394,12 @@ class FfmpegRtspSource(CameraSource):
                 return None, None
         if len(raw_frame) != self._frame_size:
             return None, None
+        return self._frame_from_bytes(raw_frame)
+
+    def _frame_from_bytes(self, raw_frame: bytes) -> tuple[np.ndarray, float] | tuple[None, None]:
+        """Publish one validated raw frame after fast/decoder fallback handling."""
+        if len(raw_frame) != self._frame_size:
+            return None, None
         self._frames_read += 1
         # ``raw_frame`` is immutable bytes. NumPy keeps it alive as the
         # backing store, so this view is safe to return without duplicating
@@ -354,6 +411,37 @@ class FfmpegRtspSource(CameraSource):
         )
         frame = np.frombuffer(raw_frame, dtype=np.uint8).reshape(shape)
         return frame, time.monotonic()
+
+    def _fallback_to_standard_start(
+        self,
+        failed_process: subprocess.Popen[bytes],
+    ) -> subprocess.Popen[bytes] | None:
+        """Retry unusual RTSP sources without aggressive probe options."""
+        with self._lock:
+            if self._closed or self._process is not failed_process:
+                return None
+            self._process = None
+            self._standard_start_fallback_attempted = True
+            backend = self._decode_backend or _SOFTWARE_DECODE_BACKEND
+        reader = self._detach_process_reader(failed_process)
+        self._stop_process(failed_process)
+        self._join_reader(reader)
+        LOGGER.info(
+            "Fast RTSP start is unsupported by %s; retrying standard startup",
+            redact_camera_source(self._source),
+        )
+        try:
+            process = self._spawn_process(shutil.which("ffmpeg") or "ffmpeg", backend)
+        except RuntimeError:
+            LOGGER.exception("Failed to retry standard RTSP startup")
+            return None
+        with self._lock:
+            if self._closed:
+                self._stop_process(process)
+                return None
+            self._process = process
+        self._ensure_reader(process)
+        return process
 
     @property
     def _read_timeout_seconds(self) -> float:

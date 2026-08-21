@@ -190,9 +190,12 @@ class CameraPreviewMixin:
                     self._jpeg_latency_ms = None
             self._preview_ready.notify_all()
             active = self._preview_clients > 0
+            became_active = previous == 0 and active
         changed = getattr(self, "_preview_clients_changed", None)
         if callable(changed):
             changed(active)
+        if became_active and self._external_color_preview:
+            self._queue_recognition_bootstrap()
 
     def _use_external_color_preview(self) -> None:
         """Prevent grayscale recognition frames from replacing color preview."""
@@ -217,6 +220,16 @@ class CameraPreviewMixin:
             self._latest_color_frame = frame
             debug = self._latest_preview_debug
         self._queue_preview(frame, debug)
+
+    def _queue_recognition_bootstrap(self) -> None:
+        """Show the current GRAY8 frame while a color RTSP keyframe is pending."""
+        with self._frame_ready:
+            latest = self._latest_frame
+        if latest is None:
+            return
+        with self._preview_lock:
+            debug = self._latest_preview_debug
+        self._queue_preview(latest[0], debug)
 
     def _has_preview_clients(self) -> bool:
         with self._preview_lock:

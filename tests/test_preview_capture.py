@@ -77,6 +77,8 @@ def test_color_source_opens_only_while_preview_has_clients(
         assert created[0]["pixel_format"] == "bgr24"
         assert created[0]["fps"] == 20
         assert created[0]["maximum_width"] == 1920
+        assert created[0]["prefer_cached_resolution"] is True
+        assert created[0]["low_latency_start"] is True
 
         active = False
         capture.clients_changed(False)

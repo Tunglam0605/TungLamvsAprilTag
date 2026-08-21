@@ -19,6 +19,8 @@ def make_camera_source(
     prefer_native_resolution: bool = False,
     pixel_format: str = "bgr24",
     maximum_width: int | None = None,
+    prefer_cached_resolution: bool = False,
+    low_latency_start: bool = False,
 ) -> CameraSource:
     """Create a source without adding a second reconnect loop."""
     if (
@@ -35,6 +37,8 @@ def make_camera_source(
             prefer_native_resolution=prefer_native_resolution,
             pixel_format=pixel_format,
             maximum_width=maximum_width,
+            prefer_cached_resolution=prefer_cached_resolution,
+            low_latency_start=low_latency_start,
         )
     if pixel_format != "bgr24":
         raise ValueError("grayscale capture requires an FFmpeg RTSP source")
