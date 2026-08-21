@@ -4,6 +4,19 @@ Mọi thay đổi đáng chú ý của TungLamvsAprilTag được ghi trong file
 dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổi contract nếu
 được ghi rõ trong release note.
 
+## [Unreleased]
+
+### Added
+
+- Durable monitoring-config writes with file/directory `fsync`, five rotating
+  backups and a validated `last-known-good` recovery copy.
+- Fail-closed startup recovery with redacted recovery state in administrator
+  metrics and preservation of the most recent corrupt input for diagnostics.
+- SQLite full auto-vacuum and bounded WAL files so deleted evidence releases
+  disk space after the seven-day/1 GB retention cleanup.
+- Rate-limited systemd journal output and an optional 512 MB/14-day journald
+  policy for dedicated Ubuntu appliances.
+
 ## [0.9.0] - 2026-08-21
 
 ### Added

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import io
+import logging
 import os
 import pathlib
 import re
@@ -53,8 +55,35 @@ DEFAULT_DETECTOR_INITIAL_WIDTH = 1280
 DEFAULT_MINIMUM_WORKING_TAG_EDGE_PX = 14.0
 DEFAULT_REFERENCE_RESCAN_INTERVAL_S = 300.0
 DEFAULT_REFERENCE_RESCAN_CONFIRMATION_SAMPLES = 3
+CONFIG_BACKUP_COUNT = 5
 
 _CAMERA_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
+LOGGER = logging.getLogger(__name__)
+
+
+class ConfigurationRecoveryError(RuntimeError):
+    """Raised when a broken primary config has no valid recovery copy."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ConfigLoadResult:
+    """Validated startup config plus a redacted durability/recovery summary."""
+
+    config: MonitoringConfig
+    state: str
+    source: str
+    primary_error: str | None = None
+    protection_error: str | None = None
+
+    def status(self) -> dict[str, str | bool | None]:
+        """Return safe diagnostics without paths, credentials or TOML content."""
+        return {
+            "state": self.state,
+            "loaded_from": self.source,
+            "recovered": self.state == "recovered",
+            "primary_error": self.primary_error,
+            "protection_error": self.protection_error,
+        }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,6 +118,136 @@ def load_monitoring_config(path: pathlib.Path | str) -> MonitoringConfig:
     with open(resolved, "rb") as fh:
         raw: dict[str, Any] = load_toml(fh)
     return monitoring_config_from_mapping(raw)
+
+
+def load_monitoring_config_resilient(path: pathlib.Path | str) -> ConfigLoadResult:
+    """Load the primary config or atomically recover the newest validated copy.
+
+    A missing config with no recovery files remains a supported first-run empty
+    setup. An existing but invalid config never silently becomes an empty setup:
+    startup restores the last-known-good/backup copy or fails closed.
+    """
+    target = pathlib.Path(path).resolve()
+    last_known_good = _last_known_good_path(target)
+    primary_error: str | None = None
+
+    if target.exists():
+        try:
+            config = _load_existing_config(target)
+        except (OSError, TypeError, ValueError) as exc:
+            primary_error = _safe_error(exc)
+            LOGGER.error(
+                "Primary monitoring configuration is invalid; attempting recovery: %s",
+                primary_error,
+            )
+        else:
+            protection_error = _protect_valid_primary(target, last_known_good)
+            return ConfigLoadResult(
+                config=config,
+                state="ok" if protection_error is None else "degraded",
+                source="primary",
+                protection_error=protection_error,
+            )
+
+    candidates = (last_known_good, *_backup_paths(target))
+    candidate_errors: list[str] = []
+    for candidate in candidates:
+        if not candidate.exists():
+            continue
+        try:
+            _load_existing_config(candidate)
+            recovered_bytes = candidate.read_bytes()
+        except (OSError, TypeError, ValueError) as exc:
+            candidate_errors.append(f"{_recovery_source(target, candidate)}: {_safe_error(exc)}")
+            continue
+
+        if target.exists():
+            try:
+                _atomic_write_bytes(_corrupt_path(target), target.read_bytes())
+            except OSError as exc:
+                # Preserving the broken input is useful diagnostics, but must
+                # not prevent recovery from a known-good configuration.
+                LOGGER.warning("Could not preserve invalid primary config: %s", exc)
+        _atomic_write_bytes(target, recovered_bytes)
+        config = _load_existing_config(target)
+        protection_error = _protect_valid_primary(target, last_known_good)
+        source = _recovery_source(target, candidate)
+        LOGGER.warning("Recovered monitoring configuration from %s", source)
+        return ConfigLoadResult(
+            config=config,
+            state="recovered",
+            source=source,
+            primary_error=primary_error or "primary configuration was missing",
+            protection_error=protection_error,
+        )
+
+    if not target.exists() and primary_error is None:
+        return ConfigLoadResult(
+            config=MonitoringConfig(),
+            state="first_run",
+            source="defaults",
+        )
+
+    details = "; ".join(candidate_errors) if candidate_errors else "no recovery copy exists"
+    raise ConfigurationRecoveryError(
+        "Primary monitoring configuration is invalid and recovery failed: " + details
+    )
+
+
+def _load_existing_config(path: pathlib.Path) -> MonitoringConfig:
+    """Strictly parse one existing config path."""
+    with open(path, "rb") as handle:
+        raw: dict[str, Any] = load_toml(handle)
+    return monitoring_config_from_mapping(raw)
+
+
+def _config_from_bytes(payload: bytes) -> MonitoringConfig:
+    """Validate serialized TOML before it can replace a durable file."""
+    raw: dict[str, Any] = load_toml(io.BytesIO(payload))
+    return monitoring_config_from_mapping(raw)
+
+
+def _last_known_good_path(target: pathlib.Path) -> pathlib.Path:
+    return target.with_name(f"{target.name}.last-known-good")
+
+
+def _backup_paths(target: pathlib.Path) -> tuple[pathlib.Path, ...]:
+    return tuple(
+        target.with_name(f"{target.name}.backup.{index}")
+        for index in range(1, CONFIG_BACKUP_COUNT + 1)
+    )
+
+
+def _corrupt_path(target: pathlib.Path) -> pathlib.Path:
+    return target.with_name(f"{target.name}.corrupt")
+
+
+def _recovery_source(target: pathlib.Path, candidate: pathlib.Path) -> str:
+    if candidate == _last_known_good_path(target):
+        return "last-known-good"
+    return candidate.name.removeprefix(f"{target.name}.")
+
+
+def _safe_error(exc: BaseException) -> str:
+    """Describe validation failures without including file content or secrets."""
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _protect_valid_primary(
+    target: pathlib.Path,
+    last_known_good: pathlib.Path,
+) -> str | None:
+    """Refresh last-known-good; availability wins if protection storage fails."""
+    try:
+        payload = target.read_bytes()
+        _config_from_bytes(payload)
+        if not last_known_good.exists() or last_known_good.read_bytes() != payload:
+            _atomic_write_bytes(last_known_good, payload)
+        return None
+    except (OSError, TypeError, ValueError) as exc:
+        error = _safe_error(exc)
+        LOGGER.error("Monitoring configuration is valid but backup protection failed: %s", error)
+        return error
 
 
 def monitoring_config_from_mapping(raw: Mapping[str, Any]) -> MonitoringConfig:
@@ -357,22 +516,81 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
 
 
 def save_monitoring_config(path: pathlib.Path | str, config: MonitoringConfig) -> None:
-    """Atomically save WebUI configuration without introducing a TOML writer dependency."""
+    """Durably save validated TOML and maintain bounded rollback copies."""
     target = pathlib.Path(path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    content = _toml_text(config)
+    payload = _toml_text(config).encode("utf-8")
+    _config_from_bytes(payload)
+
+    if target.exists():
+        try:
+            previous = target.read_bytes()
+            _config_from_bytes(previous)
+            _rotate_config_backups(target)
+            _atomic_write_bytes(_backup_paths(target)[0], previous)
+        except (OSError, TypeError, ValueError) as exc:
+            # An externally damaged primary must never displace a valid backup.
+            LOGGER.warning("Skipping primary config backup because it is invalid: %s", exc)
+
+    _atomic_write_bytes(target, payload)
+    _load_existing_config(target)
+    protection_error = _protect_valid_primary(target, _last_known_good_path(target))
+    if protection_error is not None:
+        LOGGER.error(
+            "Configuration was saved but last-known-good protection is degraded: %s",
+            protection_error,
+        )
+
+
+def _rotate_config_backups(target: pathlib.Path) -> None:
+    """Rotate backup.1..backup.5 while keeping the newest prior config first."""
+    backups = _backup_paths(target)
+    for index in range(len(backups) - 1, 0, -1):
+        source = backups[index - 1]
+        if source.exists():
+            os.replace(source, backups[index])
+    _fsync_directory(target.parent)
+
+
+def _atomic_write_bytes(target: pathlib.Path, payload: bytes) -> None:
+    """Write, fsync and atomically replace one security-sensitive local file."""
+    target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
+        mode="wb",
         dir=target.parent,
+        prefix=f".{target.name}.",
+        suffix=".tmp",
         delete=False,
     ) as handle:
-        handle.write(content)
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
         temporary = pathlib.Path(handle.name)
     try:
+        os.chmod(temporary, 0o600)
+    except OSError:
+        pass
+    try:
         os.replace(temporary, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        _fsync_directory(target.parent)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _fsync_directory(directory: pathlib.Path) -> None:
+    """Persist directory entries on POSIX; Windows has no directory fsync API."""
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    descriptor = os.open(directory, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _camera_from_mapping(value: Any) -> CameraConfig:

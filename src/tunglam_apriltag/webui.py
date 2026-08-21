@@ -8,7 +8,7 @@ import logging
 import os
 import sys
 
-from tunglam_apriltag.camera.manager import MonitoringConfig
+from tunglam_apriltag.camera.manager import ConfigurationRecoveryError, MonitoringConfig
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.http import WebUiThreadingHTTPServer, make_handler
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
@@ -92,7 +92,7 @@ def main() -> int:
             args.session_seconds,
             camera_admin_token,
         )
-    except ValueError as exc:
+    except (ConfigurationRecoveryError, ValueError) as exc:
         LOGGER.error("%s", exc)
         return 2
     config: MonitoringConfig = application.manager.config

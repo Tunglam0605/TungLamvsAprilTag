@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -12,6 +13,8 @@ from typing import Any, Callable
 RETENTION_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
+LOGGER = logging.getLogger(__name__)
 
 
 class ReferenceRelocationHistory:
@@ -30,6 +33,7 @@ class ReferenceRelocationHistory:
         self._lock = threading.RLock()
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
+            self._ensure_auto_vacuum(connection)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute(
                 """
@@ -167,7 +171,10 @@ class ReferenceRelocationHistory:
     def cleanup(self) -> int:
         """Delete all records and images older than the seven-day retention window."""
         with self._lock, self._connect() as connection:
-            return self._delete_expired(connection, self._clock())
+            removed = self._delete_expired(connection, self._clock())
+        if removed:
+            self._truncate_wal()
+        return removed
 
     def _delete_expired(self, connection: sqlite3.Connection, now: float) -> int:
         cursor = connection.execute(
@@ -180,7 +187,25 @@ class ReferenceRelocationHistory:
         connection = sqlite3.connect(self.database_path, timeout=10.0)
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute(f"PRAGMA journal_size_limit={SQLITE_JOURNAL_SIZE_LIMIT_BYTES}")
         connection.execute("PRAGMA busy_timeout=5000")
         connection.execute("PRAGMA temp_store=MEMORY")
         connection.execute("PRAGMA secure_delete=ON")
         return connection
+
+    @staticmethod
+    def _ensure_auto_vacuum(connection: sqlite3.Connection) -> None:
+        """Make expired evidence release database pages instead of only rows."""
+        mode = int(connection.execute("PRAGMA auto_vacuum").fetchone()[0])
+        if mode == 1:  # FULL
+            return
+        connection.execute("PRAGMA auto_vacuum=FULL")
+        connection.execute("VACUUM")
+
+    def _truncate_wal(self) -> None:
+        """Best-effort WAL compaction after retention actually removed rows."""
+        try:
+            with self._connect() as connection:
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError as exc:
+            LOGGER.debug("Reference history WAL checkpoint deferred: %s", exc)

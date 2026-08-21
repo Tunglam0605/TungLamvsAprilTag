@@ -21,7 +21,7 @@ from tunglam_apriltag.camera.manager import (
     CameraMonitorManager,
     MonitoringConfig,
     ReferenceRelocation,
-    load_monitoring_config,
+    load_monitoring_config_resilient,
     monitoring_config_from_mapping,
     monitoring_config_to_mapping,
     save_monitoring_config,
@@ -246,7 +246,9 @@ class WebUiApplication:
         self.slot_history = SlotStateHistory(
             project_root / "data" / "warehouse-slot-history.db"
         )
-        config = load_monitoring_config(self.config_path)
+        config_result = load_monitoring_config_resilient(self.config_path)
+        self._configuration_health = config_result.status()
+        config = config_result.config
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         registry = _slot_registry(config)
         self._warehouse_runtime_lock = threading.RLock()
@@ -1405,6 +1407,7 @@ class WebUiApplication:
         return {
             "uptime_s": round(time.monotonic() - self._started_at, 3),
             "active_camera_count": sum(camera["enabled"] for camera in cameras),
+            "configuration": dict(self._configuration_health),
             "cameras": [
                 {
                     "id": camera["id"],

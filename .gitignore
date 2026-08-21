@@ -26,6 +26,9 @@ Thumbs.db
 config/*.local.toml
 config/monitoring.toml
 config/*rtsp*.toml
+config/*.last-known-good
+config/*.backup.*
+config/*.corrupt
 /pi_rtsp_display.toml
 !config/default.toml
 !config/camera.example.toml

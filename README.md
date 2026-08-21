@@ -83,6 +83,13 @@ và ghi log vào journal. Trước khi bật unit, phải bảo đảm không c�
 WebUI chạy tay giữ cổng 8080. Nếu tài khoản production không phải `aubot`, sửa
 `User`, `Group` và quyền thư mục trước khi cài unit.
 
+Trên thiết bị Ubuntu chuyên dụng, có thể cài
+[`packaging/systemd/journald-appliance.conf`](packaging/systemd/journald-appliance.conf)
+vào `/etc/systemd/journald.conf.d/60-tunglam-apriltag-appliance.conf`. Chính sách
+này giới hạn toàn bộ journal của máy ở 512 MB, giữ trống tối thiểu 2 GB và xóa
+log quá 14 ngày; không áp dụng nguyên trạng trên máy dùng chung nếu quản trị viên
+cần chính sách log khác.
+
 ### Cài và chạy phát triển bằng PowerShell
 
 ```powershell
@@ -518,6 +525,15 @@ công khai. API chỉ trả nguồn camera cho camera-admin; log redaction crede
 
 File thật: `config/monitoring.toml`; schema đầy đủ tham khảo tại
 `config/monitoring.example.toml`.
+
+Mỗi lần WebUI lưu cấu hình, server ghi file tạm trong cùng thư mục, `flush` và
+`fsync` dữ liệu, thay file chính bằng thao tác atomic rồi `fsync` thư mục trên
+Linux. Server giữ `monitoring.toml.last-known-good` và tối đa năm bản
+`monitoring.toml.backup.1` … `.backup.5`; tất cả dùng quyền `600` trên Ubuntu và
+được Git ignore. Khi khởi động, nếu file chính hỏng hoặc bị mất, server phục hồi
+theo thứ tự `last-known-good` rồi backup mới nhất. File hỏng gần nhất được giữ ở
+`monitoring.toml.corrupt` để chẩn đoán. Nếu không còn bản hợp lệ, server dừng với
+lỗi rõ ràng thay vì chạy kho rỗng và phát dữ liệu sai.
 
 ```toml
 schema_version = 1

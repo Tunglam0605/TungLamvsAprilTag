@@ -16,6 +16,8 @@ checklist does not claim that a soak test has passed.
 - Enable frozen detection only after collecting static-scene samples for that
   camera; tune its threshold before relying on it operationally.
 - Verify configuration backup/restore before commissioning.
+- Verify `monitoring.toml.last-known-good`, five rotating backups and permission
+  mode `600`; corrupt a copied test config, never the live production file.
 - With at least one active browser, measure multipart MJPEG frame-arrival FPS,
   p50/p95/max inter-frame gaps, JPEG latency and network throughput for every
   preview profile. High quality should approach source FPS; preview testing must
@@ -37,6 +39,11 @@ Before and after deployment, hash `config/monitoring.toml` and verify camera,
 ROI, warehouse and MQTT settings were not replaced by source synchronization.
 On Linux, record `decode_backend`, FFmpeg version, VAAPI/device availability,
 CPU, RAM, worker-thread count and FFmpeg process count.
+
+On a dedicated appliance, install `packaging/systemd/journald-appliance.conf`
+as a journald drop-in and confirm `journalctl --disk-usage` remains within the
+512 MB/14-day policy. The drop-in limits the host-wide journal, so coordinate a
+different policy when the Ubuntu machine runs unrelated services.
 
 ## Windows development/portable operation
 

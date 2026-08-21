@@ -27,6 +27,8 @@ ProtectSystem=full
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=tunglam-apriltag
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
 
 [Install]
 WantedBy=multi-user.target

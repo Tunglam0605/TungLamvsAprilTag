@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from tunglam_apriltag.web.slot_history import ROW_OVERHEAD_BYTES, SlotStateHistory
+from tunglam_apriltag.web.slot_history import (
+    ROW_OVERHEAD_BYTES,
+    SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
+    SlotStateHistory,
+)
 
 
 def _record(
@@ -109,6 +113,17 @@ def test_slot_history_expires_records_older_than_retention(tmp_path) -> None:
     assert history.cleanup() == 1
     assert history.image(expired_id) is None
     assert history.list_events("R01C01")["total_count"] == 0
+
+
+def test_slot_history_reclaims_pages_and_bounds_wal(tmp_path) -> None:
+    history = SlotStateHistory(tmp_path / "history.db")
+
+    with history._connect() as connection:
+        assert connection.execute("PRAGMA auto_vacuum").fetchone()[0] == 1
+        assert (
+            connection.execute("PRAGMA journal_size_limit").fetchone()[0]
+            == SQLITE_JOURNAL_SIZE_LIMIT_BYTES
+        )
 
 
 def test_slot_history_deletes_oldest_first_when_storage_limit_is_reached(tmp_path) -> None:

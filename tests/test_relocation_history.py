@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from tunglam_apriltag.web.relocation_history import (
     RETENTION_SECONDS,
+    SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
     ReferenceRelocationHistory,
 )
 
@@ -51,3 +52,14 @@ def test_history_records_images_counts_occurrences_and_expires(tmp_path) -> None
     assert store.cleanup() == 2
     assert store.list_events("gate-a", "A01", 4)["total_count"] == 0
     assert store.image(second_id) is None
+
+
+def test_relocation_history_reclaims_pages_and_bounds_wal(tmp_path) -> None:
+    store = ReferenceRelocationHistory(tmp_path / "history.db")
+
+    with store._connect() as connection:
+        assert connection.execute("PRAGMA auto_vacuum").fetchone()[0] == 1
+        assert (
+            connection.execute("PRAGMA journal_size_limit").fetchone()[0]
+            == SQLITE_JOURNAL_SIZE_LIMIT_BYTES
+        )
