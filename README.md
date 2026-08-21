@@ -5,6 +5,10 @@ RTSP, nhận diện AprilTag 2D và tổng hợp thành một trạng thái duy 
 kho. WebUI dùng để kỹ sư thiết lập và chẩn đoán; đầu ra tích hợp chính thức cho
 FMS/server công ty là MQTT một chiều.
 
+Nền tảng triển khai sản phẩm chính là **Ubuntu Server x86-64**. Windows được hỗ
+trợ để phát triển, chẩn đoán và tạo bản portable, nhưng không phải nền tảng vận
+hành mặc định của thiết bị server thương mại.
+
 > WebUI production không dùng pose 3D, TF hay bộ bám một mục tiêu để quyết định
 > trạng thái kho. Các chức năng đó nằm riêng trong `diagnostics/` để hiệu chuẩn
 > và thử nghiệm kỹ thuật.
@@ -29,12 +33,42 @@ FMS/server công ty là MQTT một chiều.
 
 ### Yêu cầu
 
-- Windows x64 và Python 3.9 trở lên khi chạy từ source.
-- `ffmpeg.exe` và `ffprobe.exe` trong `PATH`. `ffprobe` cần thiết khi camera dùng
+- Ubuntu Server x86-64 và Python 3.9 trở lên cho hệ thống production; Windows
+  x64 và Python 3.9 trở lên dùng được trong môi trường phát triển.
+- `ffmpeg` và `ffprobe` trong `PATH`. `ffprobe` cần thiết khi camera dùng
   `resolution_mode = "auto"` và hệ thống chưa biết độ phân giải native.
 - Camera/PC có tuyến mạng đến cổng RTSP, thông thường là TCP 554.
 
-### Cài và chạy từ source bằng PowerShell
+### Cài và chạy production trên Ubuntu
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv ffmpeg libturbojpeg0
+cd /opt/TungLamvsAprilTag
+python3 -m venv .venv
+./.venv/bin/python -m pip install --upgrade pip
+./.venv/bin/python -m pip install -e '.[fast-jpeg]'
+cp config/monitoring.example.toml config/monitoring.toml
+```
+
+Không ghi token vào Git. Khi chạy thử trong terminal, truyền token qua biến môi
+trường và bind LAN như sau:
+
+```bash
+export APRILTAG_WEBUI_TOKEN='<mat-khau-webui>'
+export APRILTAG_CAMERA_ADMIN_TOKEN='<mat-khau-quan-tri-camera>'
+./.venv/bin/python -m tunglam_apriltag.webui \
+  --config config/monitoring.toml \
+  --bind 0.0.0.0 \
+  --port 8080 \
+  --log-level INFO
+```
+
+Mở `http://<IPv4-của-server-Ubuntu>:8080`. Khi đưa vào vận hành lâu dài, dùng
+`systemd`, file environment chỉ đọc được bởi tài khoản service và đường dẫn
+tuyệt đối cho cấu hình/dữ liệu/log; không phụ thuộc terminal SSH.
+
+### Cài và chạy phát triển bằng PowerShell
 
 ```powershell
 cd "C:\Users\Admin\Documents\STM32\TungLamvsAprilTag"
@@ -44,17 +78,10 @@ python -m venv .venv
 Copy-Item config\monitoring.example.toml config\monitoring.toml
 ```
 
-Tùy chọn tăng tốc mã hóa JPEG bằng libjpeg-turbo:
+Tùy chọn tăng tốc mã hóa JPEG bằng libjpeg-turbo trên Windows:
 
 ```powershell
 & .\.venv\Scripts\python.exe -m pip install -e ".[fast-jpeg]"
-```
-
-Trên Ubuntu dùng libjpeg-turbo 2.x, cài thêm runtime trước khi cài extra:
-
-```bash
-sudo apt install libturbojpeg0
-./.venv/bin/python -m pip install -e '.[fast-jpeg]'
 ```
 
 Khi không có binding hoặc runtime tương thích, chương trình tự quay về
@@ -182,6 +209,8 @@ Telemetry `detector_backend` cho biết đang dùng `cpp` hay `python-ctypes`.
 ### Nguồn và reconnect
 
 - RTSP ưu tiên FFmpeg; nguồn webcam/file hoặc khi thiếu FFmpeg dùng OpenCV.
+- Trên Ubuntu production, FFmpeg ưu tiên hardware decode Linux phù hợp, gồm
+  VAAPI khi thiết bị/driver hỗ trợ; backend thực tế xuất ở `decode_backend`.
 - Trên Windows FFmpeg thử hardware decode phù hợp (`d3d11va`, `dxva2`, `qsv`,
   `cuda`) rồi tự fallback software.
 - GPU chỉ hỗ trợ giải mã video. AprilTag detector vẫn dùng CPU.
@@ -197,6 +226,25 @@ Telemetry `detector_backend` cho biết đang dùng `cpp` hay `python-ctypes`.
 
 `resolution_mode = "auto"` lấy độ phân giải cao nhất/native của stream bằng
 `ffprobe`. Chế độ thủ công không phóng to một stream vốn có độ phân giải thấp hơn.
+
+### Luồng xem camera trên WebUI
+
+Luồng nhận diện luôn dùng frame RTSP nguồn. Luồng xem WebUI là MJPEG độc lập,
+chỉ resize/JPEG-encode khi thực sự có browser xem camera; đóng hoặc rời trang
+camera sẽ giải phóng preview client mà không dừng nhận diện nền.
+
+| Chế độ | Chiều rộng preview | JPEG | FPS preview |
+| --- | ---: | ---: | ---: |
+| `Tự động` | Điện thoại dùng `Mượt`, desktop dùng `Chất lượng cao` | Theo profile | Theo profile |
+| `Mượt` | Tối đa 1280 px | 72 | Tối đa 10 FPS, lập lịch theo deadline |
+| `Chất lượng cao` | Tối đa 1920 px | 80 | Toàn bộ FPS nguồn camera |
+| `Nguyên bản` | Không resize | 82 | Toàn bộ FPS nguồn camera |
+
+Profile có giới hạn FPS dùng deadline tuyệt đối để giữ đúng tốc độ trung bình,
+không dùng phép “chưa đủ khoảng cách thì bỏ” vì cách đó có thể biến nguồn 15 FPS
+thành khoảng 7,5 FPS. Mỗi worker dùng latest-frame replacement nên browser chậm
+không tạo backlog và không chặn capture/detector. `jpeg_latency_ms` và
+`preview_clients` trong `/api/v1/metrics` dùng để kiểm chứng tải preview thực tế.
 
 ### ROI
 
@@ -744,6 +792,11 @@ Xem `/api/v1/metrics` hoặc debug camera: `capture_fps`, `processing_fps`,
 cạnh tag. Ưu tiên auto mode, ROI chính xác và hardware decode. Không giảm ảnh đến
 mức cạnh tag dưới `minimum_working_tag_edge_px`.
 
+Nếu nhận diện vẫn đạt 15 FPS nhưng hình WebUI giật, đo riêng nhịp multipart MJPEG
+và kiểm tra profile đang chọn. `Chất lượng cao` phải tiến gần FPS nguồn; `Mượt`
+được giới hạn 10 FPS. Với camera qua WireGuard/VPN, đo thêm ping jitter: không mất
+gói nhưng độ trễ dao động hàng trăm mili giây vẫn gây khựng cho một camera riêng.
+
 ### Không thấy cột GPU tăng
 
 AprilTag vẫn chạy CPU; GPU chỉ có thể decode video. Kiểm tra `decode_backend`,
@@ -796,9 +849,9 @@ Các file lớn như `camera/manager.py`, `camera-detail.js` và `app.css` nên 
 
 - [ ] Chốt IP, subnet, gateway/VPN và tuyến từ PC đến từng camera/broker.
 - [ ] Test từng RTSP bằng `ffplay` qua TCP trước khi thêm vào WebUI.
-- [ ] Đồng bộ thời gian Windows.
+- [ ] Đồng bộ thời gian Ubuntu bằng NTP và xác nhận timezone triển khai.
 - [ ] Đặt hai token mạnh, không ghi vào repo hoặc bản phát hành công khai.
-- [ ] Chỉ bind LAN khi cần và giới hạn Windows Firewall.
+- [ ] Chỉ bind LAN khi cần và giới hạn firewall của Ubuntu/reverse proxy.
 - [ ] Dùng VPN/HTTPS reverse proxy nếu đi qua mạng không tin cậy.
 - [ ] Chọn đúng family, in đúng ID và xác minh không trùng.
 - [ ] Cấu hình grid, slot view và ROI đúng vị trí vật lý.
@@ -808,7 +861,8 @@ Các file lớn như `camera/manager.py`, `camera-detail.js` và `app.css` nên 
 - [ ] Đối chiếu đồng thời topic `/json` và `/bits`.
 - [ ] Chạy soak với đúng độ phân giải và topology production.
 - [ ] Ghi baseline CPU, RAM, FPS cho số camera mục tiêu.
-- [ ] Nếu chạy service, dùng Task Scheduler/NSSM và tài khoản quyền tối thiểu.
+- [ ] Production chạy bằng `systemd`, tự khởi động lại có kiểm soát và tài khoản
+  service quyền tối thiểu; Task Scheduler/NSSM chỉ dành cho bản Windows.
 - [ ] Sao lưu cấu hình và giữ một release ổn định để rollback.
 
 Checklist phần cứng chi tiết nằm tại [docs/hardware-validation.md](docs/hardware-validation.md),

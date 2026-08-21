@@ -870,6 +870,26 @@ def test_preview_smooth_profile_resizes_only_encoded_web_image(
     assert not worker._preview_thread.is_alive()
 
 
+def test_preview_profiles_prioritize_full_source_rate_for_high_quality() -> None:
+    assert monitoring.PREVIEW_PROFILES["high"].maximum_fps is None
+    assert monitoring.PREVIEW_PROFILES["original"].maximum_fps is None
+
+
+def test_preview_rate_limiter_preserves_requested_average_rate() -> None:
+    worker = monitoring.CameraWorker(
+        CameraConfig("cam-a", "Camera A", "Kho", "0"),
+        presence_callback=None,
+    )
+    profile = monitoring.PREVIEW_PROFILES["smooth"]
+    # Fifteen equally spaced source frames should yield ten preview frames,
+    # rather than every other frame (7.5 FPS) as with elapsed-time skipping.
+    due = [
+        worker._preview_frame_is_due("smooth", profile, 100.0 + index / 15.0)
+        for index in range(15)
+    ]
+    assert sum(due) == 10
+
+
 def test_worker_does_not_encode_preview_without_clients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

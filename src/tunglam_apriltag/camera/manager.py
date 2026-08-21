@@ -106,7 +106,9 @@ class PreviewProfile:
 
 PREVIEW_PROFILES: dict[str, PreviewProfile] = {
     "smooth": PreviewProfile(maximum_width=1280, quality=72, maximum_fps=10.0),
-    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=12.0),
+    # A capable desktop should see every source frame.  Capping a 15 FPS source at
+    # 12 FPS with frame skipping used to produce only about 7.5 FPS in practice.
+    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=None),
     "original": PreviewProfile(maximum_width=None, quality=82, maximum_fps=None),
 }
 DEFAULT_PREVIEW_PROFILE = "high"
@@ -278,7 +280,7 @@ class CameraWorker:
             profile: 0 for profile in PREVIEW_PROFILES
         }
         self._preview_variants: dict[str, _PreviewVariant] = {}
-        self._preview_last_encoded_at = {
+        self._preview_next_encode_at = {
             profile: 0.0 for profile in PREVIEW_PROFILES
         }
         self._preview_epoch = 0
@@ -529,7 +531,11 @@ class CameraWorker:
             previous_profile = self._preview_profile_clients[profile]
             self._preview_profile_clients[profile] = max(0, previous_profile + delta)
             self._preview_clients = max(0, self._preview_clients + delta)
+            if previous_profile == 0 and self._preview_profile_clients[profile] > 0:
+                # A newly opened viewer receives the very next frame immediately.
+                self._preview_next_encode_at[profile] = 0.0
             if previous_profile > 0 and self._preview_profile_clients[profile] == 0:
+                self._preview_next_encode_at[profile] = 0.0
                 with self._lock:
                     self._preview_variants.pop(profile, None)
             if previous > 0 and self._preview_clients == 0:
@@ -826,11 +832,7 @@ class CameraWorker:
             for profile_name in active_profiles:
                 profile = PREVIEW_PROFILES[profile_name]
                 now = time.perf_counter()
-                if (
-                    profile.maximum_fps is not None
-                    and now - self._preview_last_encoded_at[profile_name]
-                    < 1.0 / profile.maximum_fps
-                ):
+                if not self._preview_frame_is_due(profile_name, profile, now):
                     continue
                 image = preview.frame
                 if profile.maximum_width is not None and image.shape[1] > profile.maximum_width:
@@ -864,7 +866,6 @@ class CameraWorker:
                         frame_width=preview.frame_width,
                         frame_height=preview.frame_height,
                     )
-                    self._preview_last_encoded_at[profile_name] = encoded_at
                 with self._lock:
                     self._preview_variants[profile_name] = variant
                     self._snapshot = dataclasses.replace(
@@ -878,6 +879,31 @@ class CameraWorker:
                     )
             if total_latency_ms > 0.0:
                 self._record_jpeg_latency(total_latency_ms)
+
+    def _preview_frame_is_due(
+        self,
+        profile_name: str,
+        profile: PreviewProfile,
+        now: float,
+    ) -> bool:
+        """Schedule capped previews without accidentally halving source FPS.
+
+        Advancing an absolute deadline preserves the requested average rate when
+        source frames do not divide evenly into it (for example 15 FPS -> 10 FPS).
+        After a long pause the deadline is realigned so no stale timing debt is
+        carried into a newly resumed stream.
+        """
+        if profile.maximum_fps is None:
+            return True
+        interval = 1.0 / profile.maximum_fps
+        deadline = self._preview_next_encode_at[profile_name]
+        if deadline > now:
+            return False
+        if deadline <= 0.0 or now - deadline >= interval:
+            self._preview_next_encode_at[profile_name] = now + interval
+        else:
+            self._preview_next_encode_at[profile_name] = deadline + interval
+        return True
 
     def _invalidate_preview(self) -> None:
         """Discard queued/in-flight output after a stream or processing failure."""
