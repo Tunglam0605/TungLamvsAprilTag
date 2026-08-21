@@ -427,6 +427,141 @@ body.camera-wall-expanded { overflow: hidden; }
 #overviewCameraPanel.is-wide .section-heading { margin: 0; }
 #overviewCameraPanel.is-wide .camera-grid { min-height: calc(100dvh - 150px); }
 #overviewCameraPanel.is-wide .camera-grid.camera-grid-single .camera-frame { min-height: min(72dvh, 860px); }
+
+/* Fullscreen mode for individual camera card and overview panel */
+.camera-card:fullscreen,
+.camera-card:-webkit-full-screen,
+.camera-card.is-fullscreen {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  background: #020617 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  z-index: 99999 !important;
+  box-shadow: none !important;
+}
+
+.camera-card:fullscreen .camera-header,
+.camera-card:-webkit-full-screen .camera-header,
+.camera-card.is-fullscreen .camera-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  background: linear-gradient(180deg, rgba(2, 6, 23, 0.92) 0%, rgba(2, 6, 23, 0.5) 70%, transparent 100%);
+  backdrop-filter: blur(8px);
+  border: none;
+  padding: 16px 24px;
+  pointer-events: auto;
+  opacity: 0.9;
+  transition: opacity 0.25s ease;
+}
+
+.camera-card:fullscreen:hover .camera-header,
+.camera-card:-webkit-full-screen:hover .camera-header,
+.camera-card.is-fullscreen:hover .camera-header {
+  opacity: 1;
+}
+
+.camera-card:fullscreen .camera-frame,
+.camera-card:-webkit-full-screen .camera-frame,
+.camera-card.is-fullscreen .camera-frame {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+  max-height: 100%;
+  display: grid;
+  place-items: center;
+  background: #000000;
+  cursor: zoom-out;
+}
+
+.camera-card:fullscreen .camera-frame img,
+.camera-card:-webkit-full-screen .camera-frame img,
+.camera-card.is-fullscreen .camera-frame img {
+  width: 100%;
+  height: 100%;
+  max-height: 100vh;
+  object-fit: contain;
+}
+
+.camera-card:fullscreen .camera-footer,
+.camera-card:-webkit-full-screen .camera-footer,
+.camera-card.is-fullscreen .camera-footer {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  background: linear-gradient(0deg, rgba(2, 6, 23, 0.92) 0%, rgba(2, 6, 23, 0.5) 70%, transparent 100%);
+  backdrop-filter: blur(8px);
+  border: none;
+  padding: 16px 24px;
+  pointer-events: auto;
+  opacity: 0.9;
+  transition: opacity 0.25s ease;
+}
+
+.camera-card:fullscreen:hover .camera-footer,
+.camera-card:-webkit-full-screen:hover .camera-footer,
+.camera-card.is-fullscreen:hover .camera-footer {
+  opacity: 1;
+}
+
+.camera-frame-fullscreen-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.82);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  opacity: 0;
+  transform: scale(0.92);
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+  cursor: pointer;
+}
+
+.camera-frame:hover .camera-frame-fullscreen-btn,
+.camera-frame-fullscreen-btn:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.camera-frame-fullscreen-btn:hover {
+  background: var(--surface-strong);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.camera-frame-fullscreen-btn svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 2;
+  fill: none;
+}
+
 .camera-card {
   min-width: 0;
   overflow: hidden;
@@ -1863,7 +1998,14 @@ body.camera-wall-expanded { overflow: hidden; }
   .warehouse-settings-actions { grid-column: 9 / -1; }
 }
 
+#view-warehouse.is-read-only .warehouse-table td input {
+  pointer-events: none;
+}
+
 @media (max-width: 620px) {
+  .topbar-actions { grid-column: 2; grid-row: 1; }
+  .connection-pill { width: 44px; min-width: 44px; font-size: 0; }
+  .account-button { min-width: 44px; }
   .warehouse-settings { display: grid; grid-template-columns: 1fr; gap: 12px; padding: 14px; }
   .warehouse-settings-heading,
   .warehouse-identity-fields,

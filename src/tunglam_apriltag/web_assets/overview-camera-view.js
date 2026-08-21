@@ -36,6 +36,14 @@ export class OverviewCameraView {
     document.addEventListener("keydown", event => {
       if (event.key === "Escape" && this.expanded) this.setExpanded(false);
     });
+    document.addEventListener("fullscreenchange", () => {
+      const isFs = Boolean(document.fullscreenElement);
+      if (!isFs && this.expanded) {
+        this.setExpanded(false);
+      } else if (isFs && !this.expanded) {
+        this.setExpanded(true);
+      }
+    });
   }
 
   render(cameras) {
@@ -89,7 +97,20 @@ export class OverviewCameraView {
   }
 
   toggleExpanded() {
-    this.setExpanded(!this.expanded);
+    const nextState = !this.expanded;
+    if (nextState) {
+      const target = this.displayMode === "single"
+        ? (this.grid.querySelector(".camera-card") || this.panel)
+        : this.panel;
+      if (target && target.requestFullscreen) {
+        target.requestFullscreen().catch(() => {});
+      }
+    } else {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+    this.setExpanded(nextState);
   }
 
   setExpanded(expanded) {

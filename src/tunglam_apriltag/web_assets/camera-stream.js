@@ -14,14 +14,26 @@ const PLAY_ICON = `
   </svg>`;
 
 export class CameraStreams {
-  constructor({getConfig, text, onOpenCamera}) {
+  constructor({getConfig, text, onOpenCamera, canConfigure = () => false}) {
     this.getConfig = getConfig;
     this.text = text;
     this.onOpenCamera = onOpenCamera;
+    this.canConfigure = canConfigure;
     this.activeByHost = new WeakMap();
     this.activeOwnerByCameraId = new Map();
     this.revisions = new Map();
     this.runtimeById = new Map();
+
+    document.addEventListener("fullscreenchange", () => {
+      document.querySelectorAll(".camera-card").forEach(c => {
+        const isFs = document.fullscreenElement === c;
+        c.classList.toggle("is-fullscreen", isFs);
+        const btn = c.querySelector('[data-stream-action="fullscreen"]');
+        if (btn) {
+          btn.textContent = this.text(isFs ? "exitFullscreenCamera" : "fullscreenCamera");
+        }
+      });
+    });
   }
 
   streamUrl(cameraId) {
@@ -103,6 +115,12 @@ export class CameraStreams {
 
     const frame = document.createElement("div");
     frame.className = "camera-frame";
+    frame.addEventListener("dblclick", () => {
+      if (this.isActive(host, camera.id)) {
+        this.toggleFullscreen(card);
+      }
+    });
+
     const geometryAlert = document.createElement("div");
     geometryAlert.className = "camera-geometry-alert";
     geometryAlert.hidden = true;
@@ -191,6 +209,7 @@ export class CameraStreams {
     if (frame.dataset.mode === "stream" && frame.querySelector("img.preview")) {
       frame.querySelector("img.preview").alt = `${camera.label} ${this.text("liveStream")}`;
       this.renderDetectionOverlay(frame, camera);
+      this.ensureFullscreenButton(frame, card);
       return;
     }
     frame.dataset.mode = "stream";
@@ -202,6 +221,26 @@ export class CameraStreams {
     image.src = this.streamUrl(camera.id);
     frame.append(image);
     this.renderDetectionOverlay(frame, camera);
+    this.ensureFullscreenButton(frame, card);
+  }
+
+  ensureFullscreenButton(frame, card) {
+    if (!frame.querySelector(".camera-frame-fullscreen-btn")) {
+      const fsBtn = document.createElement("button");
+      fsBtn.className = "camera-frame-fullscreen-btn";
+      fsBtn.type = "button";
+      fsBtn.title = this.text("fullscreenCamera");
+      fsBtn.setAttribute("aria-label", this.text("fullscreenCamera"));
+      fsBtn.innerHTML = `
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>
+        </svg>`;
+      fsBtn.addEventListener("click", event => {
+        event.stopPropagation();
+        this.toggleFullscreen(card);
+      });
+      frame.append(fsBtn);
+    }
   }
 
   renderDetectionOverlay(frame, camera) {
@@ -210,7 +249,8 @@ export class CameraStreams {
 
   updateActions(host, card, camera, active) {
     const actions = card.querySelector(".camera-actions");
-    const mode = `${active}|${card.dataset.detail}`;
+    const configurable = this.canConfigure();
+    const mode = `${active}|${card.dataset.detail}|${configurable}`;
     if (actions.dataset.mode !== mode) {
       actions.dataset.mode = mode;
       actions.replaceChildren();
@@ -220,9 +260,14 @@ export class CameraStreams {
         stop.className = "button secondary";
         stop.dataset.streamAction = "stop";
         stop.addEventListener("click", () => this.setActive(host, camera.id, false));
-        actions.append(stop);
+        const fullscreen = document.createElement("button");
+        fullscreen.type = "button";
+        fullscreen.className = "button secondary";
+        fullscreen.dataset.streamAction = "fullscreen";
+        fullscreen.addEventListener("click", () => this.toggleFullscreen(card));
+        actions.append(stop, fullscreen);
       }
-      if (card.dataset.detail !== "true") {
+      if (card.dataset.detail !== "true" && configurable) {
         const settings = document.createElement("button");
         settings.type = "button";
         settings.className = "button secondary";
@@ -233,8 +278,33 @@ export class CameraStreams {
     }
     const stop = actions.querySelector('[data-stream-action="stop"]');
     if (stop) stop.textContent = this.text("stopView");
+    const fullscreen = actions.querySelector('[data-stream-action="fullscreen"]');
+    if (fullscreen) {
+      const isFs = document.fullscreenElement === card || card.classList.contains("is-fullscreen");
+      fullscreen.textContent = this.text(isFs ? "exitFullscreenCamera" : "fullscreenCamera");
+    }
     const settings = actions.querySelector('[data-stream-action="settings"]');
     if (settings) settings.textContent = this.text("edit");
+  }
+
+  toggleFullscreen(card) {
+    const isFs = document.fullscreenElement === card || card.classList.contains("is-fullscreen");
+    if (!isFs) {
+      if (card.requestFullscreen) {
+        card.requestFullscreen().catch(() => {
+          card.classList.toggle("is-fullscreen");
+        });
+      } else if (card.webkitRequestFullscreen) {
+        card.webkitRequestFullscreen();
+      } else {
+        card.classList.toggle("is-fullscreen");
+      }
+    } else {
+      if (document.exitFullscreen && document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+      card.classList.remove("is-fullscreen");
+    }
   }
 
   setActive(host, cameraId, active) {
