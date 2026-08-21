@@ -41,6 +41,15 @@ watchdog converts a live-but-silent FFmpeg process into an end-of-stream result,
 terminates that process and returns control to the worker's independent retry
 loop. This prevents a blocking pipe read from suppressing reconnect forever.
 
+The full AprilTag hot path uses one CPython C++ extension on both supported
+platforms. It resolves `apriltag.dll` through Win32 on Windows and
+`libapriltag.so` through `dlopen` on Linux, then calls the same compact ABI while
+the GIL is released. Linux editable installs build the extension through
+`setup.py`; initialization failures retain the pupil-apriltags ctypes backend as
+an explicit compatibility fallback. Detector telemetry reports `cpp` or
+`python-ctypes`, so deployment validation does not infer the backend from CPU
+usage.
+
 ## Slot state contract
 
 Every camera worker forwards every detected tag. Explicit slot registry views

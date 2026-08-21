@@ -6,6 +6,7 @@ Uses synthetic or fixture images; does NOT require a real camera.
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
 import time
 
@@ -104,6 +105,25 @@ class TestDetectorConfig:
         assert detector.backend == "cpp"
         with pytest.raises(RuntimeError, match="closed"):
             detector.detect(FramePacket(_blank_frame(), 0.0, 1))
+
+    def test_linux_native_runtime_uses_bundled_shared_library(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        package_dir = tmp_path / "pupil_apriltags"
+        library_path = package_dir / "lib64" / "libapriltag.so"
+        library_path.parent.mkdir(parents=True)
+        library_path.touch()
+        package_file = package_dir / "__init__.py"
+        package_file.touch()
+        monkeypatch.setattr(detector_module.pupil_apriltags, "__file__", str(package_file))
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        resolved, dependencies = detector_module._native_apriltag_runtime()
+
+        assert resolved == library_path
+        assert dependencies == ()
 
     def test_fallback_close_destroys_detector_before_family(
         self,

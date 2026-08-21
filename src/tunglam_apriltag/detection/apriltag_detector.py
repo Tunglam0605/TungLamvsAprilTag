@@ -33,6 +33,7 @@ from __future__ import annotations
 import ctypes
 import logging  # Ghi log
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -99,15 +100,11 @@ class AprilTagDetector:
         self._native_dependencies: tuple[object, ...] = ()
         native_enabled = os.environ.get("APRILTAG_NATIVE_DETECTOR", "1").strip().lower()
         if _native_detector is not None and native_enabled not in {"0", "false", "no", "off"}:
-            dll_path = Path(pupil_apriltags.__file__).resolve().parent / "lib" / "apriltag.dll"
             try:
-                dependency_dir = dll_path.parent.parent.parent / "pupil_apriltags.libs"
-                self._native_dependencies = tuple(
-                    ctypes.WinDLL(str(dependency_dir / name))
-                    for name in ("msvcr100.dll", "pthreadVC2.dll")
-                )
+                library_path, dependencies = _native_apriltag_runtime()
+                self._native_dependencies = dependencies
                 self._native = _native_detector.create_detector(
-                    str(dll_path),
+                    str(library_path),
                     family,
                     threads=threads,
                     quad_decimate=quad_decimate,
@@ -269,6 +266,29 @@ class AprilTagDetector:
     def backend(self) -> str:
         """Detector backend selected for this instance."""
         return self._backend
+
+
+def _native_apriltag_runtime() -> tuple[Path, tuple[object, ...]]:
+    """Locate pupil-apriltags' shared library and preload platform dependencies."""
+    package_dir = Path(pupil_apriltags.__file__).resolve().parent
+    if sys.platform == "win32":
+        library_path = package_dir / "lib" / "apriltag.dll"
+        dependency_dir = package_dir.parent / "pupil_apriltags.libs"
+        dependencies = tuple(
+            ctypes.WinDLL(str(dependency_dir / name))
+            for name in ("msvcr100.dll", "pthreadVC2.dll")
+        )
+        return library_path, dependencies
+    if sys.platform.startswith("linux"):
+        candidates = (
+            package_dir / "lib64" / "libapriltag.so",
+            package_dir / "lib" / "libapriltag.so",
+        )
+        for library_path in candidates:
+            if library_path.is_file():
+                return library_path, ()
+        raise OSError(f"pupil-apriltags shared library was not found below {package_dir}")
+    raise OSError(f"native detector is not supported on platform {sys.platform!r}")
 
 
 def _close_pupil_detector(detector: object) -> None:

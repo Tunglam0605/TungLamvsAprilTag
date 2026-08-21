@@ -1,13 +1,24 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+
+#ifdef _WIN32
 #include <windows.h>
+#define APRILTAG_CALL __cdecl
+#define MODULE_EXPORT extern "C" __declspec(dllexport)
+using LibraryHandle = HMODULE;
+#else
+#include <dlfcn.h>
+#define APRILTAG_CALL
+#define MODULE_EXPORT extern "C" __attribute__((visibility("default")))
+using LibraryHandle = void*;
+#endif
 
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
-// CPython extension for the AprilTag hot path. It resolves the Windows DLL at
-// runtime, avoiding a compile-time import library in the portable package.
+// CPython extension for the AprilTag hot path. It resolves the platform's
+// AprilTag shared library at runtime, avoiding a compile-time import library.
 // The ABI declarations below intentionally contain only fields this bridge uses.
 
 struct image_u8_t {
@@ -51,31 +62,52 @@ struct zarray_t {
     void* data;
 };
 
-using detector_create_fn = apriltag_detector_t*(__cdecl*)();
-using detector_destroy_fn = void(__cdecl*)(apriltag_detector_t*);
-using detector_add_family_fn = void(__cdecl*)(apriltag_detector_t*, apriltag_family_t*, int);
-using detector_detect_fn = zarray_t*(__cdecl*)(apriltag_detector_t*, image_u8_t*);
-using detections_destroy_fn = void(__cdecl*)(zarray_t*);
-using family_create_fn = apriltag_family_t*(__cdecl*)();
-using family_destroy_fn = void(__cdecl*)(apriltag_family_t*);
+using detector_create_fn = apriltag_detector_t*(APRILTAG_CALL*)();
+using detector_destroy_fn = void(APRILTAG_CALL*)(apriltag_detector_t*);
+using detector_add_family_fn =
+    void(APRILTAG_CALL*)(apriltag_detector_t*, apriltag_family_t*, int);
+using detector_detect_fn = zarray_t*(APRILTAG_CALL*)(apriltag_detector_t*, image_u8_t*);
+using detections_destroy_fn = void(APRILTAG_CALL*)(zarray_t*);
+using family_create_fn = apriltag_family_t*(APRILTAG_CALL*)();
+using family_destroy_fn = void(APRILTAG_CALL*)(apriltag_family_t*);
 
 struct NativeDetector {
     // A Python capsule owns these resources as one lifetime unit.
-    HMODULE library = nullptr;
-    apriltag_detector_t* detector = nullptr;
-    apriltag_family_t* family = nullptr;
-    detector_destroy_fn destroy_detector = nullptr;
-    family_destroy_fn destroy_family = nullptr;
-    detector_detect_fn detect = nullptr;
-    detections_destroy_fn destroy_detections = nullptr;
+    LibraryHandle library;
+    apriltag_detector_t* detector;
+    apriltag_family_t* family;
+    detector_destroy_fn destroy_detector;
+    family_destroy_fn destroy_family;
+    detector_detect_fn detect;
+    detections_destroy_fn destroy_detections;
 };
 
 constexpr const char* CAPSULE_NAME = "tunglam_apriltag.NativeDetector";
 
 template <typename T>
-T load_symbol(HMODULE library, const char* name) {
-    // Each call site supplies the exact signature for the untyped Win32 address.
+T load_symbol(LibraryHandle library, const char* name) {
+    // Each call site supplies the exact signature for the untyped loader address.
+#ifdef _WIN32
     return reinterpret_cast<T>(GetProcAddress(library, name));
+#else
+    return reinterpret_cast<T>(dlsym(library, name));
+#endif
+}
+
+LibraryHandle open_library(const char* path) {
+#ifdef _WIN32
+    return LoadLibraryExA(path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+#else
+    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+void close_library(LibraryHandle library) {
+#ifdef _WIN32
+    FreeLibrary(library);
+#else
+    dlclose(library);
+#endif
 }
 
 void close_native_detector(NativeDetector* native) {
@@ -93,7 +125,7 @@ void close_native_detector(NativeDetector* native) {
         native->family = nullptr;
     }
     if (native->library != nullptr) {
-        FreeLibrary(native->library);
+        close_library(native->library);
         native->library = nullptr;
     }
 }
@@ -103,7 +135,7 @@ void destroy_native_detector(NativeDetector* native) {
         return;
     }
     close_native_detector(native);
-    HeapFree(GetProcessHeap(), 0, native);
+    PyMem_Free(native);
 }
 
 void capsule_destructor(PyObject* capsule) {
@@ -118,17 +150,17 @@ void capsule_destructor(PyObject* capsule) {
 PyObject* create_detector(PyObject*, PyObject* args, PyObject* kwargs) {
     // Family function names follow <family>_create/<family>_destroy, so the
     // bridge supports every family exported by the bundled DLL.
-    const char* dll_path = nullptr;
+    const char* library_path = nullptr;
     const char* family_name = nullptr;
     int threads = 4;
     double quad_decimate = 1.0;
     int refine_edges = 1;
     static const char* keywords[] = {
-        "dll_path", "family", "threads", "quad_decimate", "refine_edges", nullptr
+        "library_path", "family", "threads", "quad_decimate", "refine_edges", nullptr
     };
     if (!PyArg_ParseTupleAndKeywords(
             args, kwargs, "ss|idi:create_detector", const_cast<char**>(keywords),
-            &dll_path, &family_name, &threads, &quad_decimate, &refine_edges)) {
+            &library_path, &family_name, &threads, &quad_decimate, &refine_edges)) {
         return nullptr;
     }
     if (threads < 1 || quad_decimate <= 0.0) {
@@ -157,18 +189,28 @@ PyObject* create_detector(PyObject*, PyObject* args, PyObject* kwargs) {
         destroy_name[family_length + index] = DESTROY_SUFFIX[index];
     }
 
-    auto* native = static_cast<NativeDetector*>(
-        HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(NativeDetector))
-    );
-    if (native == nullptr) {
+    void* memory = PyMem_Calloc(1, sizeof(NativeDetector));
+    if (memory == nullptr) {
         return PyErr_NoMemory();
     }
+    auto* native = static_cast<NativeDetector*>(memory);
 
-    native->library = LoadLibraryExA(dll_path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    native->library = open_library(library_path);
     if (native->library == nullptr) {
+#ifdef _WIN32
         DWORD error = GetLastError();
         destroy_native_detector(native);
-        PyErr_Format(PyExc_RuntimeError, "cannot load apriltag DLL (Windows error %lu)", error);
+        PyErr_Format(
+            PyExc_RuntimeError,
+            "cannot load AprilTag shared library (Windows error %lu)",
+            error
+        );
+#else
+        const char* error = dlerror();
+        const char* message = error == nullptr ? "unknown dynamic loader error" : error;
+        destroy_native_detector(native);
+        PyErr_Format(PyExc_RuntimeError, "cannot load AprilTag shared library: %s", message);
+#endif
         return nullptr;
     }
 
@@ -188,7 +230,11 @@ PyObject* create_detector(PyObject*, PyObject* args, PyObject* kwargs) {
         native->detect == nullptr || native->destroy_detections == nullptr || make_family == nullptr ||
         native->destroy_family == nullptr) {
         destroy_native_detector(native);
-        PyErr_Format(PyExc_ValueError, "unsupported AprilTag family or incomplete DLL: %s", family_name);
+        PyErr_Format(
+            PyExc_ValueError,
+            "unsupported AprilTag family or incomplete shared library: %s",
+            family_name
+        );
         return nullptr;
     }
 
@@ -320,7 +366,10 @@ PyObject* detect(PyObject*, PyObject* args) {
     }
     if (detections->size < 0 || detections->el_sz != sizeof(apriltag_detection_t*)) {
         native->destroy_detections(detections);
-        PyErr_SetString(PyExc_RuntimeError, "native AprilTag DLL returned an invalid detection array");
+        PyErr_SetString(
+            PyExc_RuntimeError,
+            "native AprilTag library returned an invalid detection array"
+        );
         return nullptr;
     }
 
@@ -338,7 +387,7 @@ PyObject* detect(PyObject*, PyObject* args) {
         if (detection == nullptr) {
             Py_DECREF(result);
             native->destroy_detections(detections);
-            PyErr_SetString(PyExc_RuntimeError, "native AprilTag DLL returned a null detection");
+            PyErr_SetString(PyExc_RuntimeError, "native AprilTag library returned a null detection");
             return nullptr;
         }
         PyObject* item = detection_tuple(*detection);
@@ -382,6 +431,6 @@ PyModuleDef module_definition = {
     module_methods,
 };
 
-extern "C" __declspec(dllexport) PyObject* PyInit__native_detector() {
+MODULE_EXPORT PyObject* PyInit__native_detector() {
     return PyModule_Create(&module_definition);
 }

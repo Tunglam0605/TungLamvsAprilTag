@@ -43,7 +43,7 @@ hành mặc định của thiết bị server thương mại.
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv ffmpeg libturbojpeg0
+sudo apt install -y python3 python3-venv python3-dev build-essential ffmpeg libturbojpeg0
 cd /opt/TungLamvsAprilTag
 python3 -m venv .venv
 ./.venv/bin/python -m pip install --upgrade pip
@@ -67,6 +67,14 @@ export APRILTAG_CAMERA_ADMIN_TOKEN='<mat-khau-quan-tri-camera>'
 Mở `http://<IPv4-của-server-Ubuntu>:8080`. Khi đưa vào vận hành lâu dài, dùng
 `systemd`, file environment chỉ đọc được bởi tài khoản service và đường dẫn
 tuyệt đối cho cấu hình/dữ liệu/log; không phụ thuộc terminal SSH.
+
+Mẫu production nằm tại
+[`packaging/systemd/tunglam-apriltag.service`](packaging/systemd/tunglam-apriltag.service)
+và [`packaging/systemd/webui.env.example`](packaging/systemd/webui.env.example).
+Unit chuẩn dùng `/opt/tunglam-apriltag`, tự chạy sau reboot, tự restart khi lỗi
+và ghi log vào journal. Trước khi bật unit, phải bảo đảm không còn tiến trình
+WebUI chạy tay giữ cổng 8080. Nếu tài khoản production không phải `aubot`, sửa
+`User`, `Group` và quyền thư mục trước khi cài unit.
 
 ### Cài và chạy phát triển bằng PowerShell
 
@@ -194,12 +202,17 @@ Mỗi camera có ba thread độc lập:
 detector và restart worker lỗi/stale, không phụ thuộc vào việc browser có mở hay
 không. Detection luôn chạy nền; preview không bật/tắt detector.
 
-Native C++ chỉ tối ưu hot path AprilTag và giải phóng GIL trong lúc detect; phần
-quản lý camera, FSM, WebUI và MQTT vẫn là Python. Có thể ép dùng backend Python
-để so sánh bằng:
+Native C++ đa nền tảng tối ưu hot path AprilTag và giải phóng GIL trong lúc
+detect; Windows nạp `apriltag.dll`, còn Ubuntu nạp `libapriltag.so` đi kèm
+`pupil-apriltags`. Phần quản lý camera, FSM, WebUI và MQTT vẫn là Python. Có thể
+ép dùng backend Python để so sánh bằng:
 
 ```powershell
 $env:APRILTAG_NATIVE_DETECTOR = "0"
+```
+
+```bash
+export APRILTAG_NATIVE_DETECTOR=0
 ```
 
 Telemetry `detector_backend` cho biết đang dùng `cpp` hay `python-ctypes`.
@@ -717,6 +730,26 @@ Server phải đang chạy:
 Test thật phải dùng đúng camera, độ phân giải và topology mạng production.
 
 ### Build detector C++
+
+Ubuntu production tự build extension khi chạy `pip install -e .`. Có thể build
+và xác nhận lại riêng bằng:
+
+```bash
+bash scripts/build_native_detector.sh
+./.venv/bin/python -c "from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector; print(AprilTagDetector().backend)"
+```
+
+Kết quả mong đợi là `cpp`. Ubuntu cần `build-essential`, `python3-dev` và
+`libdl` của hệ thống; `libapriltag.so` được lấy đúng phiên bản từ wheel
+`pupil-apriltags` đang cài trong venv.
+
+Benchmark tham khảo trên server Ubuntu, ảnh tổng hợp 1280×720 chứa một
+`tag36h11`, 40 vòng sau warm-up: C++ trung bình 10,21 ms (p95 16,01 ms), còn
+backend ctypes trung bình 12,14 ms (p95 20,86 ms). Kết quả phụ thuộc CPU/ảnh;
+lợi ích chính khi chạy nhiều camera là bridge C++ giải phóng GIL trong lúc lõi
+AprilTag xử lý.
+
+Trên Windows:
 
 ```powershell
 .\scripts\build_native_detector.ps1
