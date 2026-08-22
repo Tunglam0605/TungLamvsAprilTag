@@ -36,7 +36,7 @@ def test_metrics_parsing_and_checkpoint_schema(soak_module) -> None:
         "active_camera_count": 2,
         "cameras": [
             {
-                "state": "running",
+                "state": "online",
                 "capture_thread_alive": True,
                 "processing_thread_alive": True,
                 "reconnect_count": 3,

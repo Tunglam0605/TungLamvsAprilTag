@@ -144,7 +144,7 @@ def parse_metrics(payload: Any) -> tuple[dict[str, int | bool], dict[str, int | 
             raise ValueError("metrics response has invalid reconnect_count")
         reconnects += reconnect
         if (
-            camera.get("state") == "running"
+            camera.get("state") == "online"
             and camera.get("capture_thread_alive") is True
             and camera.get("processing_thread_alive") is True
         ):
