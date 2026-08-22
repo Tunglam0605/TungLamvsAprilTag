@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -167,8 +168,14 @@ def test_replay_recognizes_expected_tag(monkeypatch: pytest.MonkeyPatch, tmp_pat
 def test_replay_detects_existing_expected_tag_fixture(tmp_path: Path) -> None:
     import cv2
 
-    fixture = Path("img/apriltag-imgs/tagStandard41h12/tag41_12_00000.png")
-    source = cv2.imread(str(fixture), cv2.IMREAD_GRAYSCALE)
+    # Keep the tiny tag fixture inside the test so a clean Git archive does not
+    # depend on the optional, deliberately ignored apriltag-imgs checkout.
+    fixture_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJCAYAAADgkQYQAAAAOElEQVR4XmP4DwUMDAww"
+        "JhyAxKAYzsCNYTqwAQyTsAGYOIoidA1YTcJJI3PQAYZJeDGyLmTdyGwADR65RztR+ssAAAAA"
+        "SUVORK5CYII="
+    )
+    source = cv2.imdecode(np.frombuffer(fixture_png, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
     assert source is not None
     image = cv2.resize(source, None, fx=20, fy=20, interpolation=cv2.INTER_NEAREST)
     target = tmp_path / "images" / "tag.png"
