@@ -124,6 +124,37 @@ Ubuntu services, cameras, RTSP sources, detector policy, warehouse policy, or MQ
    the configured tolerance, recorder counts inside explicit policy, and preserved
    healthy-camera isolation. Consequently a 23:59 evidence window cannot pass 24h.
 
+### Secure 72-hour checkpoint collection
+
+Use the deployed WebUI environment file; do not put either credential on a command
+line, in a shell history, or in a checkpoint file. The collector reads
+`APRILTAG_WEBUI_TOKEN` and `APRILTAG_CAMERA_ADMIN_TOKEN` only from its inherited
+environment, signs in with the administrator credential to obtain the required
+admin session, and writes redacted JSONL checkpoints. It never controls or restarts
+the monitored service.
+
+On the Ubuntu host, start the collector as a separate transient unit. The account
+running it must be permitted to read the target service journal and `/proc/<MainPID>/status`:
+
+```text
+sudo systemd-run --unit=tunglam-apriltag-soak --collect \
+  --property=EnvironmentFile=/etc/tunglam-apriltag/webui.env \
+  --property=WorkingDirectory=/opt/tunglam-apriltag \
+  /opt/tunglam-apriltag/.venv/bin/python scripts/soak_test.py \
+  --unit tunglam-apriltag.service --url http://127.0.0.1:8080 \
+  --duration-hours 72 --interval-s 30 --output logs/soak-72h.jsonl
+```
+
+For a connectivity/schema check before starting the long run, add `--once`; it
+still appends exactly one analyzer-compatible checkpoint. After the observed 72-hour
+window, copy the JSONL evidence through the approved process and analyze it without
+modifying the host service:
+
+```text
+python -m tunglam_apriltag.qualification soak-analyze logs/soak-72h.jsonl \
+  --target-hours 72 --json
+```
+
 ## Evidence review
 
 Run the audit before replay:

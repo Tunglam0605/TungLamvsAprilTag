@@ -1287,10 +1287,22 @@ class WebUiApplication:
         """Return operational health without exposing camera connection details."""
         now = time.time()
         cameras = self.manager.status()
+        recorder_summary = self.event_recorder.summary()
+        # `EventRecorder.summary()` is also used by the diagnostics UI and can
+        # contain an event payload.  Monitoring needs only bounded counters;
+        # keep this endpoint free of recorder paths and event metadata.
+        event_recorder = {
+            key: recorder_summary[key]
+            for key in ("enabled", "dropped_queue_full", "writer_failures", "accepted")
+            if key in recorder_summary
+        }
+        if "persisted" in recorder_summary:
+            event_recorder["persisted"] = recorder_summary["persisted"]
         return {
             "uptime_s": round(time.monotonic() - self._started_at, 3),
             "active_camera_count": sum(camera["enabled"] for camera in cameras),
             "configuration": dict(self._configuration_health),
+            "event_recorder": event_recorder,
             "cameras": [
                 {
                     "id": camera["id"],

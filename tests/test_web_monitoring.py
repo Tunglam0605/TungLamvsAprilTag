@@ -2660,6 +2660,36 @@ class TestWebUi:
         finally:
             application.close()
 
+    def test_metrics_exposes_only_redacted_event_recorder_counters(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        config_path = tmp_path / "monitoring.toml"
+        save_monitoring_config(config_path, monitoring_config_from_mapping(_slot_config()))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        try:
+            monkeypatch.setattr(
+                application.event_recorder,
+                "summary",
+                lambda: {
+                    "enabled": True,
+                    "accepted": 4,
+                    "persisted": 3,
+                    "dropped_queue_full": 2,
+                    "writer_failures": 1,
+                    "latest": {"token": "must-not-leak"},
+                    "path": "/private/event-recorder.jsonl",
+                },
+            )
+            assert application.metrics()["event_recorder"] == {
+                "enabled": True,
+                "accepted": 4,
+                "persisted": 3,
+                "dropped_queue_full": 2,
+                "writer_failures": 1,
+            }
+        finally:
+            application.close()
+
     def test_metrics_forwards_camera_pipeline_performance(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:
