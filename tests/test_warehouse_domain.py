@@ -40,6 +40,24 @@ def _missing_observation(camera_id: str, now: float) -> SlotObservation:
     return SlotObservation("A01", 4, camera_id, False, None, None, now, now, int(now), 0.0)
 
 
+def _two_camera_registry(*, include_unrelated: bool = False) -> SlotRegistry:
+    camera_ids = ("cam-a", "cam-b", "cam-c") if include_unrelated else ("cam-a", "cam-b")
+    return SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"), SlotCameraView("cam-b")),
+            )
+        ],
+        camera_ids=camera_ids,
+        rows=1,
+        columns=1,
+    )
+
+
 def test_bit_match_visibility_does_not_require_apriltag_decision_margin() -> None:
     policy = OccupancyPolicy(
         empty_confirm_frames=1,
@@ -532,3 +550,206 @@ def test_reconnected_camera_sequence_can_restore_visible_tag() -> None:
     recovered = engine.record(visible("cam-vp", 1, 2.2), healthy_camera_ids=("cam-a", "cam-vp"))
 
     assert recovered.stable_state == "EMPTY"
+
+
+@pytest.mark.parametrize(
+    ("captured_at", "processed_at", "frame_age_ms"),
+    [
+        (0.0, 10.0, 10_000.0),
+        (10.0, 10.0, float("inf")),
+        (10.0, 10.0, float("nan")),
+        (float("nan"), 10.0, 0.0),
+        (10.0, float("nan"), 0.0),
+        (11.0, 10.0, 0.0),
+        (0.0, 10.0, 0.0),
+        (10.0, 10.0, 10_000.0),
+    ],
+)
+def test_invalid_apriltag_timing_never_reaches_empty(
+    captured_at: float,
+    processed_at: float,
+    frame_age_ms: float,
+) -> None:
+    engine = SlotStateEngine(_registry(), OccupancyPolicy(camera_evidence_max_age_s=1.0))
+
+    for sequence in range(1, 5):
+        state = engine.record(
+            SlotObservation(
+                "A01",
+                4,
+                "cam-a",
+                True,
+                80.0,
+                20.0,
+                captured_at,
+                processed_at,
+                sequence,
+                frame_age_ms,
+            ),
+            healthy_camera_ids=("cam-a",),
+        )
+        assert state.stable_state != "EMPTY"
+
+    assert engine.state("A01").stable_state == "FAULT"
+    assert "cam-a" not in engine._evidence["A01"]  # noqa: SLF001
+    assert not engine._applied_evidence_ids["A01"]  # noqa: SLF001
+
+
+def test_stale_bit_match_timing_never_reaches_empty() -> None:
+    engine = SlotStateEngine(_registry(), OccupancyPolicy(camera_evidence_max_age_s=1.0))
+
+    for sequence in range(1, 5):
+        state = engine.record(
+            SlotObservation(
+                "A01",
+                4,
+                "cam-a",
+                True,
+                None,
+                None,
+                0.0,
+                10.0,
+                sequence,
+                10_000.0,
+                visibility_score=1.0,
+            ),
+            healthy_camera_ids=("cam-a",),
+        )
+        assert state.stable_state != "EMPTY"
+
+
+@pytest.mark.parametrize("age_s", [0.5, 1.0])
+def test_fresh_and_exact_boundary_observations_still_confirm_empty(age_s: float) -> None:
+    policy = OccupancyPolicy(camera_evidence_max_age_s=1.0)
+    engine = SlotStateEngine(_registry(), policy)
+
+    for sequence in range(1, 4):
+        processed_at = 10.0 + sequence
+        state = engine.record(
+            SlotObservation(
+                "A01",
+                4,
+                "cam-a",
+                True,
+                80.0,
+                20.0,
+                processed_at - age_s,
+                processed_at,
+                sequence,
+                age_s * 1000.0,
+            ),
+            healthy_camera_ids=("cam-a",),
+        )
+
+    assert state.stable_state == "EMPTY"
+
+
+def test_future_cached_evidence_is_removed_from_fusion_window() -> None:
+    policy = OccupancyPolicy(camera_evidence_max_age_s=1.0)
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    healthy = ("cam-a", "cam-b")
+    engine.record(
+        SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 11.0, 11.0, 1, 0.0),
+        healthy_camera_ids=healthy,
+    )
+
+    state = engine.record(
+        SlotObservation("A01", 4, "cam-b", False, None, None, 10.0, 10.0, 1, 0.0),
+        healthy_camera_ids=healthy,
+    )
+
+    assert state.stable_state != "EMPTY"
+    assert "cam-a" not in engine._evidence["A01"]  # noqa: SLF001
+
+
+def test_stale_view_does_not_block_fresh_positive_camera_or_complete_negative_quorum() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=2,
+        recovery_confirm_frames=2,
+        minimum_visible_votes=2,
+        visible_window_frames=2,
+        occupied_confirm_s=1.0,
+        camera_evidence_max_age_s=1.0,
+    )
+    healthy = ("cam-a", "cam-b")
+
+    positive = SlotStateEngine(_two_camera_registry(), policy)
+    stale = SlotObservation(
+        "A01", 4, "cam-a", True, 80.0, 20.0, 0.0, 10.0, 1, 10_000.0
+    )
+    assert positive.record(stale, healthy_camera_ids=healthy).stable_state == "FAULT"
+    for sequence in (1, 2):
+        now = 11.0 + sequence
+        recovered = positive.record(
+            SlotObservation(
+                "A01", 4, "cam-b", True, 80.0, 20.0, now, now, sequence, 0.0
+            ),
+            healthy_camera_ids=healthy,
+        )
+    assert recovered.stable_state == "EMPTY"
+
+    negative = SlotStateEngine(_two_camera_registry(), policy)
+    stale_missing = SlotObservation(
+        "A01", 4, "cam-a", False, None, None, 0.0, 10.0, 1, 10_000.0
+    )
+    assert negative.record(stale_missing, healthy_camera_ids=healthy).stable_state == "FAULT"
+    for sequence, now in enumerate((11.0, 13.0, 15.0), start=1):
+        state = negative.record(
+            SlotObservation(
+                "A01", 4, "cam-b", False, None, None, now, now, sequence, 0.0
+            ),
+            healthy_camera_ids=healthy,
+        )
+    assert state.stable_state != "OCCUPIED"
+
+
+def test_unrelated_stale_camera_does_not_affect_slot() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(_two_camera_registry(include_unrelated=True), policy)
+    healthy = ("cam-a", "cam-b", "cam-c")
+    fresh = SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 1.0, 1.0, 1, 0.0)
+    assert engine.record(fresh, healthy_camera_ids=healthy).stable_state == "EMPTY"
+
+    unrelated = SlotObservation(
+        "A01", 4, "cam-c", True, 80.0, 20.0, 0.0, 10.0, 1, 10_000.0
+    )
+    assert engine.record(unrelated, healthy_camera_ids=healthy).stable_state == "EMPTY"
+
+
+def test_invalid_observation_removes_previous_positive_and_negative_evidence() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=3,
+        minimum_visible_votes=3,
+        visible_window_frames=3,
+        occupied_confirm_s=1.0,
+        camera_evidence_max_age_s=1.0,
+    )
+    healthy = ("cam-a", "cam-b")
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    engine.record(
+        SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 1.0, 1.0, 1, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    engine.record(
+        SlotObservation(
+            "A01", 4, "cam-a", True, 80.0, 20.0, 0.0, 10.0, 2, 10_000.0
+        ),
+        healthy_camera_ids=healthy,
+    )
+    assert "cam-a" not in engine._evidence["A01"]  # noqa: SLF001
+
+    negative = SlotStateEngine(_two_camera_registry(), policy)
+    negative.record(
+        SlotObservation("A01", 4, "cam-a", False, None, None, 1.0, 1.0, 1, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    negative.record(
+        SlotObservation("A01", 4, "cam-a", False, None, None, 0.0, 10.0, 2, 10_000.0),
+        healthy_camera_ids=healthy,
+    )
+    assert "cam-a" not in negative._evidence["A01"]  # noqa: SLF001
+    assert not any(identity[0] == "cam-a" for identity in negative._applied_evidence_ids["A01"])  # noqa: SLF001

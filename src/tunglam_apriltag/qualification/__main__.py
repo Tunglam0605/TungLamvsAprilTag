@@ -13,7 +13,14 @@ from .metrics import evaluate, report_dict
 from .release import build_release_manifest, export_release_manifest
 from .replay import replay_samples
 from .shadow import FullAprilTagMarginPolicy, compare_policies
-from .stress import SoakPolicy, analyze_soak_checkpoints, read_checkpoints, run_accelerated_stress
+from .stress import (
+    DEFAULT_MEMORY_GROWTH_TOLERANCE_BYTES,
+    OFFICIAL_MAX_RECONNECTS_PER_HOUR,
+    analyze_soak_checkpoints,
+    official_soak_policy,
+    read_checkpoints,
+    run_accelerated_stress,
+)
 
 
 def main() -> None:
@@ -64,6 +71,19 @@ def main() -> None:
     soak.add_argument("--memory-growth-tolerance-bytes", type=int, default=64 * 1024 * 1024)
     soak.add_argument("--max-recorder-drops", type=int, default=0)
     soak.add_argument("--max-recorder-failures", type=int, default=0)
+    soak.add_argument("--max-recorder-retention-failures", type=int, default=0)
+    soak.add_argument(
+        "--max-reconnects-per-hour",
+        type=float,
+        default=2.0,
+        help="maximum required-camera reconnect rate (default: 2/hour)",
+    )
+    soak.add_argument(
+        "--required-camera-id",
+        action="append",
+        default=None,
+        help="override checkpoint warehouse camera scope; repeat per camera",
+    )
     soak.add_argument("--json", action="store_true")
     release = sub.add_parser(
         "release-candidate", help="export evidence-only FAT/SAT release readiness JSON"
@@ -84,6 +104,14 @@ def main() -> None:
         action="append",
         default=[],
         help="explicit physical-site FAT/SAT attestation JSON; repeat as needed",
+    )
+    release.add_argument(
+        "--deployment-report",
+        help="deployment runtime evidence JSON bound to the current source tree",
+    )
+    release.add_argument(
+        "--evidence-root",
+        help="trusted local root containing referenced physical evidence artifacts",
     )
     release.add_argument("--output", required=True, help="release-candidate manifest JSON output")
     args = parser.parse_args()
@@ -112,6 +140,8 @@ def main() -> None:
                 if (report := read_report(path)) is not None
             },
             physical_reports=[read_report(path) for path in args.physical_evidence],
+            deployment_report=read_report(args.deployment_report),
+            evidence_root=args.evidence_root,
         )
         export_release_manifest(args.output, manifest)
         print(
@@ -148,13 +178,21 @@ def main() -> None:
             print("local CI stress only; it is not a 24/48/72-hour soak result")
         return
     if args.command == "soak-analyze":
+        if (
+            args.memory_growth_tolerance_bytes != DEFAULT_MEMORY_GROWTH_TOLERANCE_BYTES
+            or args.max_recorder_drops != 0
+            or args.max_recorder_failures != 0
+            or args.max_recorder_retention_failures != 0
+            or args.max_reconnects_per_hour != OFFICIAL_MAX_RECONNECTS_PER_HOUR
+        ):
+            parser.error("official soak policy cannot be weakened or overridden")
         report = analyze_soak_checkpoints(
             read_checkpoints(args.checkpoints),
-            SoakPolicy(
-                args.target_hours * 60 * 60,
-                memory_growth_tolerance_bytes=args.memory_growth_tolerance_bytes,
-                max_recorder_drops=args.max_recorder_drops,
-                max_recorder_failures=args.max_recorder_failures,
+            official_soak_policy(
+                int(args.target_hours),
+                required_camera_ids=(
+                    tuple(args.required_camera_id) if args.required_camera_id else None
+                ),
             ),
         )
         if args.json:

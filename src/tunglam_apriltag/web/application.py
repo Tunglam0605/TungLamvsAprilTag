@@ -75,6 +75,18 @@ def _configured_tag_ids(config: MonitoringConfig) -> tuple[int, ...]:
     return config.warehouse.tag_ids()
 
 
+def _frame_age_ms(captured_at_s: object, decided_at_s: object) -> float:
+    """Measure evidence age in the monotonic capture clock domain; unknown is unsafe."""
+    if not isinstance(captured_at_s, (int, float)) or isinstance(captured_at_s, bool):
+        return math.inf
+    if not isinstance(decided_at_s, (int, float)) or isinstance(decided_at_s, bool):
+        return math.inf
+    captured, decided = float(captured_at_s), float(decided_at_s)
+    if not math.isfinite(captured) or not math.isfinite(decided) or decided < captured:
+        return math.inf
+    return (decided - captured) * 1000.0
+
+
 def _bit_match_history_diagnostics(evidence: SlotVisibilityEvidence) -> dict[str, Any]:
     """Freeze the matcher and geometry evidence used by one occupancy vote."""
     result = evidence.result
@@ -268,6 +280,9 @@ class WebUiApplication:
         self._warehouse_runtime_lock = threading.RLock()
         self._warehouse_runtime = WarehouseRuntime(registry, SlotStateEngine(registry))
         self._slot_history_transition_lock = threading.Lock()
+        self._safety_metrics_lock = threading.Lock()
+        self._stable_transitions_total = 0
+        self._unsafe_empty_transitions = 0
         self._camera_runtime_lock = threading.RLock()
         self._camera_runtime_states = {
             camera.camera_id: "starting" if camera.enabled else "disabled"
@@ -1287,13 +1302,31 @@ class WebUiApplication:
         """Return operational health without exposing camera connection details."""
         now = time.time()
         cameras = self.manager.status()
+        with self._safety_metrics_lock:
+            stable_transitions_total = self._stable_transitions_total
+            unsafe_empty_transitions = self._unsafe_empty_transitions
+        with self._warehouse_runtime_lock:
+            required_camera_ids = sorted(
+                {
+                    view.camera_id
+                    for slot in self._warehouse_runtime.registry.slots
+                    if slot.monitored
+                    for view in slot.views
+                }
+            )
         recorder_summary = self.event_recorder.summary()
         # `EventRecorder.summary()` is also used by the diagnostics UI and can
         # contain an event payload.  Monitoring needs only bounded counters;
         # keep this endpoint free of recorder paths and event metadata.
         event_recorder = {
             key: recorder_summary[key]
-            for key in ("enabled", "dropped_queue_full", "writer_failures", "accepted")
+            for key in (
+                "enabled",
+                "dropped_queue_full",
+                "writer_failures",
+                "retention_failures",
+                "accepted",
+            )
             if key in recorder_summary
         }
         if "persisted" in recorder_summary:
@@ -1302,10 +1335,18 @@ class WebUiApplication:
             "uptime_s": round(time.monotonic() - self._started_at, 3),
             "active_camera_count": sum(camera["enabled"] for camera in cameras),
             "configuration": dict(self._configuration_health),
+            "stable_transitions_total": stable_transitions_total,
+            "unsafe_empty_transitions": unsafe_empty_transitions,
+            "safety_invariants": {
+                "stable_transitions_total": stable_transitions_total,
+                "unsafe_empty_transitions": unsafe_empty_transitions,
+            },
+            "required_camera_ids": required_camera_ids,
             "event_recorder": event_recorder,
             "cameras": [
                 {
                     "id": camera["id"],
+                    "enabled": camera["enabled"],
                     "state": camera["state"],
                     "capture_fps": camera.get("capture_fps"),
                     "processing_fps": camera.get("processing_fps", camera.get("fps")),
@@ -1431,6 +1472,7 @@ class WebUiApplication:
         sequence: int,
         frame_width: int | None = None,
         frame_height: int | None = None,
+        captured_at_s: float | None = None,
     ) -> None:
         """Associate one successful camera cycle with each explicit slot ROI."""
         detections_by_tag_id: dict[int, list[TagDetection]] = {}
@@ -1480,6 +1522,13 @@ class WebUiApplication:
                 # An unproven assignment must not cast a negative vote merely
                 # because its ROI happens not to contain this tag.
                 continue
+            observation_captured_at = (
+                captured_at_s
+                if captured_at_s is not None
+                else matching.captured_at_s
+                if matching is not None
+                else processed_at
+            )
             if matching is None and set(eligible_healthy) != set(eligible_configured):
                 runtime.engine.incomplete_camera_quorum(
                     slot.slot_id,
@@ -1499,10 +1548,12 @@ class WebUiApplication:
                         float(matching.decision_margin) if matching is not None else None
                     ),
                     pixel_size=pixel_size,
-                    captured_at=(matching.captured_at_s if matching is not None else processed_at),
+                    captured_at=observation_captured_at,
                     processed_at=processed_at,
                     frame_sequence=sequence,
-                    frame_age_ms=0.0,
+                    frame_age_ms=(
+                        _frame_age_ms(observation_captured_at, processed_at)
+                    ),
                     diagnostics={
                         "mode": "apriltag",
                         "visible": matching is not None,
@@ -1524,6 +1575,7 @@ class WebUiApplication:
         self,
         camera: CameraConfig,
         evidence: tuple[SlotVisibilityEvidence, ...],
+        captured_at: float,
         processed_at: float,
         sequence: int,
     ) -> None:
@@ -1585,10 +1637,10 @@ class WebUiApplication:
                     visible=result.visible,
                     decision_margin=None,
                     pixel_size=None,
-                    captured_at=processed_at,
+                    captured_at=captured_at,
                     processed_at=processed_at,
                     frame_sequence=sequence,
-                    frame_age_ms=0.0,
+                    frame_age_ms=_frame_age_ms(captured_at, processed_at),
                     visibility_score=result.visibility_score,
                     diagnostics=_bit_match_history_diagnostics(item),
                 ),
@@ -1617,6 +1669,12 @@ class WebUiApplication:
                 or previous_state == current.stable_state
             ):
                 return
+            self._record_stable_transition_metrics(
+                current=current,
+                observation=observation,
+                healthy_camera_ids=healthy_camera_ids,
+                policy=runtime.engine.policy,
+            )
             if (
                 previous_state not in {"EMPTY", "OCCUPIED"}
                 and self.slot_history.latest_state(slot.slot_id) == current.stable_state
@@ -1695,6 +1753,54 @@ class WebUiApplication:
                 # Persistence is an audit side effect. A disk/database failure
                 # must never prevent the confirmed live state reaching WebUI.
                 self.notify_status_subscribers()
+
+    def _record_stable_transition_metrics(
+        self,
+        *,
+        current: Any,
+        observation: SlotObservation,
+        healthy_camera_ids: tuple[str, ...],
+        policy: Any,
+    ) -> None:
+        """Count confirmed transitions without influencing their live outcome."""
+        unsafe_empty = False
+        if current.stable_state == "EMPTY":
+            source_camera_ids = tuple(current.source_camera_ids)
+            positive_reason = current.reason in {
+                "tag_visible_confirmed",
+                "tag_visible_recovery",
+            }
+            camera_ids_consistent = (
+                bool(healthy_camera_ids)
+                and bool(source_camera_ids)
+                and set(source_camera_ids).issubset(set(healthy_camera_ids))
+                and observation.camera_id in source_camera_ids
+            )
+            max_age_ms = policy.camera_evidence_max_age_s * 1000.0
+            frame_age = observation.frame_age_ms
+            state_age = current.observation_age_ms
+            observation_stale = (
+                not isinstance(frame_age, (int, float))
+                or isinstance(frame_age, bool)
+                or not math.isfinite(frame_age)
+                or frame_age < 0
+                or frame_age > max_age_ms
+                or not isinstance(state_age, (int, float))
+                or isinstance(state_age, bool)
+                or not math.isfinite(state_age)
+                or state_age < 0
+                or state_age > max_age_ms
+            )
+            unsafe_empty = (
+                not observation.qualified_visible(policy.minimum_decision_margin)
+                or not positive_reason
+                or not camera_ids_consistent
+                or observation_stale
+            )
+        with self._safety_metrics_lock:
+            self._stable_transitions_total += 1
+            if unsafe_empty:
+                self._unsafe_empty_transitions += 1
 
     def _eligible_healthy_cameras(
         self,

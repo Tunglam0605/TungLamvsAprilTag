@@ -29,6 +29,14 @@ _OOM = re.compile(r"\b(?:out of memory|oom-kill|killed process)\b", re.I)
 _CRASH = re.compile(r"\b(?:segfault|core dumped|main process exited|failed with result)\b", re.I)
 
 
+class MonitorError(ValueError):
+    """A redacted monitor failure category; never retain command/error text."""
+
+    def __init__(self, category: str) -> None:
+        super().__init__(category)
+        self.category = category
+
+
 class _SafeArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         # argparse normally echoes unknown arguments.  Do not allow that to
@@ -66,9 +74,7 @@ def load_tokens(environ: dict[str, str] | None = None) -> tuple[str, str]:
     webui_token = environment.get("APRILTAG_WEBUI_TOKEN", "")
     camera_admin_token = environment.get("APRILTAG_CAMERA_ADMIN_TOKEN", "")
     if not webui_token or not camera_admin_token:
-        raise ValueError(
-            "APRILTAG_WEBUI_TOKEN and APRILTAG_CAMERA_ADMIN_TOKEN must be set"
-        )
+        raise ValueError("APRILTAG_WEBUI_TOKEN and APRILTAG_CAMERA_ADMIN_TOKEN must be set")
     return webui_token, camera_admin_token
 
 
@@ -80,33 +86,58 @@ def _local_base_url(value: str) -> str:
         "localhost",
     }:
         raise ValueError("--url must be an http(s) localhost WebUI URL")
-    return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.params
+        or parsed.path not in {"", "/"}
+    ):
+        raise ValueError("--url must be a credential-free localhost origin")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("--url must have a valid port") from exc
+    authority = parsed.hostname
+    if parsed.hostname == "::1":
+        authority = "[::1]"
+    return f"{parsed.scheme}://{authority}{f':{port}' if port is not None else ''}"
 
 
-def _command(command: Sequence[str]) -> str:
+def _command(command: Sequence[str]) -> str | None:
     """Run a fixed local status command, retaining stdout only in memory."""
     try:
         result = subprocess.run(command, check=False, capture_output=True, text=True)
     except OSError:
-        return ""
-    return result.stdout if result.returncode == 0 else ""
+        return None
+    return result.stdout if result.returncode == 0 else None
 
 
 def _systemd_properties(
-    unit: str, command: Callable[[Sequence[str]], str] = _command
+    unit: str, command: Callable[[Sequence[str]], str | None] = _command
 ) -> dict[str, int]:
     output = command(("systemctl", "show", unit, "--property=MainPID,NRestarts", "--value"))
+    if output is None:
+        raise MonitorError("systemd_read_failed")
     values = [line.strip() for line in output.splitlines()]
     try:
-        return {"main_pid": int(values[0]), "service_restarts": int(values[1])}
+        main_pid, restarts = int(values[0]), int(values[1])
+        if main_pid < 0 or restarts < 0:
+            raise ValueError
+        return {"main_pid": main_pid, "service_restarts": restarts}
     except (IndexError, ValueError):
-        return {"main_pid": 0, "service_restarts": 0}
+        raise MonitorError("systemd_parse_failed") from None
 
 
-def _proc_memory(pid: int, command: Callable[[Sequence[str]], str] = _command) -> tuple[int, int]:
+def _proc_memory(
+    pid: int, command: Callable[[Sequence[str]], str | None] = _command
+) -> tuple[int, int]:
     if pid <= 0:
-        return 0, 0
+        raise MonitorError("proc_memory_unavailable")
     output = command(("cat", f"/proc/{pid}/status"))
+    if output is None:
+        raise MonitorError("proc_memory_read_failed")
     values: dict[str, int] = {}
     for line in output.splitlines():
         name, separator, raw_value = line.partition(":")
@@ -114,17 +145,23 @@ def _proc_memory(pid: int, command: Callable[[Sequence[str]], str] = _command) -
             fields = raw_value.split()
             if fields and fields[0].isdigit():
                 values[name] = int(fields[0]) * 1024
-    return values.get("VmRSS", 0), values.get("VmHWM", 0)
+    if "VmRSS" not in values or "VmHWM" not in values:
+        raise MonitorError("proc_memory_parse_failed")
+    return values["VmRSS"], values["VmHWM"]
 
 
 def _journal_flags(
-    unit: str, started_at: float, command: Callable[[Sequence[str]], str] = _command
+    unit: str, started_at: float, command: Callable[[Sequence[str]], str | None] = _command
 ) -> tuple[bool, bool]:
     output = command(("journalctl", "-u", unit, "--since", f"@{started_at:.3f}", "-o", "cat"))
+    if output is None:
+        raise MonitorError("journal_read_failed")
     return bool(_CRASH.search(output)), bool(_OOM.search(output))
 
 
-def parse_metrics(payload: Any) -> tuple[dict[str, int | bool], dict[str, int | bool]]:
+def parse_metrics(
+    payload: Any,
+) -> tuple[dict[str, Any], dict[str, int], dict[str, int], list[str]]:
     """Extract only the camera and recorder counters needed by the analyzer."""
     if not isinstance(payload, dict):
         raise ValueError("metrics response is not an object")
@@ -134,40 +171,83 @@ def parse_metrics(payload: Any) -> tuple[dict[str, int | bool], dict[str, int | 
     active = payload.get("active_camera_count")
     if not isinstance(active, int) or isinstance(active, bool) or active < 0:
         raise ValueError("metrics response has invalid active_camera_count")
+    required_camera_ids = payload.get("required_camera_ids")
+    if (
+        not isinstance(required_camera_ids, list)
+        or len(required_camera_ids) != len(set(required_camera_ids))
+        or any(not isinstance(camera_id, str) or not camera_id for camera_id in required_camera_ids)
+    ):
+        raise ValueError("metrics response has invalid required_camera_ids")
     reconnects = 0
     healthy = 0
+    per_camera: dict[str, dict[str, int | bool | str]] = {}
     for camera in cameras:
         if not isinstance(camera, dict):
             raise ValueError("metrics response has invalid camera")
+        camera_id = camera.get("id")
         reconnect = camera.get("reconnect_count")
+        enabled = camera.get("enabled")
+        state = camera.get("state")
+        if not isinstance(camera_id, str) or not camera_id or camera_id in per_camera:
+            raise ValueError("metrics response has invalid camera id")
         if not isinstance(reconnect, int) or isinstance(reconnect, bool) or reconnect < 0:
             raise ValueError("metrics response has invalid reconnect_count")
+        if not isinstance(enabled, bool) or not isinstance(state, str) or not state:
+            raise ValueError("metrics response has invalid camera state/enabled")
         reconnects += reconnect
-        if (
+        is_healthy = (
             camera.get("state") == "online"
             and camera.get("capture_thread_alive") is True
             and camera.get("processing_thread_alive") is True
-        ):
+        )
+        if is_healthy:
             healthy += 1
+        per_camera[camera_id] = {
+            "enabled": enabled,
+            "state": state,
+            "reconnect_count": reconnect,
+            "capture_thread_alive": camera.get("capture_thread_alive") is True,
+            "processing_thread_alive": camera.get("processing_thread_alive") is True,
+        }
+    if active != sum(camera["enabled"] for camera in per_camera.values()):
+        raise ValueError("metrics response has inconsistent active_camera_count")
     recorder = payload.get("event_recorder")
     if not isinstance(recorder, dict):
         raise ValueError("metrics response missing event_recorder")
     drops = recorder.get("dropped_queue_full")
     failures = recorder.get("writer_failures")
+    retention_failures = recorder.get("retention_failures")
     if any(
         not isinstance(value, int) or isinstance(value, bool) or value < 0
-        for value in (drops, failures)
+        for value in (drops, failures, retention_failures)
     ):
         raise ValueError("metrics response has invalid EventRecorder counters")
+    safety = payload.get("safety_invariants")
+    if not isinstance(safety, dict):
+        raise ValueError("metrics response missing safety_invariants")
+    unsafe_empty = _metric_counter(safety, "unsafe_empty_transitions")
+    if unsafe_empty is None:
+        raise ValueError("metrics response has invalid unsafe_empty_transitions")
     return (
         {
             "active": active,
             "healthy": healthy,
             "reconnects": reconnects,
-            "isolation_preserved": active == 0 or healthy > 0,
+            "isolation_preserved": active > 0 and healthy > 0,
+            "cameras": per_camera,
+            "active_ids": sorted(
+                camera_id for camera_id, camera in per_camera.items() if camera["enabled"]
+            ),
         },
-        {"drops": drops, "failures": failures},
+        {"drops": drops, "failures": failures, "retention_failures": retention_failures},
+        {"unsafe_empty_transitions": unsafe_empty},
+        required_camera_ids,
     )
+
+
+def _metric_counter(payload: dict[str, Any], name: str) -> int | None:
+    value = payload.get(name)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def _login_and_metrics(base_url: str, admin_token: str) -> Any:
@@ -195,19 +275,35 @@ def build_checkpoint(
     memory: tuple[int, int],
     journal: tuple[bool, bool],
 ) -> dict[str, Any]:
-    camera_health, event_recorder = parse_metrics(metrics)
+    camera_health, event_recorder, safety_counters, required_camera_ids = parse_metrics(metrics)
     crash, oom = journal
+    if systemd["service_restarts"] < initial_service_restarts:
+        raise MonitorError("systemd_restart_counter_regression")
     return {
         "timestamp": timestamp,
         "elapsed_s": elapsed_s,
+        "evidence_valid": True,
+        "monitor_errors": [],
         "process_restarts": process_restarts,
-        "service_restarts": max(0, systemd["service_restarts"] - initial_service_restarts),
+        "service_restarts": systemd["service_restarts"] - initial_service_restarts,
         "crash": crash,
         "oom": oom,
         "memory_rss_bytes": memory[0],
         "memory_peak_rss_bytes": memory[1],
         "camera_health": camera_health,
+        "required_camera_ids": required_camera_ids,
         "event_recorder": event_recorder,
+        "safety_counters": safety_counters,
+    }
+
+
+def _invalid_checkpoint(timestamp: float, elapsed_s: float, errors: list[str]) -> dict[str, Any]:
+    """Serialize only redacted failure categories; unknown values stay unknown."""
+    return {
+        "timestamp": timestamp,
+        "elapsed_s": elapsed_s,
+        "evidence_valid": False,
+        "monitor_errors": sorted(set(errors)),
     }
 
 
@@ -221,22 +317,52 @@ def main(argv: Sequence[str] | None = None) -> int:
     base_url = _local_base_url(args.url)
     started_wall = time.time()
     started_monotonic = time.monotonic()
-    initial = _systemd_properties(args.unit)
-    last_pid = initial["main_pid"]
+    try:
+        initial = _systemd_properties(args.unit)
+    except MonitorError as exc:
+        initial = None
+        initial_errors = [exc.category]
+    else:
+        initial_errors = []
+    last_pid = initial["main_pid"] if initial else None
+    last_service_restarts = initial["service_restarts"] if initial else None
     process_restarts = 0
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     deadline = started_monotonic + args.duration_hours * 3600
     with output.open("a", encoding="utf-8") as stream:
         while True:
-            current = _systemd_properties(args.unit)
-            if current["main_pid"] and last_pid and current["main_pid"] != last_pid:
-                process_restarts += 1
-            if current["main_pid"]:
-                last_pid = current["main_pid"]
+            errors = list(initial_errors)
             try:
+                current = _systemd_properties(args.unit)
+            except MonitorError as exc:
+                current = None
+                errors.append(exc.category)
+            if current and current["main_pid"] and last_pid and current["main_pid"] != last_pid:
+                process_restarts += 1
+            if (
+                current
+                and last_service_restarts is not None
+                and current["service_restarts"] < last_service_restarts
+            ):
+                errors.append("systemd_restart_counter_regression")
+            if current and current["main_pid"]:
+                last_pid = current["main_pid"]
+            if current:
+                last_service_restarts = current["service_restarts"]
+            try:
+                if errors:
+                    raise MonitorError(errors[-1])
+                if initial is None or current is None:
+                    raise MonitorError("systemd_baseline_unavailable")
+                try:
+                    metrics = _login_and_metrics(base_url, admin_token)
+                except OSError as exc:
+                    raise MonitorError("http_metrics_read_failed") from exc
+                except json.JSONDecodeError as exc:
+                    raise MonitorError("metrics_parse_failed") from exc
                 checkpoint = build_checkpoint(
-                    _login_and_metrics(base_url, admin_token),
+                    metrics,
                     timestamp=time.time(),
                     elapsed_s=time.monotonic() - started_monotonic,
                     systemd=current,
@@ -245,27 +371,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     memory=_proc_memory(current["main_pid"]),
                     journal=_journal_flags(args.unit, started_wall),
                 )
-            except (OSError, ValueError, json.JSONDecodeError):
-                # A failed poll is evidence, but never serialize response/error text.
-                checkpoint = {
-                    "timestamp": time.time(),
-                    "elapsed_s": time.monotonic() - started_monotonic,
-                    "process_restarts": process_restarts,
-                    "service_restarts": max(
-                        0, current["service_restarts"] - initial["service_restarts"]
-                    ),
-                    "crash": True,
-                    "oom": False,
-                    "memory_rss_bytes": 0,
-                    "memory_peak_rss_bytes": 0,
-                    "camera_health": {
-                        "active": 0,
-                        "healthy": 0,
-                        "reconnects": 0,
-                        "isolation_preserved": False,
-                    },
-                    "event_recorder": {"drops": 0, "failures": 0},
-                }
+            except MonitorError as exc:
+                errors.append(exc.category)
+                checkpoint = _invalid_checkpoint(
+                    time.time(), time.monotonic() - started_monotonic, errors
+                )
+            except ValueError:
+                errors.append("metrics_parse_failed")
+                checkpoint = _invalid_checkpoint(
+                    time.time(), time.monotonic() - started_monotonic, errors
+                )
             stream.write(json.dumps(checkpoint, separators=(",", ":")) + "\n")
             stream.flush()
             if args.once or time.monotonic() >= deadline:

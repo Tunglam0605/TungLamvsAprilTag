@@ -151,6 +151,9 @@ The writer thread is the only component that opens the event file. It fsyncs eac
 JSONL append and deterministically retains the newest records within 7 days, 10,000
 records, and 64 MiB by default. Queue capacity is 256; full queues drop the new
 diagnostic and increment a counter rather than blocking a camera/FSM callback.
+Retention failures (including read, temporary-write, fsync, replacement, and
+best-effort temporary-file cleanup failures) are contained on the writer thread and
+reported by `summary().retention_failures`; they never block a camera/FSM callback.
 `summary()` and `query()` are read-only Python APIs. Shutdown stops acceptance and
 uses a bounded join.
 
@@ -158,10 +161,24 @@ No evidence JPEG is captured by Phase 5: existing slot-history evidence remains 
 own bounded storage. This avoids introducing image encoding or filesystem work into a
 recognition callback. A later phase may add an explicitly bounded writer-side evidence
 source. Metadata keys resembling URLs, RTSP, passwords, tokens, sessions, cookies, or
-credentials are redacted before persistence. The recorder never contains a decision
-input, threshold, or auto-tuning mechanism: it is observation only. In particular,
+credentials are redacted before persistence. Embedded free-form credentials are also
+masked, including access/refresh-token, authorization/X-Authorization,
+password/passwd/token/secret/credential/API-key assignments, bare Bearer/Basic
+credentials, sensitive URL query values, and all URI userinfo. The recorder
+never contains a decision input, threshold, or auto-tuning mechanism: it is
+observation only. In particular,
 `BAD` image != tag missing != occupied, and missing tag evidence alone is never proof
 of occupancy.
+
+For both full-AprilTag and bit-match observations, `frame_age_ms` is calculated
+from the frame's monotonic capture timestamp to the monotonic decision timestamp.
+It is never hard-coded to zero. Before evidence enters the fusion buffer or FSM,
+the domain layer independently requires finite forward-moving timestamps, checks
+the measured capture-to-processing delta and declared frame age against the policy,
+and verifies both age representations agree within floating-point tolerance. Missing,
+negative, NaN/Inf, reversed, inconsistent, future, or over-limit evidence is removed
+and cannot advance either EMPTY or OCCUPIED confirmation. The unsafe runtime-invariant
+counter remains defense-in-depth for any other impossible EMPTY transition.
 
 ## Scenario matrix
 

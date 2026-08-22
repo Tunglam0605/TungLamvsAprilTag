@@ -22,9 +22,28 @@ from typing import Any, Callable
 LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 SENSITIVE_KEY = re.compile(
-    r"(?:pass(?:word)?|secret|token|session|cookie|credential|rtsp|url)", re.I
+    r"(?:pass(?:word)?|secret|token|session|cookie|credential|authorization|"
+    r"api[_ -]?key|rtsp|url)",
+    re.I,
 )
-SENSITIVE_VALUE = re.compile(r"(?:rtsps?://|://[^\s/@:]+:[^\s/@]+@)", re.I)
+URI_CREDENTIALS = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)[^\s/@]+@", re.I)
+SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?P<key>\b(?:access[_-]?token|refresh[_-]?token|authorization|x-authorization|"
+    r"password|passwd|token|secret|credential|api[_ -]?key))"
+    r"(?P<separator>\s*(?:=|:)\s*)(?P<value>[^\s&#,;]+)",
+    re.I,
+)
+AUTHORIZATION_HEADER = re.compile(
+    r"(?P<header>\b(?:authorization|x-authorization)\s*:\s*)"
+    r"(?:bearer|basic)\s+[^\s,;]+",
+    re.I,
+)
+AUTH_SCHEME = re.compile(r"\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+", re.I)
+SENSITIVE_QUERY = re.compile(
+    r"(?P<key>[?&](?:access[_-]?token|refresh[_-]?token|authorization|x-authorization|"
+    r"password|passwd|token|secret|credential|api[_ -]?key)=)[^&#\s]*",
+    re.I,
+)
 EVENT_TYPES = frozenset(
     {
         "SLOT_STATE_TRANSITION",
@@ -70,10 +89,26 @@ def sanitize_metadata(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [sanitize_metadata(item) for item in value]
     if isinstance(value, str):
-        return "[REDACTED]" if SENSITIVE_VALUE.search(value) else value
+        return _redact_string(value)
     if isinstance(value, (int, float, bool)) or value is None:
         return value
-    return str(value)
+    return _redact_string(str(value))
+
+
+def _redact_string(value: str) -> str:
+    """Mask credentials embedded in free-form diagnostic text."""
+    value = URI_CREDENTIALS.sub(
+        lambda match: f"{match.group('scheme')}[REDACTED]@",
+        value,
+    )
+    value = SENSITIVE_QUERY.sub(lambda match: f"{match.group('key')}[REDACTED]", value)
+    value = AUTH_SCHEME.sub("[REDACTED]", value)
+    value = SENSITIVE_ASSIGNMENT.sub(
+        lambda match: f"{match.group('key')}{match.group('separator')}[REDACTED]",
+        value,
+    )
+    value = AUTHORIZATION_HEADER.sub(lambda match: f"{match.group('header')}[REDACTED]", value)
+    return value
 
 
 class EventRecorder:
@@ -96,7 +131,12 @@ class EventRecorder:
         self._accepting = bool(self.config.enabled)
         self._closed = False
         self._lock = threading.Lock()
-        self._counters = {"accepted": 0, "dropped_queue_full": 0, "writer_failures": 0}
+        self._counters = {
+            "accepted": 0,
+            "dropped_queue_full": 0,
+            "writer_failures": 0,
+            "retention_failures": 0,
+        }
         self._thread: threading.Thread | None = None
         if self.config.enabled:
             self._thread = threading.Thread(
@@ -214,6 +254,7 @@ class EventRecorder:
         """Deterministically retain newest valid rows by age, count, and bytes."""
         now = self._clock()
         retained: list[bytes] = []
+        replacement: Path | None = None
         try:
             lines = self.path.read_bytes().splitlines()
             for line in lines:
@@ -235,4 +276,18 @@ class EventRecorder:
                 os.fsync(stream.fileno())
             os.replace(replacement, self.path)
         except OSError:
+            self._record_retention_failure()
             LOGGER.debug("Event recorder retention cleanup deferred", exc_info=True)
+            if replacement is not None:
+                try:
+                    replacement.unlink(missing_ok=True)
+                except OSError:
+                    self._record_retention_failure()
+                    LOGGER.debug(
+                        "Event recorder retention temporary cleanup deferred",
+                        exc_info=True,
+                    )
+
+    def _record_retention_failure(self) -> None:
+        with self._lock:
+            self._counters["retention_failures"] += 1

@@ -113,9 +113,12 @@ ownership or warehouse fusion. `apriltag` retains full quad detection and ID
 decode. Commissioned `bit_match` views cache family codewords, normalized scan
 corners, homographies and sample indices, then emit directly associated slot
 visibility evidence. Both paths feed `SlotObservation`; the existing
-`SlotStateEngine` still lets positive evidence from any healthy camera win and
-requires fresh missing evidence from every relevant healthy camera before the
-occupancy FSM may confirm `OCCUPIED`.
+`SlotStateEngine` first validates finite monotonic capture/processing timestamps,
+cross-checks declared frame age against their measured delta, and enforces the
+configured age limit before buffering any observation. Invalid or stale evidence
+is removed and fails safe before the FSM. The engine then lets fresh positive
+evidence from any healthy camera win and requires fresh missing evidence from
+every relevant healthy camera before the occupancy FSM may confirm `OCCUPIED`.
 
 The configured detector mode is authoritative. A `bit_match` worker evaluates
 the commissioned references it has and does not silently switch to `apriltag`;

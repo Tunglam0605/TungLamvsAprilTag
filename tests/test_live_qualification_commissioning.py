@@ -132,9 +132,13 @@ def test_qualification_http_denies_guest_and_allows_operator_status(tmp_path: Pa
         app.close()
 
 
-def test_webui_qualification_contract_is_capability_gated() -> None:
+def test_webui_qualification_capture_is_not_embedded_in_production_warehouse_view() -> None:
     page = Path("src/tunglam_apriltag/web_assets/app.html").read_text(encoding="utf-8")
-    script = Path("src/tunglam_apriltag/web_assets/qualification.js").read_text(encoding="utf-8")
-    translations = Path("src/tunglam_apriltag/web_assets/i18n.js").read_text(encoding="utf-8")
-    assert 'data-required-capability="qualification.write"' in page
-    assert "/api/qualification/capture" in script and "warehouse state" in translations
+    app_script = Path("src/tunglam_apriltag/web_assets/app.js").read_text(encoding="utf-8")
+    commissioning_script = Path(
+        "src/tunglam_apriltag/web_assets/qualification.js"
+    ).read_text(encoding="utf-8")
+    assert "qualificationPanel" not in page
+    assert "QualificationPanel" not in app_script
+    assert "qualification.refresh" not in app_script
+    assert "/api/qualification/capture" in commissioning_script

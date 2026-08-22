@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import pathlib
 import threading
 import time
@@ -374,6 +375,7 @@ def test_pending_manual_reference_cannot_vote_until_runtime_verified(
                 ),
             ),
             1.0,
+            1.0,
             1,
         )
         assert application.slot("A01")["state"] == "PENDING_VERIFICATION"
@@ -388,6 +390,7 @@ def test_pending_manual_reference_cannot_vote_until_runtime_verified(
                     ),
                 ),
                 float(sequence),
+                float(sequence) + 0.01,
                 sequence,
             )
         assert application.slot("A01")["state"] == "EMPTY"
@@ -429,13 +432,22 @@ def test_confirmed_slot_transitions_are_audited_once_with_camera_evidence(
             application._record_cycle(
                 camera,
                 [visible],
-                float(sequence),
+                1.0 + sequence * 0.1,
                 sequence,
                 100,
                 100,
             )
-        application._record_cycle(camera, [visible], 4.0, 4, 100, 100)
+        application._record_cycle(camera, [visible], 1.4, 4, 100, 100)
         assert application.slot_state_history("A01")["total_count"] == 1
+        metrics = application.metrics()
+        assert metrics["stable_transitions_total"] == 1
+        assert metrics["unsafe_empty_transitions"] == 0
+        assert metrics["safety_invariants"] == {
+            "stable_transitions_total": 1,
+            "unsafe_empty_transitions": 0,
+        }
+        assert metrics["required_camera_ids"] == [camera.camera_id]
+        assert metrics["cameras"][0]["enabled"] is True
 
         with application._warehouse_runtime_lock:  # noqa: SLF001
             previous_runtime = application._warehouse_runtime  # noqa: SLF001
@@ -451,6 +463,7 @@ def test_confirmed_slot_transitions_are_audited_once_with_camera_evidence(
                 sequence,
                 100,
                 100,
+                float(sequence),
             )
         assert application.slot_state_history("A01")["total_count"] == 1
 
@@ -468,6 +481,309 @@ def test_confirmed_slot_transitions_are_audited_once_with_camera_evidence(
         )
         assert history["events"][1]["diagnostics"]["decision_margin"] == 90.0
         assert application.slot_state_history_image(history["events"][0]["id"]) == b"frame"
+    finally:
+        application.close()
+
+
+def test_metrics_flag_impossible_empty_transition_as_unsafe(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    observation = SlotObservation("A01", 4, "gate-a", False, None, None, 1.0, 1.0, 1, 0.0)
+    impossible_empty = type(
+        "ImpossibleEmpty",
+        (),
+        {
+            "stable_state": "EMPTY",
+            "reason": "tag_missing_confirmed",
+            "source_camera_ids": (),
+            "observation_age_ms": 0.0,
+        },
+    )()
+    monkeypatch.setattr(
+        application.slot_engine,
+        "record",
+        lambda *_args, **_kwargs: impossible_empty,
+    )
+    try:
+        application._record_slot_observation(  # noqa: SLF001
+            application._warehouse_runtime,  # noqa: SLF001
+            application.slot_registry.by_id("A01"),
+            camera.camera_id,
+            observation,
+            healthy_camera_ids=(camera.camera_id,),
+        )
+
+        assert application.metrics()["stable_transitions_total"] == 1
+        assert application.metrics()["unsafe_empty_transitions"] == 1
+    finally:
+        application.close()
+
+
+@pytest.mark.parametrize(
+    ("frame_age_ms", "expected_unsafe"),
+    [(0.0, 0), (2_000.0, 1), (None, 1), (float("inf"), 1), (float("nan"), 1)],
+)
+def test_empty_transition_uses_real_finite_frame_age(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frame_age_ms: object,
+    expected_unsafe: int,
+) -> None:
+    config_path = tmp_path / f"monitoring-{expected_unsafe}-{str(frame_age_ms)}.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    observation = SlotObservation(
+        "A01", 4, camera.camera_id, True, 90.0, None, 1.0, 1.0, 1, frame_age_ms
+    )
+    confirmed_empty = type(
+        "ConfirmedEmpty",
+        (),
+        {
+            "stable_state": "EMPTY",
+            "reason": "tag_visible_confirmed",
+            "source_camera_ids": (camera.camera_id,),
+            "observation_age_ms": 0.0,
+        },
+    )()
+    monkeypatch.setattr(
+        application.slot_engine, "record", lambda *_args, **_kwargs: confirmed_empty
+    )
+    try:
+        application._record_slot_observation(  # noqa: SLF001
+            application._warehouse_runtime,  # noqa: SLF001
+            application.slot_registry.by_id("A01"),
+            camera.camera_id,
+            observation,
+            healthy_camera_ids=(camera.camera_id,),
+        )
+        assert application.metrics()["unsafe_empty_transitions"] == expected_unsafe
+    finally:
+        application.close()
+
+
+def test_apriltag_cycle_propagates_monotonic_frame_age(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    detection = TagDetection(
+        family="tagStandard41h12",
+        tag_id=4,
+        corners_px=np.array([[20, 80], [80, 80], [80, 20], [20, 20]], dtype=float),
+        center_px=np.array([50, 50], dtype=float),
+        hamming=0,
+        decision_margin=90.0,
+        captured_at_s=9.5,
+    )
+    observed = []
+    monkeypatch.setattr(
+        application,
+        "_record_slot_observation",
+        lambda *_args, **_kwargs: observed.append(_args[3]),
+    )
+    try:
+        application._record_cycle(camera, [detection], 10.0, 1, 100, 100)
+        assert observed[0].captured_at == pytest.approx(9.5)
+        assert observed[0].processed_at == pytest.approx(10.0)
+        assert observed[0].frame_age_ms == pytest.approx(500.0)
+    finally:
+        application.close()
+
+
+def test_bit_match_cycle_propagates_monotonic_frame_age(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    config["cameras"][0]["detector_mode"] = "bit_match"
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    result = TagVisibilityResult(4, 41, 41, 41, 0, 0, 1.0, 1.0, 1.0, True, 0.1)
+    observed = []
+    monkeypatch.setattr(
+        application,
+        "_record_slot_observation",
+        lambda *_args, **_kwargs: observed.append(_args[3]),
+    )
+    try:
+        application._record_visibility_cycle(
+            camera,
+            (SlotVisibilityEvidence("A01", 4, result),),
+            9.0,
+            10.0,
+            1,
+        )
+        assert observed[0].captured_at == pytest.approx(9.0)
+        assert observed[0].processed_at == pytest.approx(10.0)
+        assert observed[0].frame_age_ms == pytest.approx(1_000.0)
+
+        observed.clear()
+        application._record_visibility_cycle(
+            camera,
+            (SlotVisibilityEvidence("A01", 4, result),),
+            11.0,
+            10.0,
+            2,
+        )
+        assert observed[0].captured_at == pytest.approx(11.0)
+        assert observed[0].processed_at == pytest.approx(10.0)
+        assert math.isinf(observed[0].frame_age_ms)
+    finally:
+        application.close()
+
+
+def test_stale_apriltag_frames_fail_safe_before_state_and_mqtt(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    detection = TagDetection(
+        family="tagStandard41h12",
+        tag_id=4,
+        corners_px=np.array([[20, 80], [80, 80], [80, 20], [20, 20]], dtype=float),
+        center_px=np.array([50, 50], dtype=float),
+        hamming=0,
+        decision_margin=90.0,
+        captured_at_s=0.0,
+    )
+    try:
+        for sequence in range(1, 4):
+            application._record_cycle(
+                camera,
+                [detection],
+                10.0 + sequence / 10.0,
+                sequence,
+                100,
+                100,
+                0.0,
+            )
+
+        projected = application.fms_output_status()
+        assert application.slot("A01")["state"] == "FAULT"
+        assert projected["states"] == ["FAULT"]
+        assert projected["state_bits"] == "11"
+        assert application.metrics()["unsafe_empty_transitions"] == 0
+    finally:
+        application.close()
+
+
+def test_stale_bit_match_frames_fail_safe_before_state_and_mqtt(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    config["cameras"][0]["detector_mode"] = "bit_match"
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    visible = TagVisibilityResult(4, 41, 41, 41, 0, 0, 1.0, 1.0, 1.0, True, 0.1)
+    try:
+        for sequence in range(1, 4):
+            application._record_visibility_cycle(
+                camera,
+                (SlotVisibilityEvidence("A01", 4, visible),),
+                0.0,
+                10.0 + sequence / 10.0,
+                sequence,
+            )
+
+        projected = application.fms_output_status()
+        assert application.slot("A01")["state"] == "FAULT"
+        assert projected["states"] == ["FAULT"]
+        assert projected["state_bits"] == "11"
+        assert application.metrics()["unsafe_empty_transitions"] == 0
+    finally:
+        application.close()
+
+
+def test_fresh_apriltag_frames_still_publish_empty(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    detection = TagDetection(
+        family="tagStandard41h12",
+        tag_id=4,
+        corners_px=np.array([[20, 80], [80, 80], [80, 20], [20, 20]], dtype=float),
+        center_px=np.array([50, 50], dtype=float),
+        hamming=0,
+        decision_margin=90.0,
+        captured_at_s=0.0,
+    )
+    try:
+        for sequence in range(1, 4):
+            processed_at = 10.0 + sequence
+            application._record_cycle(
+                camera,
+                [detection],
+                processed_at,
+                sequence,
+                100,
+                100,
+                processed_at - 0.1,
+            )
+
+        projected = application.fms_output_status()
+        assert application.slot("A01")["state"] == "EMPTY"
+        assert projected["states"] == ["EMPTY"]
+        assert projected["state_bits"] == "00"
+        assert application.metrics()["unsafe_empty_transitions"] == 0
+    finally:
+        application.close()
+
+
+def test_fresh_bit_match_frames_still_publish_empty(
+    tmp_path: pathlib.Path,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    config["cameras"][0]["detector_mode"] = "bit_match"
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    visible = TagVisibilityResult(4, 41, 41, 41, 0, 0, 1.0, 1.0, 1.0, True, 0.1)
+    try:
+        for sequence in range(1, 4):
+            processed_at = 10.0 + sequence
+            application._record_visibility_cycle(
+                camera,
+                (SlotVisibilityEvidence("A01", 4, visible),),
+                processed_at - 0.1,
+                processed_at,
+                sequence,
+            )
+
+        projected = application.fms_output_status()
+        assert application.slot("A01")["state"] == "EMPTY"
+        assert projected["states"] == ["EMPTY"]
+        assert projected["state_bits"] == "00"
+        assert application.metrics()["unsafe_empty_transitions"] == 0
     finally:
         application.close()
 
@@ -504,9 +820,13 @@ def test_transition_event_is_independent_of_legacy_history_failure(
     )
     try:
         for sequence in range(1, 5):
-            application._record_cycle(camera, [visible], float(sequence), sequence, 100, 100)
+            application._record_cycle(
+                camera, [visible], 1.0 + sequence * 0.1, sequence, 100, 100
+            )
         assert events and events[0][0] == "SLOT_STATE_TRANSITION"
         assert events[0][1]["current_state"] == "EMPTY"
+        assert application.metrics()["stable_transitions_total"] == 1
+        assert application.metrics()["unsafe_empty_transitions"] == 0
     finally:
         application.close()
 
@@ -734,8 +1054,8 @@ def test_cropped_detector_debug_uses_roi_local_preview_coordinates() -> None:
     worker = monitoring.CameraWorker(
         camera,
         presence_callback=None,
-        cycle_callback=lambda _camera, detections, _at, _sequence, width, height: (
-            cycle_detections.append((detections, width, height))
+        cycle_callback=lambda _camera, detections, _at, _sequence, width, height, captured: (
+            cycle_detections.append((detections, width, height, captured))
         ),
     )
     worker.add_preview_client(1)
@@ -769,9 +1089,10 @@ def test_cropped_detector_debug_uses_roi_local_preview_coordinates() -> None:
         [30.0, 30.0],
         [10.0, 30.0],
     ]
-    translated, source_width, source_height = cycle_detections[0]
+    translated, source_width, source_height, captured_at = cycle_detections[0]
     assert translated[0].center_px.tolist() == [70.0, 40.0]
     assert (source_width, source_height) == (200, 100)
+    assert captured_at == 0.0
 
 
 def test_preview_encoder_is_async_latest_only_and_keeps_overlay_aligned(
@@ -2022,8 +2343,12 @@ class TestWebUi:
 
             assert application.slot("A01")["state"] == "FAULT"
 
-            application._record_cycle(camera_a, [visible], 9.0, 9, 100, 100)  # noqa: SLF001
-            application._record_cycle(camera_a, [visible], 10.0, 10, 100, 100)  # noqa: SLF001
+            application._record_cycle(  # noqa: SLF001
+                camera_a, [visible], 9.0, 9, 100, 100, 9.0
+            )
+            application._record_cycle(  # noqa: SLF001
+                camera_a, [visible], 10.0, 10, 100, 100, 10.0
+            )
             assert application.slot("A01")["state"] == "EMPTY"
         finally:
             application.close()

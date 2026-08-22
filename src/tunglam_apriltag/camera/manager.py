@@ -163,7 +163,9 @@ class CameraWorker(CameraPreviewMixin):
         self,
         config: CameraConfig,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None,
-        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int, int, int], None]
+        cycle_callback: Callable[
+            [CameraConfig, list[TagDetection], float, int, int, int, float], None
+        ]
         | None = None,
         *,
         reconnect_delay_s: float = 2.0,
@@ -176,7 +178,9 @@ class CameraWorker(CameraPreviewMixin):
         effective_detector_threads: int | None = None,
         bit_match_targets: tuple[_BitMatchTarget, ...] = (),
         visibility_cycle_callback: (
-            Callable[[CameraConfig, tuple[SlotVisibilityEvidence, ...], float, int], None]
+            Callable[
+                [CameraConfig, tuple[SlotVisibilityEvidence, ...], float, float, int], None
+            ]
             | None
         ) = None,
     ) -> None:
@@ -1043,10 +1047,11 @@ class CameraWorker(CameraPreviewMixin):
                 self._cycle_callback(
                     self.config,
                     detections,
-                    monotonic_now,
+                    time.monotonic(),
                     sequence,
                     frame.shape[1],
                     frame.shape[0],
+                    captured_at_s,
                 )
             if connection_generation != self._connection_generation:
                 return None
@@ -1126,7 +1131,8 @@ class CameraWorker(CameraPreviewMixin):
                 self._visibility_cycle_callback(
                     self.config,
                     evidence,
-                    monotonic_now,
+                    captured_at_s,
+                    time.monotonic(),
                     sequence,
                 )
             if connection_generation != self._connection_generation:
@@ -1467,13 +1473,17 @@ class CameraMonitorManager:
         self,
         config: MonitoringConfig,
         presence_callback: Callable[[CameraConfig, TagDetection], None] | None = None,
-        cycle_callback: Callable[[CameraConfig, list[TagDetection], float, int, int, int], None]
+        cycle_callback: Callable[
+            [CameraConfig, list[TagDetection], float, int, int, int, float], None
+        ]
         | None = None,
         health_transition_callback: (
             Callable[[str, str | None, str, str | None, float], None] | None
         ) = None,
         visibility_cycle_callback: (
-            Callable[[CameraConfig, tuple[SlotVisibilityEvidence, ...], float, int], None]
+            Callable[
+                [CameraConfig, tuple[SlotVisibilityEvidence, ...], float, float, int], None
+            ]
             | None
         ) = None,
     ) -> None:

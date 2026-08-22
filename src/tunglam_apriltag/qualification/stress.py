@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import tempfile
 import threading
 from collections.abc import Iterable
@@ -25,6 +26,15 @@ from tunglam_apriltag.web.event_recorder import EventRecorder, EventRecorderConf
 
 HOUR_S = 60 * 60
 DEFAULT_MEMORY_GROWTH_TOLERANCE_BYTES = 64 * 1024 * 1024
+SOAK_REPORT_SCHEMA_VERSION = 1
+SOAK_ANALYZER_VERSION = 1
+OFFICIAL_SOAK_POLICY_VERSION = 1
+OFFICIAL_SOAK_POLICY_ID = "warehouse_official_soak_v1"
+OFFICIAL_SOAK_HOURS = (24, 48, 72)
+OFFICIAL_EXPECTED_INTERVAL_S = 60.0
+OFFICIAL_MAX_CHECKPOINT_GAP_FACTOR = 3.0
+OFFICIAL_MIN_MONITORING_COVERAGE_RATIO = 0.90
+OFFICIAL_MAX_RECONNECTS_PER_HOUR = 2.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -35,18 +45,76 @@ class SoakPolicy:
     memory_growth_tolerance_bytes: int = DEFAULT_MEMORY_GROWTH_TOLERANCE_BYTES
     max_recorder_drops: int = 0
     max_recorder_failures: int = 0
+    max_recorder_retention_failures: int = 0
+    expected_interval_s: float = 60.0
+    max_checkpoint_gap_factor: float = 3.0
+    min_monitoring_coverage_ratio: float = 0.90
+    min_checkpoint_count: int = 2
+    max_reconnects_per_hour: float = 2.0
+    required_camera_ids: tuple[str, ...] | None = None
+    policy_id: str = "custom_diagnostic"
+    policy_version: int = 1
 
     def __post_init__(self) -> None:
         if self.target_duration_s <= 0:
             raise ValueError("target_duration_s must be positive")
         if self.memory_growth_tolerance_bytes < 0:
             raise ValueError("memory_growth_tolerance_bytes must not be negative")
-        if self.max_recorder_drops < 0 or self.max_recorder_failures < 0:
+        if min(
+            self.max_recorder_drops,
+            self.max_recorder_failures,
+            self.max_recorder_retention_failures,
+        ) < 0:
             raise ValueError("recorder limits must not be negative")
+        if self.expected_interval_s <= 0 or self.max_checkpoint_gap_factor < 1:
+            raise ValueError("checkpoint interval and gap factor must be positive")
+        if not 0 < self.min_monitoring_coverage_ratio <= 1 or self.min_checkpoint_count < 2:
+            raise ValueError("invalid monitoring coverage policy")
+        if self.max_reconnects_per_hour < 0:
+            raise ValueError("max_reconnects_per_hour must not be negative")
+        if self.required_camera_ids is not None and (
+            not self.required_camera_ids
+            or any(
+                not isinstance(camera_id, str) or not camera_id
+                for camera_id in self.required_camera_ids
+            )
+            or len(self.required_camera_ids) != len(set(self.required_camera_ids))
+        ):
+            raise ValueError("required_camera_ids must contain unique non-empty IDs")
+        if not isinstance(self.policy_id, str) or not self.policy_id:
+            raise ValueError("policy_id must be a non-empty string")
+        if not isinstance(self.policy_version, int) or isinstance(self.policy_version, bool):
+            raise ValueError("policy_version must be an integer")
+
+
+def official_soak_policy(
+    hours: int, *, required_camera_ids: tuple[str, ...] | None = None
+) -> SoakPolicy:
+    """Return the immutable release-qualification policy for 24/48/72-hour soaks."""
+    if hours not in OFFICIAL_SOAK_HOURS:
+        raise ValueError("official soak hours must be 24, 48, or 72")
+    return SoakPolicy(
+        target_duration_s=float(hours * HOUR_S),
+        memory_growth_tolerance_bytes=DEFAULT_MEMORY_GROWTH_TOLERANCE_BYTES,
+        max_recorder_drops=0,
+        max_recorder_failures=0,
+        max_recorder_retention_failures=0,
+        expected_interval_s=OFFICIAL_EXPECTED_INTERVAL_S,
+        max_checkpoint_gap_factor=OFFICIAL_MAX_CHECKPOINT_GAP_FACTOR,
+        min_monitoring_coverage_ratio=OFFICIAL_MIN_MONITORING_COVERAGE_RATIO,
+        min_checkpoint_count=2,
+        max_reconnects_per_hour=OFFICIAL_MAX_RECONNECTS_PER_HOUR,
+        required_camera_ids=required_camera_ids,
+        policy_id=OFFICIAL_SOAK_POLICY_ID,
+        policy_version=OFFICIAL_SOAK_POLICY_VERSION,
+    )
 
 
 def _number(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    numeric = float(value)
+    return numeric if math.isfinite(numeric) else None
 
 
 def _timestamp(value: Any) -> float | None:
@@ -81,6 +149,15 @@ def _checkpoint(checkpoint: Any, index: int) -> tuple[dict[str, Any] | None, lis
     if not isinstance(checkpoint, dict):
         return None, [f"checkpoint {index} is not an object"]
     errors: list[str] = []
+    if checkpoint.get("evidence_valid") is not True:
+        errors.append(f"checkpoint {index} evidence_valid is not true")
+    monitor_errors = checkpoint.get("monitor_errors")
+    if not isinstance(monitor_errors, list) or any(
+        not isinstance(error, str) or not error for error in monitor_errors
+    ):
+        errors.append(f"checkpoint {index} missing/invalid monitor_errors")
+    elif monitor_errors:
+        errors.append(f"checkpoint {index} has monitor_errors")
     timestamp = _timestamp(checkpoint.get("timestamp"))
     elapsed = _number(checkpoint.get("elapsed_s"))
     if timestamp is None:
@@ -127,26 +204,64 @@ def _checkpoint(checkpoint: Any, index: int) -> tuple[dict[str, Any] | None, lis
         errors.append(f"checkpoint {index} missing active/healthy/reconnect camera metrics")
     if not isinstance(isolated, bool):
         errors.append(f"checkpoint {index} missing camera isolation flag")
+    camera_rows = camera.get("cameras")
+    parsed_cameras: dict[str, dict[str, int | bool | str]] = {}
+    if not isinstance(camera_rows, dict):
+        errors.append(f"checkpoint {index} missing per-camera health coverage")
+    else:
+        for camera_id, health in camera_rows.items():
+            if not isinstance(camera_id, str) or not isinstance(health, dict):
+                errors.append(f"checkpoint {index} invalid per-camera health")
+                continue
+            reconnect = _counter(health, "reconnect_count")
+            enabled = health.get("enabled")
+            state = health.get("state")
+            capture_alive = health.get("capture_thread_alive")
+            processing_alive = health.get("processing_thread_alive")
+            if (
+                reconnect is None
+                or not isinstance(enabled, bool)
+                or not isinstance(state, str)
+                or not state
+                or not isinstance(capture_alive, bool)
+                or not isinstance(processing_alive, bool)
+            ):
+                errors.append(f"checkpoint {index} invalid camera {camera_id} health")
+            else:
+                parsed_cameras[camera_id] = {
+                    "reconnect_count": reconnect,
+                    "enabled": enabled,
+                    "state": state,
+                    "capture_thread_alive": capture_alive,
+                    "processing_thread_alive": processing_alive,
+                }
+    required_camera_ids = checkpoint.get("required_camera_ids")
+    if (
+        not isinstance(required_camera_ids, list)
+        or not required_camera_ids
+        or any(
+            not isinstance(camera_id, str) or not camera_id or camera_id not in parsed_cameras
+            for camera_id in required_camera_ids
+        )
+        or len(required_camera_ids) != len(set(required_camera_ids))
+    ):
+        errors.append(f"checkpoint {index} missing/invalid required_camera_ids")
     recorder = checkpoint.get("event_recorder")
     if not isinstance(recorder, dict):
         errors.append(f"checkpoint {index} missing event_recorder")
         recorder = {}
     drops = _counter(recorder, "drops", "dropped_queue_full")
     failures = _counter(recorder, "failures", "writer_failures")
-    if drops is None or failures is None:
-        errors.append(f"checkpoint {index} missing recorder drops/failures")
-    # These are optional only as a pair of supplied safety counters.  Absence
-    # remains visible in the report; it is never converted to zero.
-    unsafe = _counter(checkpoint, "unsafe_empty", "unsafe_empty_transitions")
-    false_transitions = _counter(checkpoint, "false_transitions", "false_transition_count")
-    if (
-        "unsafe_empty" in checkpoint or "unsafe_empty_transitions" in checkpoint
-    ) and unsafe is None:
-        errors.append(f"checkpoint {index} invalid unsafe EMPTY count")
-    if (
-        "false_transitions" in checkpoint or "false_transition_count" in checkpoint
-    ) and false_transitions is None:
-        errors.append(f"checkpoint {index} invalid false transition count")
+    retention_failures = _counter(recorder, "retention_failures")
+    if drops is None or failures is None or retention_failures is None:
+        errors.append(f"checkpoint {index} missing recorder drops/failures/retention_failures")
+    safety = checkpoint.get("safety_counters")
+    if not isinstance(safety, dict):
+        errors.append(f"checkpoint {index} missing required safety counters")
+        safety = {}
+    unsafe = _counter(safety, "unsafe_empty_transitions")
+    if unsafe is None:
+        errors.append(f"checkpoint {index} missing/invalid required safety counters")
     if errors:
         return None, errors
     return {
@@ -162,11 +277,12 @@ def _checkpoint(checkpoint: Any, index: int) -> tuple[dict[str, Any] | None, lis
         "camera_healthy": healthy,
         "camera_reconnects": reconnects,
         "camera_isolation_preserved": isolated,
+        "required_camera_ids": tuple(required_camera_ids),
+        "camera_rows": parsed_cameras,
         "recorder_drops": drops,
         "recorder_failures": failures,
+        "recorder_retention_failures": retention_failures,
         "unsafe_empty": unsafe,
-        "false_transitions": false_transitions,
-        "notes": checkpoint.get("notes"),
     }, []
 
 
@@ -182,22 +298,54 @@ def analyze_soak_checkpoints(
         insufficient.extend(errors)
         if parsed is not None:
             normalized.append(parsed)
-    if len(raw) < 2:
+    if len(raw) < policy.min_checkpoint_count:
         insufficient.append("at least two checkpoints are required")
     invalid: list[str] = []
     if normalized and len(normalized) == len(raw):
         for earlier, later in zip(normalized, normalized[1:]):
-            if later["timestamp"] < earlier["timestamp"]:
-                invalid.append("wall-clock timestamp regression detected")
-            if later["elapsed_s"] < earlier["elapsed_s"]:
-                invalid.append("elapsed_s regression detected")
+            if later["timestamp"] <= earlier["timestamp"]:
+                invalid.append("wall-clock timestamps must be strictly increasing")
+            if later["elapsed_s"] <= earlier["elapsed_s"]:
+                invalid.append("elapsed_s values must be strictly increasing")
     gates: dict[str, bool | None] = {}
     observed_duration = None
+    continuity: dict[str, Any] = {
+        "expected_interval_s": policy.expected_interval_s,
+        "max_checkpoint_gap_s": policy.expected_interval_s * policy.max_checkpoint_gap_factor,
+        "checkpoint_count": len(raw),
+        "max_checkpoint_gap_s_observed": None,
+        "coverage_ratio": None,
+        "expected_checkpoint_count": None,
+    }
     if not insufficient and not invalid:
+        gates["evidence_valid"] = True
         timestamp_span = normalized[-1]["timestamp"] - normalized[0]["timestamp"]
         elapsed_span = normalized[-1]["elapsed_s"] - normalized[0]["elapsed_s"]
         observed_duration = min(timestamp_span, elapsed_span)
+        gaps = [
+            later["timestamp"] - earlier["timestamp"]
+            for earlier, later in zip(normalized, normalized[1:])
+        ]
+        max_gap = max(gaps) if gaps else 0.0
+        expected_count = int(observed_duration // policy.expected_interval_s) + 1
+        unique_checkpoint_count = len(
+            {(item["timestamp"], item["elapsed_s"]) for item in normalized}
+        )
+        coverage = unique_checkpoint_count / expected_count if expected_count else 0.0
+        continuity.update(
+            {
+                "max_checkpoint_gap_s_observed": max_gap,
+                "coverage_ratio": coverage,
+                "expected_checkpoint_count": expected_count,
+                "unique_checkpoint_count": unique_checkpoint_count,
+            }
+        )
         gates["duration"] = observed_duration >= policy.target_duration_s
+        gates["checkpoint_continuity"] = max_gap <= continuity["max_checkpoint_gap_s"]
+        gates["monitoring_coverage"] = (
+            unique_checkpoint_count >= policy.min_checkpoint_count
+            and coverage >= policy.min_monitoring_coverage_ratio
+        )
         gates["no_restarts_crash_or_oom"] = all(
             not item["process_restarts"]
             and not item["service_restarts"]
@@ -205,10 +353,7 @@ def analyze_soak_checkpoints(
             and not item["oom"]
             for item in normalized
         )
-        gates["no_unsafe_transitions"] = all(
-            (item["unsafe_empty"] in (None, 0)) and (item["false_transitions"] in (None, 0))
-            for item in normalized
-        )
+        gates["no_unsafe_transitions"] = all(item["unsafe_empty"] == 0 for item in normalized)
         rss = [item["memory_rss_bytes"] for item in normalized]
         growth = max(rss) - rss[0]
         monotonic = all(later >= earlier for earlier, later in zip(rss, rss[1:]))
@@ -216,14 +361,58 @@ def analyze_soak_checkpoints(
         gates["recorder_within_policy"] = all(
             item["recorder_drops"] <= policy.max_recorder_drops
             and item["recorder_failures"] <= policy.max_recorder_failures
+            and item["recorder_retention_failures"] <= policy.max_recorder_retention_failures
             for item in normalized
         )
-        gates["healthy_camera_isolation"] = all(
-            item["camera_active"] > 0
-            and item["camera_healthy"] > 0
-            and item["camera_isolation_preserved"]
+        checkpoint_required_ids = set(normalized[0]["required_camera_ids"])
+        required_set_stable = all(
+            set(item["required_camera_ids"]) == checkpoint_required_ids for item in normalized
+        )
+        required_ids = (
+            set(policy.required_camera_ids)
+            if policy.required_camera_ids is not None
+            else checkpoint_required_ids
+        )
+        camera_coverage = required_set_stable and all(
+            required_ids.issubset(item["camera_rows"]) for item in normalized
+        )
+        camera_healthy = camera_coverage and all(
+            all(
+                item["camera_rows"][camera_id]["enabled"]
+                and item["camera_rows"][camera_id]["state"] == "online"
+                and item["camera_rows"][camera_id]["capture_thread_alive"]
+                and item["camera_rows"][camera_id]["processing_thread_alive"]
+                for camera_id in required_ids
+            )
             for item in normalized
         )
+        reconnect_deltas: dict[str, int] = {}
+        reconnect_regression = False
+        if camera_coverage:
+            for camera_id in required_ids:
+                counts = [item["camera_rows"][camera_id]["reconnect_count"] for item in normalized]
+                if any(later < earlier for earlier, later in zip(counts, counts[1:])):
+                    reconnect_regression = True
+                reconnect_deltas[camera_id] = counts[-1] - counts[0]
+            reconnect_total = sum(reconnect_deltas.values())
+            reconnect_rate = (
+                reconnect_total * HOUR_S / observed_duration if observed_duration > 0 else None
+            )
+        else:
+            reconnect_total = None
+            reconnect_rate = None
+        gates["required_camera_health_coverage"] = camera_coverage and camera_healthy
+        gates["reconnects_within_policy"] = (
+            camera_coverage
+            and not reconnect_regression
+            and reconnect_rate is not None
+            and reconnect_rate <= policy.max_reconnects_per_hour
+        )
+    else:
+        required_ids = set()
+        reconnect_deltas = {}
+        reconnect_total = None
+        reconnect_rate = None
     status = "PASS"
     reasons: list[str] = []
     if insufficient:
@@ -247,7 +436,9 @@ def analyze_soak_checkpoints(
             "growth": max(values) - values[0],
         }
     return {
-        "kind": "real_time_soak_evidence_analysis",
+        "schema_version": SOAK_REPORT_SCHEMA_VERSION,
+        "kind": "real_time_soak_analysis",
+        "analyzer_version": SOAK_ANALYZER_VERSION,
         "mode": "real-time-soak-evidence-analyzer",
         "passed": status == "PASS",
         "status": status,
@@ -256,10 +447,53 @@ def analyze_soak_checkpoints(
             "memory_growth_tolerance_bytes": policy.memory_growth_tolerance_bytes,
             "max_recorder_drops": policy.max_recorder_drops,
             "max_recorder_failures": policy.max_recorder_failures,
+            "max_recorder_retention_failures": policy.max_recorder_retention_failures,
+            "expected_interval_s": policy.expected_interval_s,
+            "max_checkpoint_gap_factor": policy.max_checkpoint_gap_factor,
+            "min_monitoring_coverage_ratio": policy.min_monitoring_coverage_ratio,
+            "min_checkpoint_count": policy.min_checkpoint_count,
+            "max_reconnects_per_hour": policy.max_reconnects_per_hour,
+            "required_camera_ids": sorted(policy.required_camera_ids)
+            if policy.required_camera_ids
+            else None,
+            "policy_id": policy.policy_id,
+            "policy_version": policy.policy_version,
         },
         "checkpoint_count": len(raw),
         "observed_duration_s": observed_duration,
         "gates": gates,
+        "continuity": continuity,
+        "reconnects": {
+            "required_camera_ids": sorted(required_ids),
+            "deltas": reconnect_deltas,
+            "total": reconnect_total,
+            "rate_per_hour": reconnect_rate,
+        },
+        "required_camera_ids": sorted(required_ids),
+        "safety_counters": {
+            "unsafe_empty_transitions_max": (
+                max(item["unsafe_empty"] for item in normalized) if normalized else None
+            )
+        },
+        "restart_summary": {
+            "process_restarts_max": (
+                max(item["process_restarts"] for item in normalized) if normalized else None
+            ),
+            "service_restarts_max": (
+                max(item["service_restarts"] for item in normalized) if normalized else None
+            ),
+            "crash_detected": any(item["crash"] for item in normalized),
+            "oom_detected": any(item["oom"] for item in normalized),
+        },
+        "recorder_summary": {
+            "drops_max": max((item["recorder_drops"] for item in normalized), default=None),
+            "writer_failures_max": max(
+                (item["recorder_failures"] for item in normalized), default=None
+            ),
+            "retention_failures_max": max(
+                (item["recorder_retention_failures"] for item in normalized), default=None
+            ),
+        },
         "memory": memory,
         "reasons": reasons,
         "qualification_claim": (
@@ -269,10 +503,8 @@ def analyze_soak_checkpoints(
     }
 
 
-def read_checkpoints(path: Path | str) -> list[dict[str, Any]]:
-    """Read a JSON array or JSONL checkpoint file, retaining malformed rows as evidence gaps."""
-    source = Path(path)
-    text = source.read_text(encoding="utf-8")
+def parse_checkpoints(text: str) -> list[dict[str, Any]]:
+    """Parse JSON/JSONL checkpoint bytes while retaining malformed rows as evidence gaps."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
@@ -286,6 +518,11 @@ def read_checkpoints(path: Path | str) -> list[dict[str, Any]]:
                 # Preserve the gap so the analyzer reports insufficient evidence.
                 payload.append({"invalid_checkpoint": True})
     return payload if isinstance(payload, list) else [payload]
+
+
+def read_checkpoints(path: Path | str) -> list[dict[str, Any]]:
+    """Read a JSON array or JSONL checkpoint file, retaining malformed rows as evidence gaps."""
+    return parse_checkpoints(Path(path).read_text(encoding="utf-8"))
 
 
 def _stress_engine() -> SlotStateEngine:

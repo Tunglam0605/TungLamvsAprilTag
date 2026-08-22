@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import threading
 import time
 from collections import defaultdict
@@ -41,6 +42,7 @@ class SlotStateEngine:
         self._states: dict[str, SlotState] = {}
         self._last_applied_signatures: dict[str, tuple[tuple[str, int], ...]] = {}
         self._applied_evidence_ids: dict[str, set[tuple[str, int]]] = defaultdict(set)
+        self._untrustworthy_views: dict[str, set[str]] = defaultdict(set)
         self._lock = threading.RLock()
 
     def record(
@@ -52,6 +54,26 @@ class SlotStateEngine:
             if not slot.monitored:
                 return self._unassigned_state(slot.slot_id)
 
+            assigned_camera_ids = {view.camera_id for view in slot.views}
+            relevant = tuple(
+                view.camera_id for view in slot.views if view.camera_id in healthy_camera_ids
+            )
+            if observation.camera_id not in assigned_camera_ids:
+                return self._current_or_snapshot(
+                    slot.slot_id, observation.processed_at, relevant
+                )
+            if (
+                observation.camera_id not in relevant
+                or not observation.is_trustworthy(self.policy.camera_evidence_max_age_s)
+            ):
+                return self._invalidate_observation(
+                    slot.slot_id,
+                    observation.camera_id,
+                    now=observation.processed_at,
+                )
+
+            self._untrustworthy_views[slot.slot_id].discard(observation.camera_id)
+
             previous_evidence = self._evidence[slot.slot_id].get(observation.camera_id)
             if (
                 previous_evidence is None
@@ -59,9 +81,22 @@ class SlotStateEngine:
             ):
                 self._evidence[slot.slot_id][observation.camera_id] = observation
 
-            relevant = tuple(
-                view.camera_id for view in slot.views if view.camera_id in healthy_camera_ids
-            )
+            for camera_id in relevant:
+                buffered = self._evidence[slot.slot_id].get(camera_id)
+                if buffered is None:
+                    continue
+                fusion_delta = observation.processed_at - buffered.processed_at
+                if (
+                    not buffered.is_trustworthy(self.policy.camera_evidence_max_age_s)
+                    or not math.isfinite(fusion_delta)
+                    or fusion_delta < 0
+                ):
+                    return self._invalidate_observation(
+                        slot.slot_id,
+                        camera_id,
+                        now=observation.processed_at,
+                    )
+
             evidence = self._fresh_evidence(slot.slot_id, relevant, observation.processed_at)
             signature = self._signature(evidence)
             if signature == self._last_applied_signatures.get(slot.slot_id):
@@ -117,6 +152,7 @@ class SlotStateEngine:
                 # sequence at one. Discard its previous evidence so the first
                 # post-reconnect frame is never rejected as an old frame.
                 self._evidence[slot.slot_id].pop(camera_id, None)
+                self._untrustworthy_views[slot.slot_id].add(camera_id)
                 self._last_applied_signatures.pop(slot.slot_id, None)
                 self._applied_evidence_ids[slot.slot_id] = {
                     identity
@@ -166,6 +202,7 @@ class SlotStateEngine:
         with self._lock:
             slot = self.registry.by_id(slot_id)
             self._evidence[slot_id].pop(camera_id, None)
+            self._untrustworthy_views[slot_id].add(camera_id)
             self._last_applied_signatures.pop(slot_id, None)
             self._applied_evidence_ids[slot_id] = {
                 identity
@@ -217,13 +254,58 @@ class SlotStateEngine:
     def _fresh_evidence(
         self, slot_id: str, camera_ids: tuple[str, ...], now: float
     ) -> tuple[SlotObservation, ...]:
-        """Select per-camera observations still inside the fusion time window."""
-        return tuple(
-            item
-            for camera_id in camera_ids
-            if (item := self._evidence[slot_id].get(camera_id)) is not None
-            and now - item.processed_at <= self.policy.camera_evidence_max_age_s
+        """Select trustworthy evidence inside the finite, forward-only fusion window."""
+        if not isinstance(now, (int, float)) or isinstance(now, bool):
+            return ()
+        current_time = float(now)
+        if not math.isfinite(current_time):
+            return ()
+        fresh: list[SlotObservation] = []
+        for camera_id in camera_ids:
+            item = self._evidence[slot_id].get(camera_id)
+            if item is None:
+                continue
+            delta = current_time - item.processed_at
+            if (
+                not item.is_trustworthy(self.policy.camera_evidence_max_age_s)
+                or not math.isfinite(delta)
+                or delta < 0
+                or delta > self.policy.camera_evidence_max_age_s
+            ):
+                self._evidence[slot_id].pop(camera_id, None)
+                continue
+            fresh.append(item)
+        return tuple(fresh)
+
+    def _invalidate_observation(
+        self,
+        slot_id: str,
+        camera_id: str,
+        *,
+        now: float,
+    ) -> SlotState:
+        """Remove malformed timing evidence and fail safe before the occupancy FSM."""
+        safe_now = (
+            float(now)
+            if isinstance(now, (int, float))
+            and not isinstance(now, bool)
+            and math.isfinite(float(now))
+            else time.monotonic()
         )
+        self._evidence[slot_id].pop(camera_id, None)
+        self._last_applied_signatures.pop(slot_id, None)
+        self._applied_evidence_ids[slot_id] = {
+            identity
+            for identity in self._applied_evidence_ids[slot_id]
+            if identity[0] != camera_id
+        }
+        already_untrustworthy = camera_id in self._untrustworthy_views[slot_id]
+        self._untrustworthy_views[slot_id].add(camera_id)
+        if already_untrustworthy:
+            return self._current_or_snapshot(slot_id, safe_now, ())
+        current = self._fsms[slot_id].apply((), healthy_camera_ids=(), now=safe_now)
+        self._states[slot_id] = current
+        return current
 
     @staticmethod
     def _signature(evidence: tuple[SlotObservation, ...]) -> tuple[tuple[str, int], ...]:

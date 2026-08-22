@@ -7,7 +7,6 @@ import {I18n} from "./i18n.js";
 import {OutputIntegration} from "./integration.js";
 import {OverviewCameraView} from "./overview-camera-view.js";
 import {WarehouseView} from "./warehouse.js";
-import {QualificationPanel} from "./qualification.js";
 
 /**
  * Điểm khởi động của WebUI dạng single-page application.
@@ -272,10 +271,6 @@ const cameraAccess = new CameraAccess({
     navigate(destination, {replace: true});
   },
 });
-const qualification = new QualificationPanel({
-  host: document.getElementById("qualificationPanel"), getConfig: () => state.config, text,
-});
-
 function setIdentity(payload) {
   const capabilities = Array.isArray(payload?.capabilities) ? payload.capabilities : [];
   state.identity = {
@@ -461,7 +456,6 @@ function renderCurrentView() {
     document.getElementById("cameraDirectory").replaceChildren();
   }
   warehouse.updateStates(state.status.warehouse);
-  qualification.render();
   if (state.route.startsWith("camera/")) {
     if (document.hidden) detail.pausePreview();
     else detail.updateRuntime();
@@ -776,7 +770,6 @@ async function boot() {
   } catch (err) {
     console.warn("Initial status fetch:", err);
   }
-  await qualification.refresh();
   try {
     navigate(routeFromHash(), {replace: true});
   } catch (err) {

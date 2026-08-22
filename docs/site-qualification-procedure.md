@@ -113,16 +113,26 @@ Ubuntu services, cameras, RTSP sources, detector policy, warehouse policy, or MQ
    ```
 
    Each checkpoint requires `timestamp`, `elapsed_s`, process and service restart
-   counts, `crash`, `oom`, current/peak RSS, `camera_health` (`active`, `healthy`,
-   `reconnects`, `isolation_preserved`), EventRecorder drops/failures, and notes.
-   CPU may be supplied when available. `unsafe_empty` and `false_transitions` are
-   accepted optional safety counters; when supplied they must be zero. The analyzer
-   rejects missing metrics, timestamp/elapsed regressions, and insufficient evidence;
-   it never substitutes missing values with zero. A pass requires observed wall-clock
-   and elapsed checkpoint spans to meet the requested 24/48/72-hour target, zero
-   restart/crash/OOM/unsafe transition evidence, bounded monotonic RSS growth within
-   the configured tolerance, recorder counts inside explicit policy, and preserved
-   healthy-camera isolation. Consequently a 23:59 evidence window cannot pass 24h.
+   counts, `crash`, `oom`, current/peak RSS, `required_camera_ids`, and exact
+   per-camera `id`/`enabled`/`state`/thread-health/reconnect counters. It also
+   requires `safety_counters.unsafe_empty_transitions` and EventRecorder
+   drops/writer-failures/retention-failures. The analyzer rejects missing metrics,
+   non-finite values, duplicate or reordered timestamp/elapsed checkpoints, changing
+   required-camera scope, and insufficient evidence; it never substitutes missing
+   values with zero. Coverage uses unique valid checkpoints only. By default, warehouse
+   scope comes from the checkpoint `required_camera_ids`, so an unrelated enabled
+   test camera does not affect a warehouse-soak result. Any required camera that is
+   missing, disabled, or unhealthy fails the camera gate. A pass requires observed
+   wall-clock and elapsed spans to meet the requested 24/48/72-hour target, zero
+   restart/crash/OOM/runtime-invariant evidence, bounded monotonic RSS growth, recorder
+   counts inside policy, and required-camera reconnects within policy. Consequently a
+   23:59 evidence window cannot pass 24h.
+
+   `unsafe_empty_transitions` is a software runtime invariant, not a measurement of
+   physical False-EMPTY. It records an impossible confirmed EMPTY transition (invalid
+   source/freshness/trigger evidence) before audit persistence and must be zero. A
+   physical False-EMPTY is proven only by operator-labelled `OCCUPIED` FAT/SAT evidence
+   and the separate release gate; it is not a soak checkpoint counter.
 
 ### Secure 72-hour checkpoint collection
 
@@ -135,6 +145,9 @@ the monitored service.
 
 On the Ubuntu host, start the collector as a separate transient unit. The account
 running it must be permitted to read the target service journal and `/proc/<MainPID>/status`:
+`--url` accepts only a credential-free `http`/`https` localhost origin (optional
+port, no path, query, fragment, or URI userinfo); credentials must never be put in
+the URL or any process argument.
 
 ```text
 sudo systemd-run --unit=tunglam-apriltag-soak --collect \
@@ -154,6 +167,18 @@ modifying the host service:
 python -m tunglam_apriltag.qualification soak-analyze logs/soak-72h.jsonl \
   --target-hours 72 --json
 ```
+
+The 24/48/72-hour CLI uses the versioned official policy. Policy-related options
+are retained for explicit compatibility but are accepted only at their official
+defaults; attempts to weaken reconnect, recorder, memory, interval, or coverage
+criteria are rejected rather than producing official evidence.
+
+For release aggregation, retain the raw checkpoint JSONL unchanged, calculate its
+SHA-256, and create an `official_soak_evidence` envelope containing `target_hours`
+and `checkpoint_artifact.path`/`sha256`. Pass it through the corresponding soak
+report option together with the trusted `--evidence-root`. Release verifies the
+path/hash and reruns the official analyzer; a standalone analysis summary is never
+accepted without raw checkpoint evidence.
 
 ## Evidence review
 
