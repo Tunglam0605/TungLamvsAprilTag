@@ -7,20 +7,19 @@ without changing occupancy semantics. Python continues to own configuration,
 camera supervision, warehouse FSM, HTTP and MQTT. The commissioned matcher and
 its absolute `matched_bits >= minimum_matched_bits` rule are unchanged.
 
-The Linux RTSP `bit_match` path now requests `gray8` directly from FFmpeg. Color
-conversion therefore happens inside FFmpeg's native filter pipeline before the
-pipe, and Python receives one byte per pixel instead of three. Full AprilTag,
-non-RTSP and Windows paths remain BGR24 in this checkpoint.
+The production default now keeps one shared BGR24 RTSP source per camera. This
+restores immediate, continuous WebUI preview without creating another camera
+session while recognition continues at the native source cadence. The GRAY8
+path documented below remains available only through the explicit
+`APRILTAG_RECOGNITION_TRANSPORT=gray8` benchmark/headless override.
 
-Color WebUI preview is independent. A second BGR24 capture is opened only while
-one or more preview clients exist and is closed after the last client leaves.
-Recognition, FSM and MQTT never wait for this optional capture. If the color
-preview cannot connect, grayscale recognition continues safely.
+In the production default, WebUI preview reuses the shared BGR24 recognition
+frame. Explicit GRAY8 mode opens the older second, demand-driven BGR24 capture;
+recognition, FSM and MQTT remain independent if that optional preview fails.
 
-Preview capture now follows the largest profile actually requested by viewers
-instead of always transporting native-resolution BGR. `high` asks FFmpeg for at
-most 1920 pixels and 20 FPS; `smooth` uses 1280 pixels and 10 FPS; `original`
-retains native dimensions/rate as an explicit engineering choice. The MJPEG
+Preview capture follows the profile requested by viewers. `high` uses at most
+1920 pixels and 15 FPS; `smooth` uses 1280 pixels and 10 FPS; `original` retains
+native dimensions but is also capped at 15 FPS. The MJPEG
 socket send buffer is bounded so a slow browser resumes from the newest encoded
 frame rather than receiving seconds of queued stale frames.
 
@@ -115,7 +114,7 @@ is still required before declaring long-term memory/reconnect acceptance.
 
 ## Selection, telemetry and rollback
 
-Automatic GRAY8 selection requires all of:
+Explicit GRAY8 selection requires all of:
 
 - Linux;
 - an RTSP source handled by FFmpeg;
@@ -133,12 +132,12 @@ Operational metrics expose:
 - `capture_fps_limit`;
 - existing `frame_bytes`, capture/processing FPS and reconnect counters.
 
-Rollback does not require a code rollback. Set the systemd environment value:
+The stable shared-preview default is selected with:
 
 ```ini
 APRILTAG_RECOGNITION_TRANSPORT=bgr24
 ```
 
-Then restart the service. Invalid values and unsupported pipelines fail safe to
-BGR24. Remove the override or set it to `auto` to restore Linux automatic
-selection.
+or by removing the override/setting it to `auto`. Explicitly set `gray8` only
+for a controlled headless or transport benchmark. Invalid values and unsupported
+pipelines fail safe to BGR24.

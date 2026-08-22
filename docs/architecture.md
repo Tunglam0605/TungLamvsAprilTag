@@ -48,13 +48,13 @@ watchdog converts a live-but-silent FFmpeg process into an end-of-stream result,
 terminates that process and returns control to the worker's independent retry
 loop. This prevents a blocking pipe read from suppressing reconnect forever.
 
-On Linux, commissioned RTSP `bit_match` workers request GRAY8 directly from
-FFmpeg. This makes native FFmpeg conversion the recognition transport boundary
-and cuts raw pipe traffic to one third of BGR24. WebUI color capture is a second,
-demand-driven source owned by `DemandColorPreviewCapture`; it exists only while
-preview clients are connected and cannot block recognition or MQTT. Full
-AprilTag, non-RTSP and unsupported hosts retain BGR24. The environment override
-`APRILTAG_RECOGNITION_TRANSPORT=bgr24` is the operational fallback.
+The production default is one BGR24 RTSP source per camera. Recognition and
+WebUI preview share its latest frame, so opening a browser never creates a
+second camera session or waits for another keyframe. Recognition may consume
+the native 20/25 FPS cadence while the MJPEG presentation layer is capped at
+15 FPS. `APRILTAG_RECOGNITION_TRANSPORT=gray8` explicitly enables the earlier
+GRAY8 plus demand-driven color-preview experiment for controlled headless or
+transport benchmarks; it is not the production default.
 
 The camera package keeps coordination separate from low-rate presentation and
 maintenance work. `CameraPreviewMixin` owns latest-only preview queues, client

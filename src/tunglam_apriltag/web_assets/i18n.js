@@ -5,6 +5,11 @@
  */
 const translations = {
   vi: {
+    qualificationTitle: "Live qualification labeling",
+    qualificationSafety: "Qualification evidence only; never changes warehouse state, MQTT, or configuration.",
+    qualificationCamera: "Camera", qualificationSlot: "Slot", qualificationTruth: "Ground truth",
+    qualificationScenario: "Scenario (optional)", qualificationNotes: "Notes (optional)",
+    qualificationCapture: "Capture sample", qualificationSaved: "Sample saved",
     integration: "Xuất dữ liệu MQTT",
     integrationTitle: "Xuất dữ liệu MQTT",
     integrationHint: "Gửi trạng thái kho đến FMS qua một broker MQTT.",
@@ -451,6 +456,11 @@ const translations = {
     newCameraTitle: "Thêm camera",
   },
   en: {
+    qualificationTitle: "Live qualification labeling",
+    qualificationSafety: "Qualification evidence only; never changes warehouse state, MQTT, or configuration.",
+    qualificationCamera: "Camera", qualificationSlot: "Slot", qualificationTruth: "Ground truth",
+    qualificationScenario: "Scenario (optional)", qualificationNotes: "Notes (optional)",
+    qualificationCapture: "Capture sample", qualificationSaved: "Sample saved",
     integration: "MQTT publishing",
     integrationTitle: "MQTT publishing",
     integrationHint: "Publish warehouse state to FMS through one MQTT broker.",

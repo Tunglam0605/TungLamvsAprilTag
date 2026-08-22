@@ -35,6 +35,7 @@ WEB_ASSETS = {
     "overview-camera-view.js": "text/javascript; charset=utf-8",
     "public-history.css": "text/css; charset=utf-8",
     "public-history.js": "text/javascript; charset=utf-8",
+    "qualification.js": "text/javascript; charset=utf-8",
     "roi-geometry.js": "text/javascript; charset=utf-8",
     "warehouse.js": "text/javascript; charset=utf-8",
 }

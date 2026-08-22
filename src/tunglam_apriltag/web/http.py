@@ -494,6 +494,10 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         ),
                     )
                 return
+            if path == "/api/qualification/status":
+                if self._require_authorized():
+                    self._send_json(HTTPStatus.OK, application.qualification_status())
+                return
             if path == "/api/v1/cameras/health":
                 if self._require_authorized():
                     self._send_json(HTTPStatus.OK, {"cameras": application.camera_health()})
@@ -774,6 +778,11 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     if not self._require_camera_authorized():
                         return
                     self._send_json(HTTPStatus.OK, application.save_integration(payload))
+                    return
+                if path == "/api/qualification/capture":
+                    self._send_json(
+                        HTTPStatus.OK, application.capture_qualification_sample(payload)
+                    )
                     return
                 camera_prefix = "/api/cameras/"
                 manual_reference_suffix = "/manual-reference"

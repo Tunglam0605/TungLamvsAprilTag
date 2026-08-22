@@ -18,8 +18,8 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
   policy for dedicated Ubuntu appliances.
 - Reproducible image-pipeline benchmark covering raw BGR/GRAY transport,
   copy/conversion latency, full AprilTag and commissioned bit matching.
-- Demand-driven independent BGR color capture for WebUI preview on the Linux
-  grayscale recognition path.
+- Optional demand-driven independent BGR color capture for explicit Linux
+  GRAY8 headless/benchmark deployments.
 - Native-rate RTSP capture policy: automatic mode accepts the camera's real
   frame rate up to 60 FPS without duplicating slower camera frames.
 
@@ -34,23 +34,24 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
   public application methods remain at the existing boundary.
 - Extracted normalized ROI and four-corner quadrilateral math from the camera
   detail controller into a reusable side-effect-free frontend module.
-- Linux RTSP bit-match recognition now asks FFmpeg for GRAY8, reducing raw pipe
-  traffic by 66.7% while keeping BGR24 for full detection and as an explicit
-  runtime fallback.
+- Linux RTSP now defaults to one shared BGR24 capture for recognition and WebUI,
+  avoiding a second camera session and keyframe wait. Explicit GRAY8 remains
+  available for controlled headless/transport benchmarks.
 - Manual mode continues to honor the configured FPS, while automatic mode uses
   measured capture FPS when planning detector workload and reports the
   effective capture ceiling in administrator metrics.
 - WebUI camera FPS now uses an EWMA across completed one-second windows instead
   of exposing bursty RTSP window samples directly. Administrator metrics retain
   the raw `capture_fps_sample` and `processing_fps_sample` for diagnostics.
-- Demand color capture now scales in FFmpeg to the active preview profile,
-  bounds high-quality overview video at 1920 px/20 FPS, and limits the MJPEG
+- WebUI preview is bounded at 15 FPS for both high and original profiles while
+  recognition may continue at the camera's native 20/25 FPS. Demand color
+  capture in explicit GRAY8 mode still scales to the active profile, and the MJPEG
   socket queue so multi-camera viewing drops stale frames instead of building
   visible latency. Recognition resolution/FPS and MQTT/FSM remain independent.
 - WebUI preview startup reuses the native resolution already cached by the
   continuously running recognition source, avoiding a redundant RTSP `ffprobe`
   and its multi-second/tunnel timeout whenever an operator presses View.
-- Linux GRAY8 recognition supplies an immediate live bootstrap image while the
+- Explicit Linux GRAY8 recognition supplies an immediate live bootstrap image while the
   independent color decoder waits for an HEVC keyframe; supported cameras also
   use aggressive FFmpeg probe settings with automatic standard-start fallback.
 

@@ -42,6 +42,20 @@ def webui_access_tokens() -> tuple[str, str]:
     return operator_token, admin_token
 
 
+def qualification_enabled_from_environment() -> bool:
+    """Read the deliberately opt-in live qualification switch."""
+    return os.environ.get("APRILTAG_QUALIFICATION_ENABLED", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def event_recorder_enabled_from_environment() -> bool:
+    """Read the deliberately opt-in passive event-recorder switch."""
+    return os.environ.get("APRILTAG_EVENT_RECORDER_ENABLED", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line interface for the standalone WebUI server."""
     parser = argparse.ArgumentParser(
@@ -91,6 +105,8 @@ def main() -> int:
             token,
             args.session_seconds,
             camera_admin_token,
+            qualification_enabled=qualification_enabled_from_environment(),
+            event_recorder_enabled=event_recorder_enabled_from_environment(),
         )
     except (ConfigurationRecoveryError, ValueError) as exc:
         LOGGER.error("%s", exc)

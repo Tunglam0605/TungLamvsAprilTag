@@ -35,10 +35,12 @@ from tunglam_apriltag.output import (
     output_config_from_mapping,
     output_config_to_mapping,
 )
+from tunglam_apriltag.qualification.commissioning import LiveQualificationCommissioning
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
+from tunglam_apriltag.web.event_recorder import EventRecorder, EventRecorderConfig
 from tunglam_apriltag.web.output_projection import (
     project_fms_alerts,
     project_fms_status,
@@ -54,6 +56,8 @@ OPERATOR_CAPABILITIES = GUEST_CAPABILITIES + (
     "monitor.read",
     "video.read",
     "history.full_read",
+    "qualification.read",
+    "qualification.write",
 )
 ADMIN_CAPABILITIES = OPERATOR_CAPABILITIES + (
     "warehouse.write",
@@ -201,6 +205,9 @@ class WebUiApplication:
         token: str,
         session_seconds: int = 1800,
         camera_admin_token: str | None = None,
+        qualification_enabled: bool = False,
+        qualification_dataset_dir: Path | str | None = None,
+        event_recorder_enabled: bool = False,
     ) -> None:
         """Compose security, camera, warehouse and MQTT services."""
         self.config_path = Path(config_path).resolve()
@@ -249,6 +256,10 @@ class WebUiApplication:
         self.slot_history = SlotStateHistory(
             project_root / "data" / "warehouse-slot-history.db"
         )
+        self.event_recorder = EventRecorder(
+            project_root / "data" / "event-recorder.jsonl",
+            config=EventRecorderConfig(enabled=event_recorder_enabled),
+        )
         config_result = load_monitoring_config_resilient(self.config_path)
         self._configuration_health = config_result.status()
         config = config_result.config
@@ -282,6 +293,19 @@ class WebUiApplication:
             config.integration,
             self._output_payloads,
             self._output_topic,
+        )
+        qualification_root = (
+            Path(qualification_dataset_dir)
+            if qualification_dataset_dir is not None
+            else project_root / "data" / "qualification" / "live"
+        )
+        self.qualification = LiveQualificationCommissioning(
+            lambda: self.manager.config,
+            self.snapshot_for,
+            self.slot,
+            qualification_root,
+            enabled=qualification_enabled,
+            capture_callback=self._record_qualification_capture,
         )
         self._lifecycle_lock = threading.Lock()
         self._config_save_lock = threading.RLock()
@@ -327,6 +351,7 @@ class WebUiApplication:
             rescan_thread.join(timeout=15.0)
         self._output_publisher.close()
         self.manager.close()
+        self.event_recorder.close()
 
     @property
     def slot_registry(self) -> SlotRegistry:
@@ -1055,6 +1080,14 @@ class WebUiApplication:
         """Return a one-shot full-source JPEG used by the ROI editor."""
         return self.manager.source_jpeg_for(camera_id)
 
+    def qualification_status(self) -> dict[str, object]:
+        """Return diagnostic-only qualification status, with no local paths."""
+        return self.qualification.status()
+
+    def capture_qualification_sample(self, payload: dict[str, object]) -> dict[str, object]:
+        """Persist one deliberately labelled current snapshot; never alters runtime state."""
+        return self.qualification.capture(payload)
+
     def scan_camera(
         self,
         camera_id: str,
@@ -1629,6 +1662,23 @@ class WebUiApplication:
             except Exception:
                 # Audit persistence must never interrupt occupancy processing.
                 LOGGER.exception("Could not store state history for slot %s", slot.slot_id)
+            try:
+                # This is intentionally independent of history/evidence persistence.
+                self.event_recorder.record(
+                    "SLOT_STATE_TRANSITION",
+                    camera_id=camera_id,
+                    slot_id=slot.slot_id,
+                    previous_state=previous_state,
+                    current_state=current.stable_state,
+                    reason=current.reason,
+                    expected_tag_id=slot.tag_id,
+                    partial_match_evidence=(observation.diagnostics or {}),
+                    metadata={"source_camera_ids": list(current.source_camera_ids)},
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Could not enqueue state transition diagnostic for slot %s", slot.slot_id
+                )
             finally:
                 # Persistence is an audit side effect. A disk/database failure
                 # must never prevent the confirmed live state reaching WebUI.
@@ -1717,6 +1767,17 @@ class WebUiApplication:
                 for identifier, state in self._camera_runtime_states.items()
                 if state == "online"
             )
+        try:
+            self.event_recorder.record(
+                "CAMERA_STATE_CHANGE" if new_state == "online" else "CAMERA_FAULT",
+                camera_id=camera_id,
+                previous_state=old_state,
+                current_state=new_state,
+                reason=reason,
+                camera_health={"state": new_state, "occurred_at": occurred_at},
+            )
+        except Exception:
+            LOGGER.exception("Could not enqueue camera diagnostic event")
         if new_state != "online":
             configured = next(
                 (
@@ -1745,6 +1806,24 @@ class WebUiApplication:
                 eligible_slot_ids=eligible_slots,
             )
         self.notify_status_subscribers()
+
+    def _record_qualification_capture(self, sample: object) -> None:
+        """Observe a completed qualification write; never affect that capture."""
+        try:
+            self.event_recorder.record(
+                "QUALIFICATION_CAPTURE",
+                camera_id=getattr(sample, "camera_id", None),
+                slot_id=getattr(sample, "slot_id", None),
+                expected_tag_id=getattr(sample, "expected_tag_id", None),
+                detected_tag_id=getattr(sample, "detected_tag_id", None),
+                decision_margin=getattr(sample, "decision_margin", None),
+                hamming=getattr(sample, "hamming", None),
+                geometry_status=getattr(sample, "geometry_status", None),
+                image_quality_status=getattr(sample, "image_quality_status", None),
+                metadata={"sample_id": Path(getattr(sample, "image_path", "")).stem},
+            )
+        except Exception:
+            LOGGER.exception("Could not enqueue qualification diagnostic event")
 
     def _slot_detail(
         self, slot_id: str, runtime: WarehouseRuntime | None = None

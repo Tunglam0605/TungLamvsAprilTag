@@ -264,6 +264,11 @@ class CameraWorker(CameraPreviewMixin):
                 read_timeout_s=self._read_timeout_s,
                 fps_limit=self._capture_fps_limit,
             )
+        elif (
+            isinstance(config.source, str)
+            and config.source.lower().startswith("rtsp://")
+        ):
+            self._use_shared_capture_preview()
         self._performance_lock = threading.Lock()
         self._captured_frames = 0
         self._processed_frames = 0
@@ -762,6 +767,7 @@ class CameraWorker(CameraPreviewMixin):
                                         ),
                                     )
                                     self._frame_ready.notify()
+                            self._offer_shared_capture_frame(frame)
                         if not self._stop_event.is_set():
                             failure = RuntimeError("Camera stream ended unexpectedly")
                 except Exception as exc:

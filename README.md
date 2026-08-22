@@ -264,8 +264,8 @@ camera sẽ giải phóng preview client mà không dừng nhận diện nền.
 | --- | ---: | ---: | ---: |
 | `Tự động` | Điện thoại dùng `Mượt`, desktop dùng `Chất lượng cao` | Theo profile | Theo profile |
 | `Mượt` | Tối đa 1280 px | 72 | Tối đa 10 FPS, lập lịch theo deadline |
-| `Chất lượng cao` | Tối đa 1920 px | 80 | Tối đa 20 FPS, ưu tiên độ trễ thấp |
-| `Nguyên bản` | Không resize | 82 | Toàn bộ FPS nguồn camera |
+| `Chất lượng cao` | Tối đa 1920 px | 80 | Tối đa 15 FPS, cân bằng độ mượt và tải hệ thống |
+| `Nguyên bản` | Không resize | 82 | Tối đa 15 FPS, giữ nguyên kích thước nguồn |
 
 Profile có giới hạn FPS dùng deadline tuyệt đối để giữ đúng tốc độ trung bình,
 không dùng phép “chưa đủ khoảng cách thì bỏ” vì cách đó có thể biến nguồn 15 FPS
@@ -860,7 +860,7 @@ cạnh tag. Ưu tiên auto mode, ROI chính xác và hardware decode. Không gi�
 mức cạnh tag dưới `minimum_working_tag_edge_px`.
 
 Nếu nhận diện vẫn đạt 15 FPS nhưng hình WebUI giật, đo riêng nhịp multipart MJPEG
-và kiểm tra profile đang chọn. `Chất lượng cao` phải tiến gần 20 FPS; `Mượt`
+và kiểm tra profile đang chọn. `Chất lượng cao` phải tiến gần 15 FPS; `Mượt`
 được giới hạn 10 FPS. Với camera qua WireGuard/VPN, đo thêm ping jitter: không mất
 gói nhưng độ trễ dao động hàng trăm mili giây vẫn gây khựng cho một camera riêng.
 
@@ -918,11 +918,12 @@ sang `web/output_projection.py` nhưng giữ nguyên các phương thức tươn
 chi tiết camera và `app.css` tiếp tục được tách theo ranh giới trách nhiệm; mỗi
 checkpoint phải giữ nguyên API và chạy toàn bộ regression test.
 
-Trên Linux, camera RTSP đã commissioning ở chế độ `bit_match` dùng luồng nhận
-diện GRAY8 trực tiếp từ FFmpeg để giảm 66,7% raw pipe. Preview màu mở bằng luồng
-độc lập chỉ khi có người xem; không có WebUI thì không phát sinh decode BGR cho
-preview. Có thể rollback tức thời bằng biến môi trường
-`APRILTAG_RECOGNITION_TRANSPORT=bgr24`. Số liệu và quy trình kiểm chứng nằm tại
+Trên Linux, chế độ mặc định `auto` dùng một luồng BGR24 duy nhất cho cả nhận diện
+và preview. Cách này tránh mở RTSP thứ hai, không chờ thêm keyframe và không làm
+camera reconnect khi người vận hành mở hoặc đổi chất lượng WebUI. Nhận diện vẫn
+nhận FPS gốc của camera; riêng MJPEG WebUI được giới hạn 15 FPS. GRAY8 hai luồng
+chỉ còn là chế độ thử nghiệm chủ động bằng
+`APRILTAG_RECOGNITION_TRANSPORT=gray8`. Số liệu và quy trình kiểm chứng nằm tại
 [`docs/stage7-native-image-pipeline.md`](docs/stage7-native-image-pipeline.md).
 
 ## Checklist triển khai

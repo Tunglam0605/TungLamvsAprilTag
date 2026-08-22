@@ -26,10 +26,10 @@ class PreviewProfile:
 
 PREVIEW_PROFILES: dict[str, PreviewProfile] = {
     "smooth": PreviewProfile(maximum_width=1280, quality=72, maximum_fps=10.0),
-    # Keep four-camera overview traffic bounded. Twenty fresh frames have lower
-    # operator latency than buffering every 25 FPS native frame behind BGR/JPEG.
-    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=20.0),
-    "original": PreviewProfile(maximum_width=None, quality=82, maximum_fps=None),
+    # Recognition may consume the camera's native 20/25 FPS, while WebUI stays
+    # at the smoother and substantially lighter 15 FPS proven by the baseline.
+    "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=15.0),
+    "original": PreviewProfile(maximum_width=None, quality=82, maximum_fps=15.0),
 }
 DEFAULT_PREVIEW_PROFILE = "high"
 LEGACY_PREVIEW_PROFILE = "original"
@@ -83,6 +83,7 @@ class CameraPreviewMixin:
         self._preview_epoch = 0
         self._pending_preview: _PreviewFrame | None = None
         self._external_color_preview = False
+        self._shared_capture_preview = False
         self._latest_color_frame: np.ndarray | None = None
         self._latest_preview_debug: tuple[dict[str, Any], ...] = ()
         self._preview_thread = threading.Thread(
@@ -194,13 +195,20 @@ class CameraPreviewMixin:
         changed = getattr(self, "_preview_clients_changed", None)
         if callable(changed):
             changed(active)
-        if became_active and self._external_color_preview:
+        if became_active and (
+            self._external_color_preview or self._shared_capture_preview
+        ):
             self._queue_recognition_bootstrap()
 
     def _use_external_color_preview(self) -> None:
         """Prevent grayscale recognition frames from replacing color preview."""
         with self._preview_ready:
             self._external_color_preview = True
+
+    def _use_shared_capture_preview(self) -> None:
+        """Feed WebUI directly from the single BGR RTSP capture."""
+        with self._preview_ready:
+            self._shared_capture_preview = True
 
     def _publish_recognition_preview(
         self,
@@ -210,9 +218,17 @@ class CameraPreviewMixin:
         """Update overlay data and queue only legacy BGR recognition frames."""
         with self._preview_ready:
             self._latest_preview_debug = debug_detections
-            external = self._external_color_preview
-        if not external:
+            capture_driven = self._external_color_preview or self._shared_capture_preview
+        if not capture_driven:
             self._queue_preview(frame, debug_detections)
+
+    def _offer_shared_capture_frame(self, frame: np.ndarray) -> None:
+        """Queue one frame before recognition without opening another RTSP source."""
+        with self._preview_ready:
+            if not self._shared_capture_preview or self._preview_clients <= 0:
+                return
+            debug = self._latest_preview_debug
+        self._queue_preview(frame, debug)
 
     def _offer_external_color_frame(self, frame: np.ndarray) -> None:
         """Queue one BGR frame from the demand-driven independent source."""

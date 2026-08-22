@@ -19,6 +19,8 @@ OPERATOR_CAPABILITIES = GUEST_CAPABILITIES + [
     "monitor.read",
     "video.read",
     "history.full_read",
+    "qualification.read",
+    "qualification.write",
 ]
 ADMIN_CAPABILITIES = OPERATOR_CAPABILITIES + [
     "warehouse.write",

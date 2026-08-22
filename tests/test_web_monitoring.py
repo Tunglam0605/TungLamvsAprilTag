@@ -472,6 +472,45 @@ def test_confirmed_slot_transitions_are_audited_once_with_camera_evidence(
         application.close()
 
 
+def test_transition_event_is_independent_of_legacy_history_failure(
+    tmp_path: pathlib.Path,
+    monkeypatch,
+) -> None:
+    config_path = tmp_path / "monitoring.toml"
+    config = _slot_config()
+    config["cameras"][0]["enabled"] = True
+    save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+    application = WebUiApplication(config_path, "test-token-is-long-enough")
+    camera = application.manager.config.cameras[0]
+    visible = TagDetection(
+        family="tagStandard41h12",
+        tag_id=4,
+        corners_px=np.array([[20, 80], [80, 80], [80, 20], [20, 20]], dtype=float),
+        center_px=np.array([50, 50], dtype=float),
+        hamming=0,
+        decision_margin=90.0,
+        captured_at_s=1.0,
+    )
+    events = []
+    monkeypatch.setattr(
+        application.manager,
+        "history_evidence_jpeg_for",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("history disk unavailable")),
+    )
+    monkeypatch.setattr(
+        application.event_recorder,
+        "record",
+        lambda kind, **event: events.append((kind, event)),
+    )
+    try:
+        for sequence in range(1, 5):
+            application._record_cycle(camera, [visible], float(sequence), sequence, 100, 100)
+        assert events and events[0][0] == "SLOT_STATE_TRANSITION"
+        assert events[0][1]["current_state"] == "EMPTY"
+    finally:
+        application.close()
+
+
 def test_public_history_projection_excludes_sensitive_operational_fields(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -799,6 +838,10 @@ def test_preview_encoder_is_async_latest_only_and_keeps_overlay_aligned(
         assert latest.detected == ({"id": 3, "margin": 80.0},)
         latest_processed_at = latest.last_processed_frame_at
 
+        # The legacy/original profile is deliberately capped at 15 FPS in
+        # production. Let its next deadline elapse while the first encode is
+        # blocked so this test continues to exercise latest-frame replacement.
+        time.sleep(0.08)
         release_first.set()
         assert second_started.wait(timeout=1.0)
         first_preview = worker.snapshot()
@@ -902,9 +945,43 @@ def test_external_color_preview_bootstraps_from_latest_gray_frame() -> None:
         worker.stop()
         worker.join(timeout=1.0)
 
-def test_preview_profiles_bound_overview_load_but_keep_original_unlimited() -> None:
-    assert monitoring.PREVIEW_PROFILES["high"].maximum_fps == 20.0
-    assert monitoring.PREVIEW_PROFILES["original"].maximum_fps is None
+
+def test_rtsp_bgr_worker_feeds_preview_from_its_shared_capture() -> None:
+    encoded = threading.Event()
+    observed: dict[str, object] = {}
+
+    def encode(image: np.ndarray, quality: int) -> bytes:
+        observed.update(shape=image.shape, quality=quality)
+        encoded.set()
+        return b"shared-capture"
+
+    worker = monitoring.CameraWorker(
+        CameraConfig(
+            "cam-a",
+            "Camera A",
+            "Kho",
+            "rtsp://camera.invalid/stream1",
+            detector_mode="bit_match",
+        ),
+        presence_callback=None,
+    )
+    worker._preview_jpeg_encoder = encode
+    worker.add_preview_client(1, "high")
+    worker._preview_thread.start()
+    try:
+        worker._offer_shared_capture_frame(np.zeros((1080, 1920, 3), dtype=np.uint8))
+        assert encoded.wait(timeout=1.0)
+        assert worker.snapshot("high").jpeg == b"shared-capture"
+        assert observed == {"shape": (1080, 1920, 3), "quality": 80}
+        assert worker._color_preview_capture is None
+    finally:
+        worker.stop()
+        worker.join(timeout=1.0)
+
+
+def test_preview_profiles_bound_high_and_original_load_to_fifteen_fps() -> None:
+    assert monitoring.PREVIEW_PROFILES["high"].maximum_fps == 15.0
+    assert monitoring.PREVIEW_PROFILES["original"].maximum_fps == 15.0
 
 
 def test_preview_rate_limiter_preserves_requested_average_rate() -> None:

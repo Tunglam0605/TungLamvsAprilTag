@@ -44,11 +44,12 @@ def recognition_transport_policy(
     platform: str | None = None,
     environment: Mapping[str, str] | None = None,
 ) -> RecognitionTransportPolicy:
-    """Use GRAY8 only on the proven Linux RTSP bit-match path.
+    """Prefer one shared BGR24 capture; keep GRAY8 as an explicit experiment.
 
-    ``bgr24`` is always available as the rollback path. An explicit ``gray8``
-    request is still rejected for unsupported sources/modes instead of silently
-    changing their public frame contract.
+    A shared BGR24 source feeds recognition and WebUI preview without opening a
+    second RTSP session when an operator starts viewing.  Explicit ``gray8`` is
+    retained for headless/benchmark deployments and is rejected for unsupported
+    sources or detector modes instead of silently changing their frame contract.
     """
     host_platform = sys.platform if platform is None else platform
     values = os.environ if environment is None else environment
@@ -57,6 +58,8 @@ def recognition_transport_policy(
         return RecognitionTransportPolicy("bgr24", "invalid_override")
     if requested == "bgr24":
         return RecognitionTransportPolicy("bgr24", "explicit_fallback")
+    if requested == "auto":
+        return RecognitionTransportPolicy("bgr24", "shared_preview_auto")
     compatible = (
         host_platform.startswith("linux")
         and config.detector_mode == "bit_match"
@@ -65,7 +68,4 @@ def recognition_transport_policy(
     )
     if not compatible:
         return RecognitionTransportPolicy("bgr24", "unsupported_pipeline")
-    return RecognitionTransportPolicy(
-        "gray8",
-        "explicit_native_gray" if requested == "gray8" else "linux_bit_match_auto",
-    )
+    return RecognitionTransportPolicy("gray8", "explicit_native_gray")
