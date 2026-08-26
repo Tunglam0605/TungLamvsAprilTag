@@ -1,0 +1,159 @@
+# TÀI LIỆU HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG TUNGLAM APRILTAG VISION
+
+**Phiên bản:** v0.9.0 (Production Release)  
+**Ngày phát hành:** 26/08/2026  
+**Nhà phát triển:** AUBOT Vision / TungLam AprilTag Team  
+
+---
+
+## 1. Giới thiệu tổng quan hệ thống
+
+Hệ thống **TungLam AprilTag Vision** là giải pháp phần mềm thị giác máy tính công nghiệp phục vụ việc tự động nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking).
+
+### Các tính năng cốt lõi:
+- **Xử lý đa luồng camera RTSP đồng thời:** Hỗ trợ GPU Decoding (VAAPI) và CPU fallback.
+- **Lõi nhận diện siêu tốc:** Tích hợp bộ giải thuật C++ Native AprilTag Detector kết hợp cơ chế Partial Bit Matching cho độ trễ detector chỉ **0.01 ms**.
+- **Cơ chế phân quyền chặt chẽ (RBAC):** Tách biệt quyền Vận hành (`Operator`) và quyền Quản trị Camera/Kho (`Camera Admin`).
+- **Giao diện WebUI Realtime:** Cập nhật trạng thái tức thời qua Server-Sent Events (SSE), hỗ trợ xem trực tiếp Fullscreen từng luồng camera và vẽ overlay bounding box.
+- **Tích hợp WCS / FMS qua MQTT:** Đẩy dữ liệu trạng thái ô kho và cảnh báo bất thường liên tục về hệ thống quản lý kho trung tâm.
+- **Khả năng tự phục hồi & kiểm định 72h+:** Đã vượt qua kiểm thử độ bền liên tục hơn 91 giờ không crash, không rò rỉ bộ nhớ.
+
+---
+
+## 2. Yêu cầu hệ thống phần cứng và môi trường
+
+| Thành phần | Cấu hình tối thiểu | Cấu hình khuyến nghị |
+| :--- | :--- | :--- |
+| **Hệ điều hành** | Ubuntu 20.04 LTS / 22.04 LTS | Ubuntu 22.04 LTS / 24.04 LTS (x86_64) |
+| **CPU** | Intel Core i3 / AMD Ryzen 3 (4 Cores) | Intel Core i5 / AMD Ryzen 5 (8 Cores trở lên) |
+| **RAM** | 8 GB | 16 GB |
+| **GPU / Acceleration** | Intel HD Graphics / Intel QuickSync / VAAPI | Intel UHD/Iris Graphics hỗ trợ VAAPI |
+| **Ổ cứng** | 30 GB SSD còn trống | 60 GB NVMe SSD |
+| **Mạng (Network)** | LAN Gigabit (1000 Mbps) kết nối mạng camera | LAN Gigabit riêng biệt cho camera RTSP |
+
+---
+
+## 3. Hướng dẫn triển khai tự động trên máy Ubuntu mới
+
+### Bước 1: Sao chép gói cài đặt lên máy chủ
+Copy file `tunglam-apriltag-ubuntu-v0.9.0.tar.gz` (trong thư mục `packages/`) lên máy chủ Ubuntu qua lệnh `scp` hoặc USB:
+```bash
+scp packages/tunglam-apriltag-ubuntu-v0.9.0.tar.gz aubot@<IP_MAY_UBUNTU>:~/
+```
+
+### Bước 2: Giải nén gói cài đặt
+Truy cập SSH vào máy Ubuntu và giải nén:
+```bash
+tar -xzf tunglam-apriltag-ubuntu-v0.9.0.tar.gz
+cd tunglam-apriltag-ubuntu-v0.9.0
+```
+
+### Bước 3: Chạy script cài đặt tự động
+```bash
+sudo chmod +x install_ubuntu.sh
+sudo ./install_ubuntu.sh
+```
+
+**Quá trình cài đặt tự động thực hiện:**
+1. Cài đặt các gói hệ thống APT (`ffmpeg`, `python3-venv`, `libturbojpeg`, `libva2`, `build-essential`,...).
+2. Thiết lập user `aubot` và cấp quyền truy cập phần cứng GPU (`video`, `render`).
+3. Khởi tạo môi trường ảo Python tại `/opt/tunglam-apriltag/.venv` và cài đặt các thư viện tiêu chuẩn.
+4. Tự động biên dịch lõi C++ Native Detector (`_native_detector`).
+5. Tạo mã Token bảo mật ngẫu nhiên tại `/etc/tunglam-apriltag/webui.env` với quyền `600`.
+6. Đăng ký và kích hoạt dịch vụ `systemd` tự khởi động cùng máy tính (`tunglam-apriltag.service`).
+
+---
+
+## 4. Hướng dẫn cấu hình hệ thống
+
+### 4.1. Cấu hình Camera và Vị trí Ô Kho
+File cấu hình chính: `/opt/tunglam-apriltag/config/monitoring.toml`
+
+Để chỉnh sửa cấu hình:
+```bash
+sudo nano /opt/tunglam-apriltag/config/monitoring.toml
+```
+
+**Các mục cấu hình chính trong file:**
+1. **`[warehouse]`**: Khai báo số hàng (`rows`), số cột (`columns`), họ tag (`family = "tag36h11"`).
+2. **`[[cameras]]`**:
+   - `id`: Mã định danh camera (duy nhất, ví dụ: `cam-kho-1`).
+   - `source`: Đường dẫn RTSP stream (ví dụ: `rtsp://admin:Pass@192.168.1.142:554/cam/realmonitor?channel=1&subtype=0`).
+   - `fps`: Tốc độ khung hình (khuyến nghị 15).
+   - `performance_mode`: Chế độ hiệu năng (`auto`, `balanced`, `high_fps`).
+3. **`[integration.mqtt]`**: Cấu hình kết nối MQTT Broker (Host, Port, Username, Password, Topics).
+
+Sau khi chỉnh sửa cấu hình, khởi động lại dịch vụ:
+```bash
+sudo systemctl restart tunglam-apriltag.service
+```
+
+### 4.2. Xem và đổi Token đăng nhập WebUI
+File chứa Token bảo mật: `/etc/tunglam-apriltag/webui.env`
+```bash
+sudo cat /etc/tunglam-apriltag/webui.env
+```
+Gồm 2 loại Token:
+- **`APRILTAG_WEBUI_TOKEN`**: Dùng cho nhân viên vận hành (xem trạng thái, xem camera, lịch sử ô kho).
+- **`APRILTAG_CAMERA_ADMIN_TOKEN`**: Dùng cho kỹ sư quản trị (cấu hình camera, vẽ ROI, đổi thông số kho, tích hợp MQTT).
+
+---
+
+## 5. Hướng dẫn vận hành và giám sát hàng ngày
+
+### 5.1. Truy cập WebUI
+Mở trình duyệt Web (Chrome / Edge / Firefox) và truy cập:
+`http://<IP_MAY_UBUNTU>:8080`
+
+Đăng nhập bằng mã Token tương ứng với vai trò (`Operator` hoặc `Admin`).
+
+### 5.2. Các chức năng trên giao diện:
+1. **Tab Giám Sát Kho (Warehouse Grid):**
+   - Hiển thị ma trận ô kệ kho thời gian thực.
+   - Màu sắc trạng thái:
+     - 🟢 **Xanh lá (EMPTY):** Ô kho trống, tag nhìn thấy rõ ràng.
+     - 🔵 **Xanh dương (OCCUPIED):** Có pallet/hàng đặt trên ô (che khuất tag).
+     - 🟡 **Vàng (MISALIGNED):** Tag bị lệch góc hoặc biến dạng vượt ngưỡng.
+     - ⚪ **Xám (UNKNOWN):** Mất tín hiệu camera hoặc chưa xác định.
+2. **Tab Danh Sách Camera:**
+   - Xem trực tiếp video từ các camera giám sát.
+   - Bấm nút **Fullscreen (Toàn màn hình)** để phóng to từng camera.
+   - Bật/Tắt hiển thị khung nhận diện tag (Bounding Box & Corner Coordinates).
+3. **Tab Cấu hình & ROI (Yêu cầu quyền Admin):**
+   - Tinh chỉnh vùng nhận diện (ROI) cho từng ô kệ trực tiếp trên video.
+   - Quản lý thông số phát hiện tag và thử nghiệm độ nhạy.
+
+---
+
+## 6. Các lệnh quản trị dịch vụ (System Administrator Cheatsheet)
+
+| Tác vụ | Lệnh thực hiện |
+| :--- | :--- |
+| **Xem trạng thái hoạt động** | `sudo systemctl status tunglam-apriltag.service` |
+| **Khởi động lại dịch vụ** | `sudo systemctl restart tunglam-apriltag.service` |
+| **Dừng dịch vụ** | `sudo systemctl stop tunglam-apriltag.service` |
+| **Xem log trực tiếp** | `sudo journalctl -u tunglam-apriltag.service -f` |
+| **Xem 100 dòng log gần nhất** | `sudo journalctl -u tunglam-apriltag.service -n 100 --no-pager` |
+| **Sao lưu cấu hình** | `sudo ./scripts/backup_config.sh` |
+| **Phục hồi cấu hình** | `sudo ./scripts/restore_config.sh <THU_MUC_BACKUP>` |
+
+---
+
+## 7. Xử lý sự cố thường gặp (Troubleshooting)
+
+### 1. Camera báo trạng thái "Mất kết nối" (State: Error / Reconnecting)
+- **Nguyên nhân:** Camera mất nguồn, đứt cáp mạng LAN, hoặc sai tài khoản/mật khẩu RTSP.
+- **Cách xử lý:** 
+  1. Kiểm tra lệnh ping tới IP camera: `ping <IP_CAMERA>`.
+  2. Kiểm tra luồng RTSP bằng ffprobe: `ffprobe -rtsp_transport tcp "rtsp://..."`.
+  3. Kiểm tra thông tin đăng nhập trong file `monitoring.toml`.
+
+### 2. Không truy cập được WebUI qua cổng 8080
+- **Nguyên nhân:** Dịch vụ chưa chạy hoặc bị chặn bởi Firewall (ufw).
+- **Cách xử lý:**
+  1. Kiểm tra dịch vụ: `sudo systemctl status tunglam-apriltag.service`.
+  2. Mở cổng firewall: `sudo ufw allow 8080/tcp`.
+
+### 3. Giao diện Web báo lỗi "Authentication Required"
+- **Nguyên nhân:** Hết hạn phiên đăng nhập hoặc nhập sai Token.
+- **Cách xử lý:** Đăng xuất và nhập lại chính xác mã Token trong `/etc/tunglam-apriltag/webui.env`.

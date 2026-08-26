@@ -1,0 +1,34 @@
+[Unit]
+Description=AUBOT Vision AprilTag warehouse monitoring WebUI
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=aubot
+Group=aubot
+SupplementaryGroups=video render
+WorkingDirectory=/opt/tunglam-apriltag
+EnvironmentFile=/etc/tunglam-apriltag/webui.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/tunglam-apriltag/.venv/bin/python -m tunglam_apriltag.webui --config /opt/tunglam-apriltag/config/monitoring.toml --bind 0.0.0.0 --port 8080 --log-level INFO
+Restart=always
+RestartSec=3s
+KillSignal=SIGTERM
+KillMode=control-group
+TimeoutStopSec=30s
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tunglam-apriltag
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
+
+[Install]
+WantedBy=multi-user.target

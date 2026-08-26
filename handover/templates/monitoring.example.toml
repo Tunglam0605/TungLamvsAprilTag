@@ -1,0 +1,109 @@
+# Copy to config/monitoring.toml, then add cameras from the WebUI or edit here.
+# Do not commit monitoring.toml when RTSP URLs include credentials.
+
+[webui]
+# This central-PC service should stay loopback-only unless protected by a
+# trusted LAN, SSH tunnel, or HTTPS proxy.
+bind = "127.0.0.1"
+port = 8080
+
+# An ID becomes absent after it has not been seen by any camera for this time.
+presence_timeout_s = 3.0
+
+# A camera is stale when no newly received frame arrives in this interval.
+camera_stale_after_s = 5.0
+
+# Allow slow RTSP negotiation before the supervisor declares startup failure.
+camera_startup_grace_s = 10.0
+
+# Capture can still be current while detection is blocked or has crashed.
+camera_processing_stale_after_s = 3.0
+
+# Applied to FFmpeg RTSP I/O; the worker owns reconnect after timeout.
+camera_read_timeout_s = 5.0
+
+# Frozen-stream detection is disabled by default: a static warehouse scene is
+# not enough evidence on its own. Enable only after validating the camera feed.
+camera_frozen_after_s = 0.0
+camera_frozen_difference_threshold = 2.0
+
+# Consecutive processing errors remain FAULT-safe and retry after this delay.
+camera_processing_failure_limit = 3
+camera_processing_retry_delay_s = 0.05
+
+# Every five minutes, inspect fresh full-frame images and relocate only an
+# already assigned Tag ID that is decoded cleanly in several consecutive frames.
+# Set interval to 0 to disable; a missing or ambiguous tag never changes its ROI.
+reference_rescan_interval_s = 300.0
+reference_rescan_confirmation_samples = 3
+
+# Optional one-way MQTT output to a company FMS/server. Every snapshot is sent
+# to warehouse/vision/<company_id>/<site_id>/<warehouse_id>/status/json and
+# warehouse/vision/<company_id>/<site_id>/<warehouse_id>/status/bits.
+# warehouse_id is stable and independent of the display name in [warehouse].
+# JSON uses schema="WAREHOUSE_STATUS_V1" and source_type="vision";
+# /status/bits carries the raw 2-bit state string.
+# Secrets stay in the ignored local monitoring.toml file.
+[integration]
+enabled = false
+interval_s = 1.0
+company_id = "aubot"
+site_id = "ha-noi"
+warehouse_id = "kho-vp"
+
+[integration.mqtt]
+host = "mqtt.example.invalid"
+port = 1883
+username = ""
+password = ""
+tls = false
+qos = 1
+retain = true
+client_id = ""
+
+# Optional warehouse map. The WebUI can generate this grid and store only the
+# cells whose physical tag was deliberately changed from the default sequence.
+[warehouse]
+name = "Kho chinh"
+family = "tagStandard41h12"
+rows = 4
+columns = 6
+start_tag_id = 1
+
+# Example: row 2, column 3 uses tag 42 instead of the sequential value.
+# [[warehouse.cells]]
+# row = 2
+# column = 3
+# tag_id = 42
+
+[[cameras]]
+id = "gate-a"
+label = "Cổng A"
+zone = "Cổng nhập hàng"
+# Placeholder only: keep real RTSP credentials in uncommitted monitoring.toml.
+source = "rtsp://user:password@camera-ip:554/stream1"
+resolution_mode = "auto"
+width = 3840
+height = 2160
+fps = 15
+enabled = true
+# Shared WebUI preferences: saved on the server for every browser/device.
+draw_detections = false
+debug_enabled = false
+# Every detected tag is routed through the slot registry and its camera views.
+family = "tagStandard41h12"
+# Auto mode keeps capture/preview native and adapts only detector workload.
+performance_mode = "auto"
+detector_max_width = 1280
+minimum_working_tag_edge_px = 14.0
+# Used exactly when performance_mode = "manual".
+threads = 1
+quad_decimate = 1.0
+refine_edges = false
+minimum_decision_margin = 35.0
+# Normalised ROI: detector processes only this region of the full frame.
+# 0/0/1/1 means the complete image; values are fractions, not pixels.
+roi_x = 0.0
+roi_y = 0.0
+roi_width = 1.0
+roi_height = 1.0
