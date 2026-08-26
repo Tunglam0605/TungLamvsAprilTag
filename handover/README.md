@@ -1,8 +1,7 @@
-# GÓI BÀN GIAO HỆ THỐNG AUBOT VISION APRILTAG v0.9.0
+# GÓI BÀN GIAO HỆ THỐNG VISION APRILTAG v0.9.0
+*(Tài liệu lưu hành nội bộ)*
 
-**Đơn vị phát triển:** Công ty Cổ phần Công nghệ AUBOT Việt Nam (AUBOT Technology JSC)
-
-Thư mục này chứa toàn bộ các file cài đặt, script tự động, file cấu hình mẫu và tài liệu hướng dẫn vận hành để phục vụ triển khai hệ thống **AUBOT Vision AprilTag** trên các máy chủ Ubuntu mới.
+Thư mục này chứa toàn bộ các file cài đặt, script tự động, file cấu hình mẫu và tài liệu hướng dẫn vận hành để phục vụ triển khai hệ thống **Vision AprilTag** trên các máy chủ Ubuntu mới.
 
 ---
 
@@ -26,7 +25,7 @@ handover/
 │   ├── tunglam-apriltag.service              # Mẫu Systemd service unit
 │   └── journald-appliance.conf               # Mẫu cấu hình giới hạn log hệ thống
 └── docs/                                     # Tài liệu hướng dẫn & đặc tả kỹ thuật
-    ├── HUONG_DAN_TRIEN_KHAI_VA_VAN_HANH.docx # [Tài liệu Word chuẩn] Hướng dẫn chi tiết AUBOT
+    ├── HUONG_DAN_TRIEN_KHAI_VA_VAN_HANH.docx # [Tài liệu Word chuẩn] Hướng dẫn chi tiết
     ├── HUONG_DAN_TRIEN_KHAI_VA_VAN_HANH.md   # [Markdown] Hướng dẫn chi tiết
     ├── DAC_TA_KY_THUAT_VA_TICH_HOP.md        # [Markdown] Đặc tả REST API & MQTT
     └── CHECKLIST_BAN_GIAO.md                 # [Markdown] Biên bản & Checklist nghiệm thu

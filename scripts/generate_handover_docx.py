@@ -110,13 +110,13 @@ def build_handover_doc(output_path: Path) -> None:
     # Title
     p_title = doc.add_paragraph()
     p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r_org = p_title.add_run("CÔNG TY CỔ PHẦN CÔNG NGHỆ AUBOT VIỆT NAM\n")
+    r_org = p_title.add_run("TÀI LIỆU LƯU HÀNH NỘI BỘ\n")
     r_org.font.name = "Times New Roman"
-    r_org.font.size = Pt(14)
+    r_org.font.size = Pt(13)
     r_org.font.bold = True
 
     r_title = p_title.add_run(
-        "HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG\nAUBOT VISION APRILTAG"
+        "HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG\nVISION APRILTAG"
     )
     r_title.font.name = "Times New Roman"
     r_title.font.size = Pt(18)
@@ -125,7 +125,7 @@ def build_handover_doc(output_path: Path) -> None:
     p_meta = doc.add_paragraph()
     p_meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
     r_meta = p_meta.add_run(
-        "Dự án: AUBOT Vision System | Phiên bản: v0.9.0 (Production) | Ngày: 26/08/2026"
+        "Hệ thống: Warehouse Vision AprilTag | Phiên bản: v0.9.0 | Ngày: 26/08/2026"
     )
     r_meta.font.name = "Times New Roman"
     r_meta.font.size = Pt(12)
@@ -141,9 +141,9 @@ def build_handover_doc(output_path: Path) -> None:
     doc.add_page_break()
 
     # Section 1
-    doc.add_heading("1. Giới thiệu tổng quan hệ thống AUBOT Vision", level=1)
+    doc.add_heading("1. Giới thiệu tổng quan hệ thống Vision AprilTag", level=1)
     p = doc.add_paragraph(
-        "Hệ thống AUBOT Vision AprilTag là giải pháp phần mềm thị giác máy tính công nghiệp do Công ty Cổ phần Công nghệ AUBOT Việt Nam nghiên cứu và phát triển, phục vụ việc tự động giám sát, nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking). Hệ thống đáp ứng các tiêu chuẩn khắt khe về độ trễ, độ bền công nghiệp và an toàn vận hành trong các nhà máy và kho thông minh."
+        "Hệ thống Vision AprilTag là giải pháp phần mềm thị giác máy tính công nghiệp phục vụ việc tự động giám sát, nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking). Hệ thống đáp ứng các tiêu chuẩn khắt khe về độ trễ, độ bền công nghiệp và an toàn vận hành trong các nhà máy và kho thông minh."
     )
     p.paragraph_format.line_spacing = 1.5
 

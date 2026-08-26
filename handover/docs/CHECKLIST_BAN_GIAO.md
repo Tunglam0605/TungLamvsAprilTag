@@ -1,7 +1,7 @@
-# BIÊN BẢN VÀ CHECKLIST BÀN GIAO HỆ THỐNG AUBOT VISION APRILTAG
+# BIÊN BẢN VÀ CHECKLIST BÀN GIAO HỆ THỐNG VISION APRILTAG
+*(Tài liệu lưu hành nội bộ)*
 
-**Tên dự án:** Hệ thống thị giác nhận diện ô kho AUBOT Vision AprilTag  
-**Đơn vị phát triển:** Công ty Cổ phần Công nghệ AUBOT Việt Nam (AUBOT Technology JSC)  
+**Hệ thống:** Warehouse Vision AprilTag Monitoring System  
 **Phiên bản bàn giao:** v0.9.0 (Production Release)  
 **Ngày bàn giao:** 26/08/2026  
 
@@ -39,13 +39,12 @@
 
 ---
 
-## 3. Đại diện các bên xác nhận bàn giao
+## 3. Đại diện các bên xác nhận bàn giao kỹ thuật
 
-**ĐẠI DIỆN BÊN PHÁT TRIỂN / BÀN GIAO**  
-*CÔNG TY CỔ PHẦN CÔNG NGHỆ AUBOT VIỆT NAM*  
+**NGƯỜI BÀN GIAO KỸ THUẬT**  
 *(Ký và ghi rõ họ tên)*  
 
 
 
-**ĐẠI DIỆN BÊN TIẾP NHẬN / VẬN HÀNH**  
+**NGƯỜI TIẾP NHẬN VẬN HÀNH**  
 *(Ký và ghi rõ họ tên)*  

@@ -1,24 +1,24 @@
-# TÀI LIỆU HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG AUBOT VISION APRILTAG
+# TÀI LIỆU HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG VISION APRILTAG
+*(Tài liệu lưu hành nội bộ)*
 
-**Sản phẩm:** AUBOT Vision - Warehouse AprilTag Monitoring System  
-**Đơn vị sở hữu & phát triển:** Công ty Cổ phần Công nghệ AUBOT Việt Nam (AUBOT Technology JSC)  
-**Phiên bản:** v0.9.0 (Production Release)  
+**Hệ thống:** Warehouse AprilTag Vision Monitoring System  
+**Phiên bản:** v0.9.0  
 **Ngày phát hành:** 26/08/2026  
 
 ---
 
 ## 1. Giới thiệu tổng quan hệ thống
 
-Hệ thống **AUBOT Vision AprilTag** là giải pháp phần mềm thị giác máy tính công nghiệp do **Công ty Cổ phần Công nghệ AUBOT Việt Nam** nghiên cứu và phát triển, phục vụ việc tự động giám sát, nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking).
+Hệ thống **Vision AprilTag** là giải pháp phần mềm thị giác máy tính công nghiệp phục vụ việc tự động giám sát, nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking).
 
-Hệ thống được thiết kế để tích hợp trực tiếp vào hệ thống quản lý kho WCS/WMS/FMS của AUBOT, vận hành liên tục 24/7 với độ ổn định cao, độ trễ cực thấp và khả năng tự động cách ly, phục hồi khi có sự cố.
+Hệ thống được thiết kế để tích hợp trực tiếp vào hệ thống quản lý kho WCS/WMS/FMS, vận hành liên tục 24/7 với độ ổn định cao, độ trễ cực thấp và khả năng tự động cách ly, phục hồi khi có sự cố.
 
 ### Các tính năng cốt lõi:
 - **Xử lý đa luồng camera RTSP đồng thời:** Hỗ trợ tăng tốc giải mã phần cứng GPU qua VAAPI kết hợp cơ chế CPU fallback linh hoạt.
 - **Lõi nhận diện C++ Native siêu tốc:** Tích hợp bộ giải thuật C++ Native AprilTag Detector kết hợp cơ chế Partial Bit Matching cho độ trễ detector chỉ **0.01 ms**.
 - **Cơ chế phân quyền chặt chẽ (RBAC):** Tách biệt quyền Vận hành (`Operator`) và quyền Quản trị Camera/Kho (`Camera Admin`).
 - **Giao diện WebUI Realtime:** Cập nhật trạng thái tức thời qua Server-Sent Events (SSE), hỗ trợ xem trực tiếp Fullscreen từng luồng camera và vẽ overlay bounding box.
-- **Tích hợp WCS / FMS qua MQTT:** Đẩy dữ liệu trạng thái ô kho và cảnh báo bất thường liên tục về máy chủ MQTT trung tâm của AUBOT (`wcs.aubot.vn`).
+- **Tích hợp WCS / FMS qua MQTT:** Đẩy dữ liệu trạng thái ô kho và cảnh báo bất thường liên tục về máy chủ MQTT trung tâm (`wcs.aubot.vn`).
 - **Kiểm định độ bền công nghiệp 72h+:** Đã vượt qua kiểm thử độ bền thực tế hơn 91 giờ liên tục không crash, không rò rỉ bộ nhớ.
 
 ---
@@ -84,7 +84,7 @@ sudo nano /opt/tunglam-apriltag/config/monitoring.toml
    - `source`: Đường dẫn RTSP stream (ví dụ: `rtsp://admin:Pass@192.168.1.142:554/cam/realmonitor?channel=1&subtype=0`).
    - `fps`: Tốc độ khung hình (khuyến nghị 15).
    - `performance_mode`: Chế độ hiệu năng (`auto`, `balanced`, `high_fps`).
-3. **`[integration.mqtt]`**: Cấu hình kết nối MQTT Broker của AUBOT (`host = "wcs.aubot.vn"`, Port, Topics).
+3. **`[integration.mqtt]`**: Cấu hình kết nối MQTT Broker (`host = "wcs.aubot.vn"`, Port, Topics).
 
 Sau khi chỉnh sửa cấu hình, khởi động lại dịch vụ:
 ```bash
@@ -98,7 +98,7 @@ sudo cat /etc/tunglam-apriltag/webui.env
 ```
 Gồm 2 loại Token:
 - **`APRILTAG_WEBUI_TOKEN`**: Dùng cho nhân viên vận hành (xem trạng thái, xem camera, lịch sử ô kho).
-- **`APRILTAG_CAMERA_ADMIN_TOKEN`**: Dùng cho kỹ sư quản trị AUBOT (cấu hình camera, vẽ ROI, đổi thông số kho, tích hợp MQTT).
+- **`APRILTAG_CAMERA_ADMIN_TOKEN`**: Dùng cho kỹ sư quản trị (cấu hình camera, vẽ ROI, đổi thông số kho, tích hợp MQTT).
 
 ---
 

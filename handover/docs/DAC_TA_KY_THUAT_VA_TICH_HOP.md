@@ -1,7 +1,7 @@
-# ĐẶC TẢ KỸ THUẬT VÀ TÍCH HỢP HỆ THỐNG AUBOT VISION APRILTAG
+# ĐẶC TẢ KỸ THUẬT VÀ TÍCH HỢP HỆ THỐNG VISION APRILTAG
+*(Tài liệu lưu hành nội bộ)*
 
-**Sản phẩm:** AUBOT Vision - Warehouse AprilTag Monitoring System  
-**Bản quyền:** Công ty Cổ phần Công nghệ AUBOT Việt Nam (AUBOT Technology JSC)  
+**Hệ thống:** Warehouse AprilTag Vision Monitoring System  
 **Phiên bản:** v0.9.0  
 
 ---
@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- |
 | **8080** | HTTP / SSE | Inbound | Cung cấp giao diện WebUI và REST API cho Client / Trình duyệt. |
 | **554** | RTSP / TCP | Outbound | Kết nối thu nhận luồng video H.264/H.265 từ Camera IP. |
-| **1883** | MQTT / TCP | Outbound | Xuất bản dữ liệu ô kho và cảnh báo về máy chủ WCS / FMS trung tâm (`wcs.aubot.vn`). |
+| **1883** | MQTT / TCP | Outbound | Xuất bản dữ liệu ô kho và cảnh báo về máy chủ WCS / FMS trung tâm. |
 
 ---
 
@@ -56,7 +56,7 @@ Hệ thống xuất bản dữ liệu định kỳ (mặc định mỗi **0.2 gi
 
 ### 2.2. Topic Trạng Thái Rút Gọn (Binary Bitmask Format)
 - **Topic:** `warehouse/vision/<company_id>/<site_id>/<warehouse_id>/status/bits`
-- **Định dạng:** Chuỗi byte/bit nhị phân thể hiện trạng thái `0` (EMPTY) hoặc `1` (OCCUPIED) của từng ô kho theo thứ tự index, tối ưu băng thông cho PLC / AGV Controller của AUBOT.
+- **Định dạng:** Chuỗi byte/bit nhị phân thể hiện trạng thái `0` (EMPTY) hoặc `1` (OCCUPIED) của từng ô kho theo thứ tự index, tối ưu băng thông cho PLC / AGV Controller.
 
 ### 2.3. Topic Cảnh Báo Bất Thường (Alerts Format)
 - **Topic:** `warehouse/vision/<company_id>/<site_id>/<warehouse_id>/alerts/json`
