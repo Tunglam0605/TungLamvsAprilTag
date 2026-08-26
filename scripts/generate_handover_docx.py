@@ -116,7 +116,7 @@ def build_handover_doc(output_path: Path) -> None:
     r_org.font.bold = True
 
     r_title = p_title.add_run(
-        "HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG\nTUNGLAM APRILTAG VISION"
+        "HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG\nAUBOT VISION APRILTAG"
     )
     r_title.font.name = "Times New Roman"
     r_title.font.size = Pt(18)
@@ -124,7 +124,9 @@ def build_handover_doc(output_path: Path) -> None:
 
     p_meta = doc.add_paragraph()
     p_meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r_meta = p_meta.add_run("Phiên bản: v0.9.0 (Production) | Ngày: 26/08/2026")
+    r_meta = p_meta.add_run(
+        "Dự án: AUBOT Vision System | Phiên bản: v0.9.0 (Production) | Ngày: 26/08/2026"
+    )
     r_meta.font.name = "Times New Roman"
     r_meta.font.size = Pt(12)
     r_meta.font.italic = True
@@ -139,9 +141,9 @@ def build_handover_doc(output_path: Path) -> None:
     doc.add_page_break()
 
     # Section 1
-    doc.add_heading("1. Giới thiệu tổng quan hệ thống", level=1)
+    doc.add_heading("1. Giới thiệu tổng quan hệ thống AUBOT Vision", level=1)
     p = doc.add_paragraph(
-        "Hệ thống TungLam AprilTag Vision là giải pháp phần mềm thị giác máy tính công nghiệp phục vụ việc tự động nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking). Hệ thống đáp ứng các tiêu chuẩn khắt khe về độ trễ, độ bền công nghiệp và an toàn vận hành."
+        "Hệ thống AUBOT Vision AprilTag là giải pháp phần mềm thị giác máy tính công nghiệp do Công ty Cổ phần Công nghệ AUBOT Việt Nam nghiên cứu và phát triển, phục vụ việc tự động giám sát, nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking). Hệ thống đáp ứng các tiêu chuẩn khắt khe về độ trễ, độ bền công nghiệp và an toàn vận hành trong các nhà máy và kho thông minh."
     )
     p.paragraph_format.line_spacing = 1.5
 
