@@ -228,11 +228,11 @@ def build_handover_doc(output_path: Path) -> None:
 
     doc.add_heading("4.2. Token xác thực và Phân quyền RBAC", level=2)
     p = doc.add_paragraph(
-        "File token bảo mật được tạo tại: /etc/tunglam-apriltag/webui.env (được bảo vệ quyền 600)"
+        "File token bảo mật được lưu tại: /etc/tunglam-apriltag/webui.env (được phân quyền bảo vệ 600).\nHệ thống thiết lập sẵn 2 mã Token mặc định:"
     )
     p.paragraph_format.line_spacing = 1.5
     doc.add_paragraph(
-        "- APRILTAG_WEBUI_TOKEN: Token cho vai trò Vận hành (Operator - chỉ xem trạng thái).\n- APRILTAG_CAMERA_ADMIN_TOKEN: Token cho vai trò Quản trị (Admin - chỉnh sửa ROI, camera, tích hợp MQTT)."
+        "- APRILTAG_WEBUI_TOKEN: 1231 — Dùng cho vai trò Vận hành (Operator: xem trạng thái, xem video camera, lịch sử ô kho).\n- APRILTAG_CAMERA_ADMIN_TOKEN: 123123 — Dùng cho vai trò Quản trị (Admin: chỉnh sửa ROI, camera, đổi thông số kho, tích hợp MQTT)."
     )
 
     # Section 5
@@ -286,14 +286,26 @@ def build_handover_doc(output_path: Path) -> None:
 
 if __name__ == "__main__":
     out_docx = Path("handover/docs/HUONG_DAN_TRIEN_KHAI_VA_VAN_HANH.docx")
-    build_handover_doc(out_docx)
-    # Apply standard docx normalizer script
-    cmd = [
-        sys.executable,
-        "scripts/docx_style_standard.py",
-        str(out_docx),
-        str(out_docx),
-        "--replace-static-toc",
-    ]
-    subprocess.run(cmd, check=True)
-    print("[OK] Normalized docx with docx_style_standard.py")
+    try:
+        build_handover_doc(out_docx)
+        cmd = [
+            sys.executable,
+            "scripts/docx_style_standard.py",
+            str(out_docx),
+            str(out_docx),
+            "--replace-static-toc",
+        ]
+        subprocess.run(cmd, check=True)
+        print(f"[OK] Generated & normalized Word document: {out_docx}")
+    except PermissionError:
+        temp_docx = Path("handover/docs/HUONG_DAN_TRIEN_KHAI_VA_VAN_HANH_cap_nhat.docx")
+        build_handover_doc(temp_docx)
+        cmd = [
+            sys.executable,
+            "scripts/docx_style_standard.py",
+            str(temp_docx),
+            str(temp_docx),
+            "--replace-static-toc",
+        ]
+        subprocess.run(cmd, check=True)
+        print(f"[WARN] File {out_docx} is locked in Word. Saved updated docx to: {temp_docx}")

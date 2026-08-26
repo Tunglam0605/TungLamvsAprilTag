@@ -51,4 +51,7 @@ handover/
    sudo ./install_ubuntu.sh
    ```
 
-Truy cập WebUI tại: `http://<IP_UBUNTU>:8080` (Mã token lưu tại `/etc/tunglam-apriltag/webui.env`).
+Truy cập WebUI tại: `http://<IP_UBUNTU>:8080`
+- **Mã Token Vận hành (Operator):** `1231`
+- **Mã Token Quản trị (Admin):** `123123`
+*(Các mã token được lưu và có thể thay đổi tại `/etc/tunglam-apriltag/webui.env`)*.

@@ -18,9 +18,12 @@ env/
 *.swp
 *.swo
 
-# OS
+# OS & Office
 .DS_Store
 Thumbs.db
+~$*.docx
+~$*.pptx
+~$*.xlsx
 
 # Config overrides
 config/*.local.toml

@@ -96,9 +96,11 @@ File chứa Token bảo mật: `/etc/tunglam-apriltag/webui.env`
 ```bash
 sudo cat /etc/tunglam-apriltag/webui.env
 ```
-Gồm 2 loại Token:
-- **`APRILTAG_WEBUI_TOKEN`**: Dùng cho nhân viên vận hành (xem trạng thái, xem camera, lịch sử ô kho).
-- **`APRILTAG_CAMERA_ADMIN_TOKEN`**: Dùng cho kỹ sư quản trị (cấu hình camera, vẽ ROI, đổi thông số kho, tích hợp MQTT).
+Hệ thống thiết lập sẵn 2 mã Token mặc định:
+- **`APRILTAG_WEBUI_TOKEN`**: **`1231`** — Dùng cho nhân viên vận hành (`Operator` - quyền xem trạng thái, xem camera, lịch sử ô kho).
+- **`APRILTAG_CAMERA_ADMIN_TOKEN`**: **`123123`** — Dùng cho kỹ sư quản trị (`Admin` - quyền cấu hình camera, vẽ ROI, đổi thông số kho, cấu hình MQTT).
+
+*(Nếu muốn thay đổi mã token, chỉ cần sửa file `/etc/tunglam-apriltag/webui.env` và chạy `sudo systemctl restart tunglam-apriltag.service`)*.
 
 ---
 
