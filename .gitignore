@@ -67,6 +67,7 @@ calibration/*.toml
 
 # Local native build toolchain and compiled extension artifacts
 .tools/
+.worktrees/
 src/tunglam_apriltag/detection/_native_detector*.pyd
 src/tunglam_apriltag/detection/_native_detector*.pdb
 src/tunglam_apriltag/detection/_native_detector*.so
