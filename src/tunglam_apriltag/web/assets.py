@@ -37,6 +37,7 @@ WEB_ASSETS = {
     "public-history.js": "text/javascript; charset=utf-8",
     "qualification.js": "text/javascript; charset=utf-8",
     "roi-geometry.js": "text/javascript; charset=utf-8",
+    "roi-assignments.js": "text/javascript; charset=utf-8",
     "warehouse.js": "text/javascript; charset=utf-8",
 }
 
