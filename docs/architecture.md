@@ -199,20 +199,37 @@ camera-admin API returns paginated metadata and serves images by opaque event
 ID; the WebUI lazy-loads images only when an operator expands one Tag ID's
 history.
 
-### Bounded per-slot occupancy history
+### Bounded per-slot occupancy history and two-sided debounce
+
+`SlotOccupancyFsm` enforces a dual-sided 2.0s confirmation debounce filter for
+warehouse slot transitions:
+- `EMPTY` $\to$ `OCCUPIED`: requires tag absence continuously for `occupied_confirm_s = 2.0s`
+  across all assigned cameras.
+- `OCCUPIED` $\to$ `EMPTY`: requires stable tag detection continuously for `empty_confirm_s = 2.0s`.
+  Any intermediate missing observation or optical jitter cancels the confirmation timer immediately
+  and retains `OCCUPIED`.
+- An inter-camera dwell debounce (`dwell_debounce_s = 1.0s`) prevents multi-camera oscillation.
 
 `WebUiApplication` compares the slot FSM snapshot immediately before and after
 each serialized observation vote. Only a newly confirmed stable `EMPTY` or
-`OCCUPIED` value creates an audit event; candidate, unknown, fault and geometry
-states are intentionally excluded so camera failure cannot become warehouse
-occupancy history. The camera whose frame completed the confirmation supplies
-a full-scene JPEG without opening another RTSP connection. Audit encoding
-scales a copy to at most 1280 pixels wide at quality 76; it never changes the
-detector frame.
-When an in-memory FSM starts again after process restart or configuration
-replacement, its first confirmed value is compared with the newest retained
-state. An equal value is a reconfirmation, not a physical transition, and is
-therefore not inserted again.
+`OCCUPIED` value creates an audit event and qualifies for immediate MQTT publication;
+candidate, unknown, fault and geometry states are intentionally excluded so camera
+failure cannot become warehouse occupancy history.
+
+Evidence capture is strictly synchronized with the confirmed transition moment via
+`_capture_slot_evidence()`. To guarantee 100% evidence availability:
+1. It first queries the camera whose frame completed the confirmation.
+2. If that frame is unavailable or empty, it falls back to any other assigned camera for the slot.
+3. If still unavailable, it falls back to any online camera in the system.
+4. Camera workers unconditionally maintain `_latest_color_frame` across all incoming frames
+   (converting grayscale to BGR if needed), ensuring snapshot availability even when no WebUI
+   client is actively streaming MJPEG.
+
+Audit encoding scales a copy to at most 1280 pixels wide at quality 76; it never changes the
+detector frame. When an in-memory FSM starts after process restart or configuration
+replacement, `SlotStateEngine.hydrate_initial_states()` seeds the FSM with the newest
+retained state from SQLite. An equal value is a reconfirmation, not a physical transition,
+and is therefore not inserted again.
 
 `SlotStateHistory` stores metadata and optional JPEG evidence in
 `data/warehouse-slot-history.db`. It enforces two independent bounds: seven

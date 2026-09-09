@@ -278,8 +278,16 @@ class WebUiApplication:
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         registry = _slot_registry(config)
         self._warehouse_runtime_lock = threading.RLock()
-        self._warehouse_runtime = WarehouseRuntime(registry, SlotStateEngine(registry))
+        initial_states = {
+            slot.slot_id: state
+            for slot in registry.slots
+            if (state := self.slot_history.latest_state(slot.slot_id)) is not None
+        }
+        self._warehouse_runtime = WarehouseRuntime(
+            registry, SlotStateEngine(registry, initial_states=initial_states)
+        )
         self._slot_history_transition_lock = threading.Lock()
+        self._last_slot_transition_at: dict[str, float] = {}
         self._safety_metrics_lock = threading.Lock()
         self._stable_transitions_total = 0
         self._unsafe_empty_transitions = 0
@@ -826,7 +834,21 @@ class WebUiApplication:
             ),
         )
         new_registry = _slot_registry(candidate)
-        new_runtime = WarehouseRuntime(new_registry, SlotStateEngine(new_registry))
+        with self._warehouse_runtime_lock:
+            current_slot_states = {
+                slot.slot_id: state.stable_state
+                for slot in self._warehouse_runtime.registry.slots
+                if (state := self._warehouse_runtime.engine.state(slot.slot_id)) is not None
+                and state.stable_state in {"EMPTY", "OCCUPIED"}
+            }
+        for slot in new_registry.slots:
+            if slot.slot_id not in current_slot_states:
+                hist_state = self.slot_history.latest_state(slot.slot_id)
+                if hist_state:
+                    current_slot_states[slot.slot_id] = hist_state
+        new_runtime = WarehouseRuntime(
+            new_registry, SlotStateEngine(new_registry, initial_states=current_slot_states)
+        )
         current_states = {
             camera["id"]: camera["state"] for camera in self.manager.status()
         }
@@ -1647,6 +1669,85 @@ class WebUiApplication:
                 healthy_camera_ids=eligible_healthy,
             )
 
+    def _capture_slot_evidence(
+        self,
+        slot: object,
+        state: str,
+        trigger_camera_id: str,
+    ) -> tuple[str, bytes | None]:
+        """Capture JPEG evidence for confirmed slot transition with multi-camera fallback.
+
+        1. Try trigger_camera_id with its specific slot ROI.
+        2. Fall back to any other camera assigned to this slot with its ROI.
+        3. Fall back to full frame of trigger camera without ROI.
+        """
+        slot_id = getattr(slot, "slot_id", None)
+        tag_id = getattr(slot, "tag_id", None)
+        views = tuple(getattr(slot, "views", ()))
+
+        # 1. Primary: trigger_camera_id with configured ROI
+        trigger_view = next(
+            (v for v in views if getattr(v, "camera_id", None) == trigger_camera_id),
+            None,
+        )
+        if trigger_view is not None:
+            roi = (
+                trigger_view.roi_x,
+                trigger_view.roi_y,
+                trigger_view.roi_width,
+                trigger_view.roi_height,
+            )
+            try:
+                evidence = self.manager.history_evidence_jpeg_for(
+                    trigger_camera_id,
+                    roi=roi,
+                    slot_id=slot_id,
+                    tag_id=tag_id,
+                    state=state,
+                )
+                if evidence is not None:
+                    return trigger_camera_id, evidence
+            except TypeError:
+                evidence = self.manager.history_evidence_jpeg_for(trigger_camera_id)
+                if evidence is not None:
+                    return trigger_camera_id, evidence
+            except Exception:
+                pass
+
+        # 2. Multi-camera fallback: try other cameras assigned to this slot
+        for alt_view in views:
+            alt_cam_id = getattr(alt_view, "camera_id", None)
+            if not alt_cam_id or alt_cam_id == trigger_camera_id:
+                continue
+            alt_roi = (
+                alt_view.roi_x,
+                alt_view.roi_y,
+                alt_view.roi_width,
+                alt_view.roi_height,
+            )
+            try:
+                evidence = self.manager.history_evidence_jpeg_for(
+                    alt_cam_id,
+                    roi=alt_roi,
+                    slot_id=slot_id,
+                    tag_id=tag_id,
+                    state=state,
+                )
+                if evidence is not None:
+                    return alt_cam_id, evidence
+            except Exception:
+                pass
+
+        # 3. Fall back to full frame of trigger camera without ROI
+        try:
+            evidence = self.manager.history_evidence_jpeg_for(trigger_camera_id)
+            if evidence is not None:
+                return trigger_camera_id, evidence
+        except Exception:
+            pass
+
+        return trigger_camera_id, None
+
     def _record_slot_observation(
         self,
         runtime: WarehouseRuntime,
@@ -1684,37 +1785,37 @@ class WebUiApplication:
                 # warehouse-state change and must not duplicate the timeline.
                 self.notify_status_subscribers()
                 return
+
+            obs_time = (
+                float(observation.processed_at)
+                if isinstance(observation.processed_at, (int, float))
+                and not isinstance(observation.processed_at, bool)
+                and math.isfinite(float(observation.processed_at))
+                else time.monotonic()
+            )
+            last_transition = self._last_slot_transition_at.get(slot.slot_id)
+            if (
+                last_transition is not None
+                and (obs_time - last_transition) < 1.0
+                and previous_state in {"EMPTY", "OCCUPIED"}
+            ):
+                # Suppress rapid sub-second flip-flops from multi-camera disagreements
+                return
+            self._last_slot_transition_at[slot.slot_id] = obs_time
+
             try:
-                view = next(
-                    (
-                        v
-                        for v in getattr(slot, "views", ())
-                        if getattr(v, "camera_id", None) == camera_id
-                    ),
-                    None,
+                captured_cam_id, evidence = self._capture_slot_evidence(
+                    slot=slot,
+                    state=current.stable_state,
+                    trigger_camera_id=camera_id,
                 )
-                roi = (
-                    (view.roi_x, view.roi_y, view.roi_width, view.roi_height)
-                    if view is not None
-                    else None
-                )
-                try:
-                    evidence = self.manager.history_evidence_jpeg_for(
-                        camera_id,
-                        roi=roi,
-                        slot_id=getattr(slot, "slot_id", None),
-                        tag_id=getattr(slot, "tag_id", None),
-                        state=current.stable_state,
-                    )
-                except TypeError:
-                    evidence = self.manager.history_evidence_jpeg_for(camera_id)
                 self.slot_history.record(
                     occurred_at=time.time(),
                     slot_id=slot.slot_id,
                     tag_id=slot.tag_id,
                     state=current.stable_state,
                     previous_state=previous_state,
-                    camera_id=camera_id,
+                    camera_id=captured_cam_id,
                     reason=current.reason,
                     evidence_jpeg=evidence,
                     diagnostics={
@@ -1724,7 +1825,9 @@ class WebUiApplication:
                             "confidence_percent": round(current.confidence * 100.0, 1),
                             "source_camera_ids": list(current.source_camera_ids),
                             "trigger_camera_id": camera_id,
+                            "captured_camera_id": captured_cam_id,
                             "empty_confirm_frames": runtime.engine.policy.empty_confirm_frames,
+                            "empty_confirm_s": runtime.engine.policy.empty_confirm_s,
                             "occupied_confirm_s": runtime.engine.policy.occupied_confirm_s,
                         },
                     },

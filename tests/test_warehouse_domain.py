@@ -223,6 +223,7 @@ def test_occupied_state_is_sticky_while_tag_remains_missing() -> None:
         minimum_visible_votes=1,
         visible_window_frames=1,
         occupied_confirm_s=1.0,
+        empty_confirm_s=1.0,
         recovery_confirm_frames=2,
     )
     fsm = SlotOccupancyFsm("A01", policy)
@@ -256,6 +257,181 @@ def test_fault_recovery_never_returns_directly_to_occupied() -> None:
 
     assert state.stable_state == "UNKNOWN"
     assert state.reason == "recovering_after_fault"
+
+
+def test_occupied_slot_retains_or_recovers_occupied_after_transient_fault() -> None:
+    fsm = SlotOccupancyFsm("A01", OccupancyPolicy(empty_confirm_frames=2, occupied_confirm_s=2.0))
+    healthy = ("cam-a",)
+
+    # 1. Becomes EMPTY
+    fsm.apply((_observation(True, 1.0),), healthy_camera_ids=healthy, now=1.0)
+    confirmed_empty = fsm.apply((_observation(True, 2.0),), healthy_camera_ids=healthy, now=2.0)
+    assert confirmed_empty.stable_state == "EMPTY"
+
+    # 2. Goods placed -> becomes OCCUPIED
+    fsm.apply((_observation(False, 3.0),), healthy_camera_ids=healthy, now=3.0)
+    occupied = fsm.apply((_observation(False, 5.1),), healthy_camera_ids=healthy, now=5.1)
+    assert occupied.stable_state == "OCCUPIED"
+
+    # 3. Camera has a transient glitch / disconnect (FAULT)
+    fault_state = fsm.apply((), healthy_camera_ids=(), now=6.0)
+    assert fault_state.stable_state == "FAULT"
+
+    # 4. Camera reconnects. Tag is STILL MISSING (goods are still there!).
+    # It must not be permanently trapped in UNKNOWN!
+    # After occupied_confirm_s of missing tag with healthy camera, it must return to OCCUPIED!
+    fsm.apply((_observation(False, 7.0),), healthy_camera_ids=healthy, now=7.0)
+    fsm.apply((_observation(False, 8.0),), healthy_camera_ids=healthy, now=8.0)
+    recovered_occupied = fsm.apply((_observation(False, 9.5),), healthy_camera_ids=healthy, now=9.5)
+    assert recovered_occupied.stable_state == "OCCUPIED"
+
+
+def test_state_engine_occupied_slot_recovers_after_camera_reconnect() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig(
+                "A01",
+                1,
+                1,
+                4,
+                views=(SlotCameraView("cam-a"),),
+            )
+        ],
+        camera_ids=("cam-a",),
+        rows=1,
+        columns=1,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        occupied_confirm_s=1.0,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(registry, policy)
+
+    # 1. Becomes EMPTY
+    engine.record(_observation(True, 1.0), healthy_camera_ids=("cam-a",))
+    assert engine.state("A01").stable_state == "EMPTY"
+
+    # 2. Becomes OCCUPIED
+    engine.record(_missing_observation("cam-a", 2.0), healthy_camera_ids=("cam-a",))
+    engine.record(_missing_observation("cam-a", 3.1), healthy_camera_ids=("cam-a",))
+    assert engine.state("A01").stable_state == "OCCUPIED"
+
+    # 3. Camera drops
+    engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=4.0)
+    assert engine.state("A01").stable_state == "FAULT"
+
+    # 4. Camera reconnects and continues to report missing tag
+    engine.record(_missing_observation("cam-a", 5.0), healthy_camera_ids=("cam-a",))
+    engine.record(_missing_observation("cam-a", 6.2), healthy_camera_ids=("cam-a",))
+    assert engine.state("A01").stable_state == "OCCUPIED"
+
+
+def test_state_engine_initial_states_hydration() -> None:
+    registry = SlotRegistry(
+        [
+            SlotConfig("A01", 1, 1, 4, views=(SlotCameraView("cam-a"),)),
+            SlotConfig("A02", 1, 2, 5, views=(SlotCameraView("cam-a"),)),
+        ],
+        camera_ids=("cam-a",),
+        rows=1,
+        columns=2,
+    )
+    policy = OccupancyPolicy(
+        empty_confirm_frames=2,
+        occupied_confirm_s=1.0,
+        empty_confirm_s=1.0,
+        recovery_confirm_frames=2,
+        minimum_visible_votes=1,
+    )
+    engine = SlotStateEngine(
+        registry,
+        policy,
+        initial_states={"A01": "OCCUPIED", "A02": "EMPTY"},
+    )
+    # 1. Immediate state check verifies seeded states
+    assert engine.state("A01").stable_state == "OCCUPIED"
+    assert engine.state("A02").stable_state == "EMPTY"
+
+    # 2. Tag missing on A01 continues to stay OCCUPIED
+    s1 = engine.record(_missing_observation("cam-a", 1.0), healthy_camera_ids=("cam-a",))
+    assert s1.stable_state == "OCCUPIED"
+
+    # 3. Visible tag on A01 initiates recovery to EMPTY
+    obs1 = SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 2.0, 2.0, 2, 0.0)
+    obs2 = SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 3.0, 3.0, 3, 0.0)
+    engine.record(obs1, healthy_camera_ids=("cam-a",))
+    s2 = engine.record(obs2, healthy_camera_ids=("cam-a",))
+    assert s2.stable_state == "EMPTY"
+
+
+def test_occupied_to_empty_requires_full_debounce_duration() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=3,
+        occupied_confirm_s=2.0,
+        empty_confirm_s=2.0,
+    )
+    fsm = SlotOccupancyFsm("A01", policy, initial_state="OCCUPIED")
+    healthy = ("cam-a",)
+
+    assert fsm.snapshot("init", 0.0, healthy).stable_state == "OCCUPIED"
+
+    # Frame 1 visible at t=10.0s (0s elapsed): candidate, still OCCUPIED
+    s1 = fsm.apply((_observation(True, 10.0),), healthy_camera_ids=healthy, now=10.0)
+    assert s1.state is OccupancyState.EMPTY_CANDIDATE
+    assert s1.stable_state == "OCCUPIED"
+    assert s1.reason == "tag_visible_recovery"
+
+    # Frame 2 visible at t=10.5s (0.5s elapsed): candidate, still OCCUPIED
+    s2 = fsm.apply((_observation(True, 10.5),), healthy_camera_ids=healthy, now=10.5)
+    assert s2.state is OccupancyState.EMPTY_CANDIDATE
+    assert s2.stable_state == "OCCUPIED"
+
+    # Frame 3 visible at t=11.0s (1.0s elapsed):
+    # empty_frames reached (3), but time < 2.0s: still OCCUPIED
+    s3 = fsm.apply((_observation(True, 11.0),), healthy_camera_ids=healthy, now=11.0)
+    assert s3.state is OccupancyState.EMPTY_CANDIDATE
+    assert s3.stable_state == "OCCUPIED"
+
+    # Frame 4 visible at t=11.9s (1.9s elapsed < 2.0s): still OCCUPIED
+    s4 = fsm.apply((_observation(True, 11.9),), healthy_camera_ids=healthy, now=11.9)
+    assert s4.state is OccupancyState.EMPTY_CANDIDATE
+    assert s4.stable_state == "OCCUPIED"
+
+    # Frame 5 visible at t=12.0s (2.0s elapsed >= 2.0s): confirms EMPTY!
+    s5 = fsm.apply((_observation(True, 12.0),), healthy_camera_ids=healthy, now=12.0)
+    assert s5.state is OccupancyState.EMPTY
+    assert s5.stable_state == "EMPTY"
+    assert s5.reason == "tag_visible_recovery"
+
+
+def test_occupied_to_empty_glitch_before_debounce_cancels_recovery() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=3,
+        occupied_confirm_s=2.0,
+        empty_confirm_s=2.0,
+    )
+    fsm = SlotOccupancyFsm("A01", policy, initial_state="OCCUPIED")
+    healthy = ("cam-a",)
+
+    # Frame 1 visible at t=10.0s
+    fsm.apply((_observation(True, 10.0),), healthy_camera_ids=healthy, now=10.0)
+    # Frame 2 visible at t=10.5s
+    fsm.apply((_observation(True, 10.5),), healthy_camera_ids=healthy, now=10.5)
+    # Frame 3 visible at t=11.0s
+    s3 = fsm.apply((_observation(True, 11.0),), healthy_camera_ids=healthy, now=11.0)
+    assert s3.stable_state == "OCCUPIED"
+
+    # At t=11.2s, tag goes missing (pallet moved back / reflection vanished)
+    s4 = fsm.apply((_missing_observation("cam-a", 11.2),), healthy_camera_ids=healthy, now=11.2)
+    assert s4.state is OccupancyState.OCCUPIED
+    assert s4.stable_state == "OCCUPIED"
+    assert s4.reason == "tag_missing_confirmed"
+
+    # Subsequent missing tags continue to stay OCCUPIED
+    s5 = fsm.apply((_missing_observation("cam-a", 13.0),), healthy_camera_ids=healthy, now=13.0)
+    assert s5.stable_state == "OCCUPIED"
 
 
 def test_multicamera_visible_evidence_wins_over_missing() -> None:

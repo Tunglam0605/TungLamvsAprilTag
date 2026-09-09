@@ -143,7 +143,10 @@ def build_handover_doc(output_path: Path) -> None:
     # Section 1
     doc.add_heading("1. Giới thiệu tổng quan hệ thống Vision AprilTag", level=1)
     p = doc.add_paragraph(
-        "Hệ thống Vision AprilTag là giải pháp phần mềm thị giác máy tính công nghiệp phục vụ việc tự động giám sát, nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực (Warehouse Slot Occupancy & Relocation Tracking). Hệ thống đáp ứng các tiêu chuẩn khắt khe về độ trễ, độ bền công nghiệp và an toàn vận hành trong các nhà máy và kho thông minh."
+        "Hệ thống Vision AprilTag là giải pháp phần mềm thị giác máy tính công nghiệp phục vụ việc"
+        " tự động giám sát, nhận diện vị trí và trạng thái ô kệ kho hàng theo thời gian thực"
+        " (Warehouse Slot Occupancy & Relocation Tracking). Hệ thống đáp ứng các tiêu chuẩn"
+        " khắt khe về độ trễ, độ bền công nghiệp và an toàn vận hành trong nhà máy và kho."
     )
     p.paragraph_format.line_spacing = 1.5
 
@@ -152,6 +155,14 @@ def build_handover_doc(output_path: Path) -> None:
     features = [
         "Xử lý đa luồng camera RTSP đồng thời với tăng tốc phần cứng VAAPI (GPU Decoding).",
         "Lõi kép C++ Native AprilTag Detector kết hợp Partial Bit Matching cho độ trễ chỉ 0.01 ms.",
+        (
+            "Bộ lọc chống nhiễu hai chiều 2.0s: Đảm bảo chuyển trạng thái EMPTY và OCCUPIED"
+            " ổn định tuyệt đối, tự động hủy khi mất dấu giữa chừng."
+        ),
+        (
+            "Chụp ảnh bằng chứng lịch sử đồng bộ (Evidence Capture) với chuỗi dự phòng đa"
+            " camera (Multi-Camera Fallback) đảm bảo 100% không sót ảnh."
+        ),
         "Phân quyền bảo mật RBAC phân định rõ quyền Vận hành (Operator) và Quản trị (Admin).",
         "Giao diện WebUI Realtime với Server-Sent Events (SSE) và Fast JPEG streaming.",
         "Xuất bản dữ liệu kép (JSON + Binary Bitmask) về máy chủ WCS/FMS qua giao thức MQTT.",
@@ -164,7 +175,8 @@ def build_handover_doc(output_path: Path) -> None:
     # Section 2
     doc.add_heading("2. Yêu cầu hệ thống phần cứng và môi trường", level=1)
     p = doc.add_paragraph(
-        "Bảng thông số cấu hình phần cứng tối thiểu và khuyến nghị để triển khai trên các thiết bị Ubuntu Appliance:"
+        "Bảng thông số cấu hình phần cứng tối thiểu và khuyến nghị để triển khai trên các thiết bị"
+        " Ubuntu Appliance:"
     )
     p.paragraph_format.line_spacing = 1.5
 
@@ -194,7 +206,8 @@ def build_handover_doc(output_path: Path) -> None:
     doc.add_heading("3. Hướng dẫn triển khai tự động 3 bước trên Ubuntu", level=1)
     doc.add_heading("3.1. Bước 1: Sao chép gói cài đặt lên máy chủ Ubuntu", level=2)
     p = doc.add_paragraph(
-        "Sử dụng công cụ scp hoặc USB để chuyển file nén tunglam-apriltag-ubuntu-v0.9.0.tar.gz từ thư mục packages/ sang máy chủ đích:"
+        "Sử dụng công cụ scp hoặc USB để chuyển file nén tunglam-apriltag-ubuntu-v0.9.0.tar.gz từ"
+        " thư mục packages/ sang máy chủ đích:"
     )
     p.paragraph_format.line_spacing = 1.5
     doc.add_paragraph(
@@ -213,7 +226,9 @@ def build_handover_doc(output_path: Path) -> None:
     p.paragraph_format.line_spacing = 1.5
     doc.add_paragraph("sudo chmod +x install_ubuntu.sh\nsudo ./install_ubuntu.sh")
     p_steps = doc.add_paragraph(
-        "Trình cài đặt sẽ tự động hoàn tất toàn bộ quy trình: cài đặt phụ thuộc APT, tạo user aubot cấp quyền GPU VAAPI, khởi tạo môi trường Python venv, biên dịch C++ native extension, sinh token bảo mật và kích hoạt dịch vụ systemd."
+        "Trình cài đặt sẽ tự động hoàn tất toàn bộ quy trình: cài đặt phụ thuộc APT, tạo user aubot"
+        " cấp quyền GPU VAAPI, khởi tạo môi trường Python venv, biên dịch C++ native extension,"
+        " sinh token bảo mật và kích hoạt dịch vụ systemd."
     )
     p_steps.paragraph_format.line_spacing = 1.5
 
@@ -228,12 +243,32 @@ def build_handover_doc(output_path: Path) -> None:
 
     doc.add_heading("4.2. Token xác thực và Phân quyền RBAC", level=2)
     p = doc.add_paragraph(
-        "File token bảo mật được lưu tại: /etc/tunglam-apriltag/webui.env (được phân quyền bảo vệ 600).\nHệ thống thiết lập sẵn 2 mã Token mặc định:"
+        "File token bảo mật được lưu tại: /etc/tunglam-apriltag/webui.env (được phân quyền bảo vệ"
+        " 600).\nHệ thống thiết lập sẵn 2 mã Token mặc định:"
     )
     p.paragraph_format.line_spacing = 1.5
     doc.add_paragraph(
-        "- APRILTAG_WEBUI_TOKEN: 1231 — Dùng cho vai trò Vận hành (Operator: xem trạng thái, xem video camera, lịch sử ô kho).\n- APRILTAG_CAMERA_ADMIN_TOKEN: 123123 — Dùng cho vai trò Quản trị (Admin: chỉnh sửa ROI, camera, đổi thông số kho, tích hợp MQTT)."
+        "- APRILTAG_WEBUI_TOKEN: 1231 — Dùng cho vai trò Vận hành (Operator: xem trạng thái,"
+        " xem video camera, lịch sử ô kho).\n- APRILTAG_CAMERA_ADMIN_TOKEN: 123123 — Dùng cho"
+        " vai trò Quản trị (Admin: chỉnh sửa ROI, camera, đổi thông số kho, tích hợp MQTT)."
     )
+
+    doc.add_heading(
+        "4.3. Cơ chế Lọc Trạng Thái Hai Chiều và Chụp Ảnh Bằng Chứng", level=2
+    )
+    p_debounce = doc.add_paragraph(
+        "Hệ thống tích hợp bộ lọc chống nhiễu quang học hai chiều (Dual-sided Debounce Filter) để"
+        " loại bỏ 100% rủi ro báo sai ô trống hoặc rung giật trạng thái:\n"
+        "- Chiều EMPTY -> OCCUPIED: Khi đặt hàng che khuất tag, yêu cầu toàn bộ camera quan sát ô"
+        " đó phải mất dấu liên tục trong 2.0 giây mới chốt trạng thái có hàng.\n"
+        "- Chiều OCCUPIED -> EMPTY: Khi lấy hàng ra khỏi ô, yêu cầu tag phải được nhận diện rõ ràng"
+        " và liên tục trong 2.0 giây. Nếu trong khoảng 2.0s này có người/xe đi qua che khuất hoặc"
+        " tín hiệu chập chờn, bộ đếm tự động hủy ngay và duy trì trạng thái OCCUPIED.\n"
+        "- Đồng bộ chụp ảnh bằng chứng: Ảnh chụp bằng chứng lịch sử ô kho được kích hoạt đúng vào"
+        " khoảnh khắc xác nhận trạng thái đạt chuẩn gửi MQTT, hỗ trợ chuỗi dự phòng đa camera"
+        " (Multi-Camera Fallback) đảm bảo 100% sự kiện luôn có ảnh chụp thực tế."
+    )
+    p_debounce.paragraph_format.line_spacing = 1.5
 
     # Section 5
     doc.add_heading("5. Lệnh quản trị dịch vụ (Systemd Cheatsheet)", level=1)

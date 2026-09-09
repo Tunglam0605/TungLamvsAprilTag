@@ -147,14 +147,18 @@ class CameraPreviewMixin:
         """Encode a full-scene evidence image with the monitored slot highlighted."""
         with self._frame_ready:
             latest = self._latest_frame
-        if latest is None:
-            return None
         with self._preview_lock:
             color_frame = self._latest_color_frame
-        image = _resize_to_width(
-            (color_frame if color_frame is not None else latest[0]).copy(),
-            maximum_width,
+        base_frame = (
+            color_frame
+            if color_frame is not None
+            else (latest[0] if latest is not None else None)
         )
+        if base_frame is None:
+            return None
+        if base_frame.ndim == 2:
+            base_frame = cv2.cvtColor(base_frame, cv2.COLOR_GRAY2BGR)
+        image = _resize_to_width(base_frame.copy(), maximum_width)
         _draw_evidence_roi(image, roi, slot_id=slot_id, tag_id=tag_id, state=state)
         return self._preview_jpeg_encoder(image, quality=max(1, min(100, int(quality))))
 
@@ -174,7 +178,6 @@ class CameraPreviewMixin:
                     self._preview_variants.pop(profile, None)
             if previous > 0 and self._preview_clients == 0:
                 self._pending_preview = None
-                self._latest_color_frame = None
                 self._preview_epoch += 1
                 with self._lock:
                     self._preview_variants.clear()
@@ -225,6 +228,7 @@ class CameraPreviewMixin:
     def _offer_shared_capture_frame(self, frame: np.ndarray) -> None:
         """Queue one frame before recognition without opening another RTSP source."""
         with self._preview_ready:
+            self._latest_color_frame = frame
             if not self._shared_capture_preview or self._preview_clients <= 0:
                 return
             debug = self._latest_preview_debug

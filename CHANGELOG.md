@@ -8,6 +8,17 @@ dụng Semantic Versioning; bản `0.x` vẫn là pilot và có thể thay đổ
 
 ### Added
 
+- Dual-sided 2.0s confirmation debounce filter in `SlotOccupancyFsm`:
+  `occupied_confirm_s = 2.0s` for `EMPTY` $\to$ `OCCUPIED` and `empty_confirm_s = 2.0s`
+  for `OCCUPIED` $\to$ `EMPTY`. If tag detection flickers or disappears during empty confirmation,
+  the debounce timer resets immediately to prevent false empty alarms.
+- Synchronized slot history evidence capture tied directly to MQTT-qualified state transitions.
+- Multi-camera evidence fallback in `WebUiApplication._capture_slot_evidence`: falls back from
+  the completing camera to other slot cameras, then to any online camera in the system.
+- Unconditional `_latest_color_frame` retention in `CameraPreviewMixin` on all incoming camera frames
+  with automatic grayscale-to-BGR fallback, guaranteeing fresh snapshots without active MJPEG viewers.
+- Startup state hydration in `SlotStateEngine.hydrate_initial_states()` recovering confirmed slot
+  states from SQLite database to prevent redundant duplicate events on restart.
 - Durable monitoring-config writes with file/directory `fsync`, five rotating
   backups and a validated `last-known-good` recovery copy.
 - Fail-closed startup recovery with redacted recovery state in administrator

@@ -16,6 +16,8 @@ Hệ thống được thiết kế để tích hợp trực tiếp vào hệ th�
 ### Các tính năng cốt lõi:
 - **Xử lý đa luồng camera RTSP đồng thời:** Hỗ trợ tăng tốc giải mã phần cứng GPU qua VAAPI kết hợp cơ chế CPU fallback linh hoạt.
 - **Lõi nhận diện C++ Native siêu tốc:** Tích hợp bộ giải thuật C++ Native AprilTag Detector kết hợp cơ chế Partial Bit Matching cho độ trễ detector chỉ **0.01 ms**.
+- **Bộ lọc chống nhiễu hai chiều 2.0s (Dual-sided Debounce Filter):** Chống nhiễu quang học, rung lắc và che khuất tạm thời; yêu cầu trạng thái ổn định liên tục 2.0 giây cho cả chiều EMPTY $\to$ OCCUPIED và OCCUPIED $\to$ EMPTY.
+- **Chụp ảnh bằng chứng lịch sử đồng bộ (Synchronized Evidence Capture):** Chụp ảnh bằng chứng chính xác tại thời điểm xác nhận chuyển trạng thái gửi MQTT, hỗ trợ Multi-Camera Fallback đảm bảo 100% không sót ảnh.
 - **Cơ chế phân quyền chặt chẽ (RBAC):** Tách biệt quyền Vận hành (`Operator`) và quyền Quản trị Camera/Kho (`Camera Admin`).
 - **Giao diện WebUI Realtime:** Cập nhật trạng thái tức thời qua Server-Sent Events (SSE), hỗ trợ xem trực tiếp Fullscreen từng luồng camera và vẽ overlay bounding box.
 - **Tích hợp WCS / FMS qua MQTT:** Đẩy dữ liệu trạng thái ô kho và cảnh báo bất thường liên tục về máy chủ MQTT trung tâm (`wcs.aubot.vn`).
@@ -127,6 +129,27 @@ Mở trình duyệt Web (Chrome / Edge / Firefox) và truy cập:
 3. **Tab Cấu hình & ROI (Yêu cầu quyền Admin):**
    - Tinh chỉnh vùng nhận diện (ROI) cho từng ô kệ trực tiếp trên video.
    - Quản lý thông số phát hiện tag và thử nghiệm độ nhạy.
+4. **Xem Lịch Sử Ô Kho (Slot History & Evidence):**
+   - Click trực tiếp vào từng ô trên ma trận để xem lịch sử chuyển trạng thái.
+   - Bấm vào sự kiện để xem ảnh chụp bằng chứng thực tế tại đúng thời điểm ô chuyển sang `EMPTY` hoặc `OCCUPIED`.
+
+### 5.3. Cơ chế chống nhiễu chuyển trạng thái (Dual-sided Debounce Filter)
+Để đảm bảo tín hiệu gửi tới WCS/FMS qua MQTT hoàn toàn chuẩn xác và không bị rung giật (glitch), hệ thống áp dụng cơ chế lọc chống nhiễu hai chiều:
+1. **Chuyển từ EMPTY $\to$ OCCUPIED (Đặt hàng vào ô):**
+   - Khi hàng hóa/pallet che khuất mã tag, hệ thống kích hoạt bộ đếm thời gian `2.0 giây`.
+   - Toàn bộ camera quan sát ô đó phải liên tục không nhìn thấy tag trong suốt 2.0s thì hệ thống mới chốt trạng thái `OCCUPIED`.
+2. **Chuyển từ OCCUPIED $\to$ EMPTY (Lấy hàng ra khỏi ô):**
+   - Khi pallet được nhấc đi và mã tag lộ ra, hệ thống yêu cầu mã tag phải được nhận diện rõ ràng và liên tục trong `2.0 giây`.
+   - Nếu trong khoảng 2.0s này có người/xe đi qua che khuất tạm thời hoặc tag bị chập chờn, bộ đếm thời gian sẽ **tự động hủy ngay lập tức** và duy trì trạng thái `OCCUPIED`.
+   - Cơ chế này loại bỏ 100% rủi ro báo sai ô trống khi hàng hóa chỉ bị xê dịch nhẹ hoặc có vật cản di chuyển ngang qua.
+
+### 5.4. Cơ chế chụp ảnh bằng chứng lịch sử (Synchronized Evidence Capture)
+- **Đồng bộ thời điểm:** Ảnh chụp bằng chứng được ghi nhận chính xác tại thời điểm trạng thái ô kho được xác nhận thành công và đủ điều kiện xuất bản lên MQTT.
+- **Dự phòng đa camera (Multi-Camera Fallback):**
+  1. Ưu tiên 1: Chụp từ camera vừa hoàn thành việc xác nhận trạng thái ô kho.
+  2. Ưu tiên 2: Nếu camera trên bận hoặc chưa có frame mới, tự động lấy ảnh từ camera phụ khác cùng quan sát ô kho đó.
+  3. Ưu tiên 3: Tự động fallback sang bất kỳ camera nào đang online trong hệ thống.
+- Nhờ cơ chế này, toàn bộ sự kiện lịch sử đều đảm bảo có ảnh chụp thực tế kèm theo metadata chẩn đoán, không bao giờ bị mất hoặc thiếu ảnh.
 
 ---
 

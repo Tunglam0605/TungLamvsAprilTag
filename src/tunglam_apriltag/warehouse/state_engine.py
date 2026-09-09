@@ -29,17 +29,28 @@ class SlotTransition:
 class SlotStateEngine:
     """Fuse fresh evidence once per camera frame for each physical slot."""
 
-    def __init__(self, registry: SlotRegistry, policy: OccupancyPolicy | None = None) -> None:
+    def __init__(
+        self,
+        registry: SlotRegistry,
+        policy: OccupancyPolicy | None = None,
+        initial_states: dict[str, str] | None = None,
+    ) -> None:
         """Create one FSM and evidence buffer for every monitored slot."""
         self.registry = registry
         self.policy = policy or OccupancyPolicy()
+        initial_states = initial_states or {}
         self._fsms = {
-            slot.slot_id: SlotOccupancyFsm(slot.slot_id, self.policy)
+            slot.slot_id: SlotOccupancyFsm(
+                slot.slot_id, self.policy, initial_state=initial_states.get(slot.slot_id)
+            )
             for slot in registry.slots
             if slot.monitored
         }
         self._evidence: dict[str, dict[str, SlotObservation]] = defaultdict(dict)
         self._states: dict[str, SlotState] = {}
+        for slot_id, fsm in self._fsms.items():
+            if slot_id in initial_states:
+                self._states[slot_id] = fsm.snapshot("initial_seeded", 0.0, ())
         self._last_applied_signatures: dict[str, tuple[tuple[str, int], ...]] = {}
         self._applied_evidence_ids: dict[str, set[tuple[str, int]]] = defaultdict(set)
         self._untrustworthy_views: dict[str, set[str]] = defaultdict(set)
