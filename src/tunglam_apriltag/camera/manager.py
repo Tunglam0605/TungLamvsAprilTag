@@ -292,6 +292,9 @@ class CameraWorker(CameraPreviewMixin):
         self._pipeline_latency_ms: float | None = None
         self._jpeg_latency_ms: float | None = None
         self._geometry_verifier_latency_ms: float | None = None
+        self._grayscale_latency_ms: float | None = None
+        self._bit_match_latency_ms: float | None = None
+        self._alignment_search_latency_ms: float | None = None
         self._last_geometry_verification_at: float | None = None
         self._next_geometry_verification_at = 0.0
         self._decode_backend: str | None = None
@@ -443,6 +446,11 @@ class CameraWorker(CameraPreviewMixin):
                 "geometry_verifier_latency_ms": self._rounded_latency(
                     self._geometry_verifier_latency_ms
                 ),
+                "grayscale_latency_ms": self._rounded_latency(self._grayscale_latency_ms),
+                "bit_match_latency_ms": self._rounded_latency(self._bit_match_latency_ms),
+                "alignment_search_latency_ms": self._rounded_latency(
+                    self._alignment_search_latency_ms
+                ),
                 "last_geometry_verification_at": self._last_geometry_verification_at,
                 "captured_frames": self._captured_frames,
                 "processed_frames": self._processed_frames,
@@ -531,6 +539,27 @@ class CameraWorker(CameraPreviewMixin):
             self._detector_latency_ms = self._ewma(self._detector_latency_ms, detector_latency_ms)
             if jpeg_latency_ms is not None:
                 self._jpeg_latency_ms = self._ewma(self._jpeg_latency_ms, jpeg_latency_ms)
+
+    def _record_bit_match_latencies(
+        self,
+        total_matcher_latency_ms: float,
+        grayscale_latency_ms: float,
+        bit_match_latency_ms: float,
+        alignment_search_latency_ms: float,
+    ) -> None:
+        with self._performance_lock:
+            self._detector_latency_ms = self._ewma(
+                self._detector_latency_ms, total_matcher_latency_ms
+            )
+            self._grayscale_latency_ms = self._ewma(
+                self._grayscale_latency_ms, grayscale_latency_ms
+            )
+            self._bit_match_latency_ms = self._ewma(
+                self._bit_match_latency_ms, bit_match_latency_ms
+            )
+            self._alignment_search_latency_ms = self._ewma(
+                self._alignment_search_latency_ms, alignment_search_latency_ms
+            )
 
     def _record_decode_backend(self, camera: object) -> None:
         backend = getattr(camera, "decode_backend", None)
@@ -1090,37 +1119,68 @@ class CameraWorker(CameraPreviewMixin):
     ) -> CameraSnapshot | None:
         """Evaluate bit evidence and isolated low-rate geometry diagnostics."""
         started = time.perf_counter()
+        gray_started = time.perf_counter()
+        if frame.ndim == 2:
+            full_gray = frame
+        elif frame.ndim == 3 and frame.shape[2] == 1:
+            full_gray = frame[:, :, 0]
+        elif frame.ndim == 3 and frame.shape[2] == 3:
+            full_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        else:
+            full_gray = frame
+        if full_gray.dtype != np.uint8:
+            full_gray = np.clip(full_gray, 0, 255).astype(np.uint8)
+        full_gray = np.ascontiguousarray(full_gray)
+        grayscale_latency_ms = (time.perf_counter() - gray_started) * 1000.0
+
         self._verify_bit_match_geometry(
             geometry_detector,
-            frame,
+            full_gray,
             captured_at_s,
             sequence,
             monotonic_now,
         )
-        evidence = tuple(
-            SlotVisibilityEvidence(
-                target.slot_id,
-                target.tag_id,
-                target.matcher.match(frame),
-                tuple(
-                    tuple(float(value) for value in point)
-                    for point in getattr(
-                        target.matcher,
-                        "aligned_normalized_corners",
-                        target.matcher.normalized_corners,
-                    )
-                ),
-                (
-                    target.geometry_guard.snapshot()
-                    if target.geometry_guard is not None
-                    else None
-                ),
-                target.reference_status,
+
+        match_started = time.perf_counter()
+        evidence_list = []
+        alignment_search_latency_ms = 0.0
+        for target in self._bit_match_targets:
+            try:
+                res = target.matcher.match(frame, grayscale=full_gray)
+            except TypeError:
+                res = target.matcher.match(frame)
+            if getattr(res, "alignment_searched", False):
+                alignment_search_latency_ms += getattr(res, "matcher_latency_ms", 0.0)
+            evidence_list.append(
+                SlotVisibilityEvidence(
+                    target.slot_id,
+                    target.tag_id,
+                    res,
+                    tuple(
+                        tuple(float(value) for value in point)
+                        for point in getattr(
+                            target.matcher,
+                            "aligned_normalized_corners",
+                            target.matcher.normalized_corners,
+                        )
+                    ),
+                    (
+                        target.geometry_guard.snapshot()
+                        if target.geometry_guard is not None
+                        else None
+                    ),
+                    target.reference_status,
+                )
             )
-            for target in self._bit_match_targets
+        evidence = tuple(evidence_list)
+        bit_match_latency_ms = (time.perf_counter() - match_started) * 1000.0
+        total_matcher_latency_ms = (time.perf_counter() - started) * 1000.0
+        self._record_bit_match_latencies(
+            total_matcher_latency_ms,
+            grayscale_latency_ms,
+            bit_match_latency_ms,
+            alignment_search_latency_ms,
         )
-        latency_ms = (time.perf_counter() - started) * 1000.0
-        self._record_stage_latencies(latency_ms, None)
         preview_requested = self._has_preview_clients()
         summaries = tuple(_bit_match_summary(item) for item in evidence)
         debug = tuple(_bit_match_debug_summary(item, frame.shape) for item in evidence)

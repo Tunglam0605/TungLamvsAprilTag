@@ -1363,3 +1363,62 @@ def test_health_transition_is_emitted_without_status_poll(
     manager._restart_unhealthy_workers()
 
     assert events == [(None, "online"), ("online", "stale")]
+
+
+def test_bit_match_worker_shares_grayscale_and_records_breakdown_latencies() -> None:
+    calls = []
+
+    class SpyMatcher:
+        normalized_corners = np.asarray(
+            [[0.1, 0.3], [0.3, 0.3], [0.3, 0.1], [0.1, 0.1]], dtype=np.float32
+        )
+
+        def match(
+            self, _frame: np.ndarray, *, grayscale: np.ndarray | None = None
+        ) -> TagVisibilityResult:
+            calls.append(grayscale)
+            return TagVisibilityResult(
+                expected_tag_id=4,
+                total_bits=41,
+                readable_bits=32,
+                matched_bits=31,
+                mismatched_bits=1,
+                unknown_bits=9,
+                coverage_ratio=32 / 41,
+                match_ratio=31 / 32,
+                visibility_score=0.71,
+                visible=True,
+                matcher_latency_ms=1.5,
+                alignment_searched=True,
+            )
+
+    camera = dataclasses.replace(_config().cameras[0], detector_mode="bit_match")
+    target = monitoring._BitMatchTarget("A01", 4, SpyMatcher())
+    worker = monitoring.CameraWorker(
+        camera,
+        None,
+        bit_match_targets=(target,),
+    )
+
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+    snapshot = worker._process_one_frame(
+        None,
+        frame,
+        1.0,
+        1,
+        15.0,
+        1.0,
+        connection_generation=0,
+    )
+
+    assert snapshot is not None
+    assert len(calls) == 1
+    assert calls[0] is not None
+    assert calls[0].ndim == 2
+    perf = worker.performance()
+    assert "grayscale_latency_ms" in perf
+    assert "bit_match_latency_ms" in perf
+    assert "alignment_search_latency_ms" in perf
+    assert perf["grayscale_latency_ms"] is not None
+    assert perf["bit_match_latency_ms"] is not None
+

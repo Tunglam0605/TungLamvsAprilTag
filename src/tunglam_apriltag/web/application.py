@@ -1378,6 +1378,14 @@ class WebUiApplication:
                     "detector_latency_ms": camera.get("detector_latency_ms"),
                     "pipeline_latency_ms": camera.get("pipeline_latency_ms"),
                     "jpeg_latency_ms": camera.get("jpeg_latency_ms"),
+                    "geometry_verifier_latency_ms": camera.get(
+                        "geometry_verifier_latency_ms"
+                    ),
+                    "grayscale_latency_ms": camera.get("grayscale_latency_ms"),
+                    "bit_match_latency_ms": camera.get("bit_match_latency_ms"),
+                    "alignment_search_latency_ms": camera.get(
+                        "alignment_search_latency_ms"
+                    ),
                     "captured_frames": camera.get("captured_frames", 0),
                     "processed_frames": camera.get("processed_frames", 0),
                     "skipped_frames": camera.get("skipped_frames", 0),
