@@ -833,6 +833,32 @@ def test_incomplete_camera_quorum_preserves_confirmed_occupied_when_alternate_he
     assert held.reason == "retaining_occupied_during_incomplete_quorum"
 
 
+def test_multicamera_concurrent_thread_processing_skew_does_not_fault_slot() -> None:
+    """Slight timing skew between concurrent camera threads must not invalidate evidence."""
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        camera_evidence_max_age_s=1.0,
+    )
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    healthy = ("cam-a", "cam-b")
+    # cam-a finishes processing at t=10.050
+    engine.record(
+        SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 10.000, 10.050, 1, 50.0),
+        healthy_camera_ids=healthy,
+    )
+    # cam-b finishes processing at t=10.040 (10ms earlier than cam-a's finished time)
+    state = engine.record(
+        SlotObservation("A01", 4, "cam-b", True, 80.0, 20.0, 10.000, 10.040, 1, 40.0),
+        healthy_camera_ids=healthy,
+    )
+    assert state.stable_state == "EMPTY"
+    assert "cam-a" in engine._evidence["A01"]  # noqa: SLF001
+    assert "cam-b" in engine._evidence["A01"]  # noqa: SLF001
+
+
+
 
 
 def test_view_evidence_reports_visible_camera_for_the_exact_slot() -> None:

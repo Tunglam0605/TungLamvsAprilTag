@@ -96,16 +96,22 @@ class SlotStateEngine:
                 buffered = self._evidence[slot.slot_id].get(camera_id)
                 if buffered is None:
                     continue
-                fusion_delta = observation.processed_at - buffered.processed_at
-                if (
-                    not buffered.is_trustworthy(self.policy.camera_evidence_max_age_s)
-                    or not math.isfinite(fusion_delta)
-                    or fusion_delta < 0
-                ):
+                if not buffered.is_trustworthy(self.policy.camera_evidence_max_age_s):
                     return self._invalidate_observation(
                         slot.slot_id,
                         camera_id,
                         now=observation.processed_at,
+                    )
+                fusion_delta = observation.processed_at - buffered.processed_at
+                if (
+                    not math.isfinite(fusion_delta)
+                    or fusion_delta < -self.policy.camera_evidence_max_age_s + 1e-6
+                ):
+                    self._evidence[slot.slot_id].pop(camera_id, None)
+                    return self._current_or_snapshot(
+                        slot.slot_id,
+                        observation.processed_at,
+                        relevant,
                     )
 
             evidence = self._fresh_evidence(slot.slot_id, relevant, observation.processed_at)
@@ -337,7 +343,7 @@ class SlotStateEngine:
             if (
                 not item.is_trustworthy(self.policy.camera_evidence_max_age_s)
                 or not math.isfinite(delta)
-                or delta < 0
+                or delta < -self.policy.camera_evidence_max_age_s + 1e-6
                 or delta > self.policy.camera_evidence_max_age_s
             ):
                 self._evidence[slot_id].pop(camera_id, None)
