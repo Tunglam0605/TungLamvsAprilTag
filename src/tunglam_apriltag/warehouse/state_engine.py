@@ -220,6 +220,18 @@ class SlotStateEngine:
                 )
                 self._states[slot_id] = current
                 return current
+            if (
+                relevant
+                and slot_id in self._states
+                and self._states[slot_id].stable_state == "OCCUPIED"
+            ):
+                current = self._fsms[slot_id].snapshot(
+                    "retaining_occupied_during_incomplete_quorum",
+                    now,
+                    relevant,
+                )
+                self._states[slot_id] = current
+                return current
             current = self._fsms[slot_id].apply(
                 (), healthy_camera_ids=(), now=now
             )

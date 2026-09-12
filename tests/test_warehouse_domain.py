@@ -805,6 +805,36 @@ def test_incomplete_camera_quorum_preserves_fresh_visible_alternate_evidence() -
     assert held.reason == "alternate_camera_visible"
 
 
+def test_incomplete_camera_quorum_preserves_confirmed_occupied_when_alternate_healthy() -> None:
+    """An OCCUPIED slot must not flap to FAULT when a secondary camera reconnects."""
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        camera_evidence_max_age_s=1.0,
+    )
+    engine = SlotStateEngine(
+        _two_camera_registry(), policy, initial_states={"A01": "OCCUPIED"}
+    )
+    missing = lambda camera, seq, now: SlotObservation(  # noqa: E731
+        "A01", 4, camera, False, None, None, now, now, seq, 0.0
+    )
+    # Both cameras observe missing tag; slot confirms OCCUPIED
+    state = engine.record(missing("cam-a", 1, 1.0), healthy_camera_ids=("cam-a", "cam-b"))
+    state = engine.record(missing("cam-b", 1, 1.0), healthy_camera_ids=("cam-a", "cam-b"))
+    assert state.stable_state == "OCCUPIED"
+
+    # cam-b reconnects (healthy_camera_ids is only ("cam-a",))
+    # cam-a is healthy and continues observing missing tag
+    held = engine.incomplete_camera_quorum(
+        "A01", now=1.2, healthy_camera_ids=("cam-a",)
+    )
+    assert held.stable_state == "OCCUPIED"
+    assert held.reason == "retaining_occupied_during_incomplete_quorum"
+
+
+
+
 def test_view_evidence_reports_visible_camera_for_the_exact_slot() -> None:
     """The UI needs a per-slot answer, not merely a global camera health flag."""
     policy = OccupancyPolicy(
