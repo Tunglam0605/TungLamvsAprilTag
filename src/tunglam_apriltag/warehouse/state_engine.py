@@ -97,10 +97,11 @@ class SlotStateEngine:
                 if buffered is None:
                     continue
                 if not buffered.is_trustworthy(self.policy.camera_evidence_max_age_s):
-                    return self._invalidate_observation(
+                    self._evidence[slot.slot_id].pop(camera_id, None)
+                    return self._current_or_snapshot(
                         slot.slot_id,
-                        camera_id,
-                        now=observation.processed_at,
+                        observation.processed_at,
+                        relevant,
                     )
                 fusion_delta = observation.processed_at - buffered.processed_at
                 if (
@@ -226,16 +227,20 @@ class SlotStateEngine:
                 )
                 self._states[slot_id] = current
                 return current
-            if (
-                relevant
-                and slot_id in self._states
-                and self._states[slot_id].stable_state == "OCCUPIED"
-            ):
-                current = self._fsms[slot_id].snapshot(
-                    "retaining_occupied_during_incomplete_quorum",
-                    now,
-                    relevant,
-                )
+            if relevant:
+                fsm = self._fsms[slot_id]
+                previous = self._states.get(slot_id)
+                if (
+                    (previous is not None and previous.stable_state == "OCCUPIED")
+                    or fsm._was_occupied_before_fault
+                    or fsm._has_confirmed_occupancy
+                ):
+                    reason = "retaining_occupied_during_incomplete_quorum"
+                elif previous is not None and previous.stable_state == "EMPTY":
+                    reason = "retaining_empty_during_incomplete_quorum"
+                else:
+                    reason = "incomplete_camera_quorum"
+                current = fsm.snapshot(reason, now, relevant)
                 self._states[slot_id] = current
                 return current
             current = self._fsms[slot_id].apply(

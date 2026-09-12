@@ -1082,3 +1082,70 @@ def test_invalid_observation_removes_previous_positive_and_negative_evidence() -
     )
     assert "cam-a" not in negative._evidence["A01"]  # noqa: SLF001
     assert not any(identity[0] == "cam-a" for identity in negative._applied_evidence_ids["A01"])  # noqa: SLF001
+
+
+def test_incomplete_camera_quorum_retains_empty_when_other_camera_healthy() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        occupied_confirm_s=1.0,
+    )
+    healthy = ("cam-a", "cam-b")
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    engine.record(
+        SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 1.0, 1.0, 1, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    assert engine.state("A01").stable_state == "EMPTY"
+
+    retained = engine.incomplete_camera_quorum(
+        "A01", healthy_camera_ids=("cam-a",), now=1.5
+    )
+    assert retained.stable_state == "EMPTY"
+    assert retained.reason == "alternate_camera_visible"
+
+
+def test_incomplete_camera_quorum_retains_occupied_when_other_camera_healthy() -> None:
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        occupied_confirm_s=0.5,
+    )
+    healthy = ("cam-a", "cam-b")
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    # 1. Confirm EMPTY first
+    engine.record(
+        SlotObservation("A01", 4, "cam-a", True, 80.0, 20.0, 1.0, 1.0, 1, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    assert engine.state("A01").stable_state == "EMPTY"
+
+    # 2. Tag missing on both cameras past occupied_confirm_s
+    engine.record(
+        SlotObservation("A01", 4, "cam-a", False, None, None, 2.0, 2.0, 2, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    engine.record(
+        SlotObservation("A01", 4, "cam-b", False, None, None, 2.0, 2.0, 2, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    engine.record(
+        SlotObservation("A01", 4, "cam-a", False, None, None, 3.0, 3.0, 3, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    engine.record(
+        SlotObservation("A01", 4, "cam-b", False, None, None, 3.0, 3.0, 3, 0.0),
+        healthy_camera_ids=healthy,
+    )
+    assert engine.state("A01").stable_state == "OCCUPIED"
+
+    # 3. One camera drops (reconnecting), quorum becomes incomplete
+    retained = engine.incomplete_camera_quorum(
+        "A01", healthy_camera_ids=("cam-a",), now=3.5
+    )
+    assert retained.stable_state == "OCCUPIED"
+    assert retained.reason == "retaining_occupied_during_incomplete_quorum"
+
+
