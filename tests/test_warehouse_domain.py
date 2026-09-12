@@ -666,6 +666,54 @@ def test_camera_fault_returns_slot_transition() -> None:
     assert engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=3.0) == ()
 
 
+def test_unhealthy_camera_does_not_fault_slot_with_another_healthy_view() -> None:
+    """A transient failure must not erase independent, proven camera coverage."""
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    visible_from_b = SlotObservation(
+        "A01", 4, "cam-b", True, 80.0, 20.0, 1.0, 1.0, 1, 0.0
+    )
+    assert engine.record(
+        visible_from_b,
+        healthy_camera_ids=("cam-a", "cam-b"),
+    ).stable_state == "EMPTY"
+
+    transitions = engine.camera_unhealthy(
+        "cam-a",
+        healthy_camera_ids=("cam-b",),
+        now=1.1,
+    )
+
+    assert transitions == ()
+    assert engine.state("A01").stable_state == "EMPTY"
+
+
+def test_unhealthy_camera_faults_slot_without_remaining_healthy_view() -> None:
+    """No surviving trusted view remains fail-safe and never implies occupancy."""
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    visible_from_a = SlotObservation(
+        "A01", 4, "cam-a", True, 80.0, 20.0, 1.0, 1.0, 1, 0.0
+    )
+    assert engine.record(
+        visible_from_a,
+        healthy_camera_ids=("cam-a",),
+    ).stable_state == "EMPTY"
+
+    transitions = engine.camera_unhealthy("cam-a", healthy_camera_ids=(), now=1.1)
+
+    assert transitions[-1].current.stable_state == "FAULT"
+    assert transitions[-1].current.stable_state != "OCCUPIED"
+
+
 def test_geometry_invalid_view_becomes_fault_never_occupied() -> None:
     policy = OccupancyPolicy(
         empty_confirm_frames=1,
@@ -719,7 +767,8 @@ def test_reconnected_camera_sequence_can_restore_visible_tag() -> None:
     first = engine.record(visible("cam-vp", 50, 0.0), healthy_camera_ids=("cam-a", "cam-vp"))
     assert first.stable_state == "EMPTY"
     unhealthy = engine.camera_unhealthy("cam-vp", healthy_camera_ids=("cam-a",), now=0.1)
-    assert unhealthy[-1].current.stable_state == "FAULT"
+    assert unhealthy == ()
+    assert engine.state("A01").stable_state == "EMPTY"
     assert engine.incomplete_camera_quorum("A01", now=1.0).stable_state == "FAULT"
     assert engine.incomplete_camera_quorum("A01", now=2.1).stable_state == "FAULT"
 

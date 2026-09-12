@@ -2015,17 +2015,19 @@ class WebUiApplication:
                 return
             with self._warehouse_runtime_lock:
                 runtime = self._warehouse_runtime
-            eligible_slots = frozenset(
-                slot.slot_id
-                for slot, view in runtime.registry.views_for_camera(camera_id)
-                if self._view_is_proven(slot, view)
-            )
-            runtime.engine.camera_unhealthy(
-                camera_id,
-                healthy_camera_ids=healthy,
-                now=occurred_at,
-                eligible_slot_ids=eligible_slots,
-            )
+            for slot, view in runtime.registry.views_for_camera(camera_id):
+                if not self._view_is_proven(slot, view):
+                    continue
+                # Qualification belongs to a camera/slot view, not to the
+                # camera globally.  An online camera that has never proved it
+                # can see this tag must not keep the slot out of FAULT.
+                eligible_healthy = self._eligible_healthy_cameras(slot, healthy)
+                runtime.engine.camera_unhealthy(
+                    camera_id,
+                    healthy_camera_ids=eligible_healthy,
+                    now=occurred_at,
+                    eligible_slot_ids=frozenset((slot.slot_id,)),
+                )
         self.notify_status_subscribers()
 
     def _record_qualification_capture(self, sample: object) -> None:

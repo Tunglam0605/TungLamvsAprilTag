@@ -171,10 +171,18 @@ class SlotStateEngine:
                     if identity[0] != camera_id
                 }
                 previous = self._states.get(slot.slot_id)
-                current = self._fsms[slot.slot_id].apply(
-                    (), healthy_camera_ids=(), now=current_time
+                relevant = tuple(
+                    view.camera_id
+                    for view in slot.views
+                    if view.camera_id in healthy_camera_ids and view.camera_id != camera_id
                 )
-                self._states[slot.slot_id] = current
+                if relevant:
+                    current = self._current_or_snapshot(slot.slot_id, current_time, relevant)
+                else:
+                    current = self._fsms[slot.slot_id].apply(
+                        (), healthy_camera_ids=(), now=current_time
+                    )
+                    self._states[slot.slot_id] = current
                 if previous is None or previous.stable_state != current.stable_state:
                     transitions.append(SlotTransition(previous, current))
         return tuple(transitions)
