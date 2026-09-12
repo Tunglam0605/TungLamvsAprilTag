@@ -70,6 +70,9 @@ export class CameraDetail {
     this.debugData = null;
     this.debugLoading = false;
     this.debugRequestId = 0;
+    this.debugRefreshIntervalMs = 1000;
+    this.nextDebugRefreshAt = 0;
+    this.debugRefreshTimer = null;
     this.debugEnabled = false;
     this.drawDetections = false;
     this.preferenceSaveChain = Promise.resolve();
@@ -203,7 +206,7 @@ export class CameraDetail {
     if (!isCreating) {
       this.renderPreview();
       this.renderDebug();
-      this.refreshDebug();
+      this.scheduleDebugRefresh({immediate: true});
     }
     else {
       this.previewPanel.classList.remove("is-online");
@@ -221,11 +224,17 @@ export class CameraDetail {
       this.relocationHistoryCache.clear();
     }
     if (!this.showingDraft) this.renderPreview();
-    this.refreshDebug();
+    this.scheduleDebugRefresh();
   }
 
   suspendPreview() {
     this.streams.suspend(this.preview);
+  }
+
+  clearScheduledDebugRefresh() {
+    if (this.debugRefreshTimer !== null) window.clearTimeout(this.debugRefreshTimer);
+    this.debugRefreshTimer = null;
+    this.nextDebugRefreshAt = 0;
   }
 
   requestContext(cameraId = this.cameraId) {
@@ -244,6 +253,7 @@ export class CameraDetail {
   deactivate() {
     this.lifecycleEpoch += 1;
     this.debugRequestId += 1;
+    this.clearScheduledDebugRefresh();
     this.mode = "idle";
     this.scanning = false;
     this.debugLoading = false;
@@ -257,6 +267,7 @@ export class CameraDetail {
   clearPrivateState() {
     this.lifecycleEpoch += 1;
     this.suspendPreview();
+    this.clearScheduledDebugRefresh();
     this.cleanupSelection();
     this.debugRequestId += 1;
     this.cameraId = null;
@@ -327,7 +338,9 @@ export class CameraDetail {
     if (this.debugEnabled) {
       this.debugData = null;
       this.renderDebug();
-      this.refreshDebug();
+      this.scheduleDebugRefresh({immediate: true});
+    } else {
+      this.clearScheduledDebugRefresh();
     }
     this.persistDisplayPreferences();
   }
@@ -365,6 +378,18 @@ export class CameraDetail {
   renderDetectionOverlay() {
     const frame = this.preview.querySelector(".camera-frame");
     renderDetectionOverlay(frame, this.drawDetections ? this.debugData : null);
+  }
+
+  scheduleDebugRefresh({immediate = false} = {}) {
+    if (!this.cameraId || this.debugPanel.hidden) return;
+    if (this.debugRefreshTimer !== null) return;
+    const now = Date.now();
+    const delay = immediate ? 0 : Math.max(0, this.nextDebugRefreshAt - now);
+    this.debugRefreshTimer = window.setTimeout(() => {
+      this.debugRefreshTimer = null;
+      this.nextDebugRefreshAt = Date.now() + this.debugRefreshIntervalMs;
+      this.refreshDebug();
+    }, delay);
   }
 
   async refreshDebug() {

@@ -451,6 +451,19 @@ def test_camera_debug_preferences_are_server_owned() -> None:
     assert "camera.draw_detections ? camera.overlay : null" in streams
 
 
+def test_camera_debug_refresh_is_throttled_outside_the_frame_event_path() -> None:
+    """SSE camera updates must not turn the debug API into a request storm."""
+    detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+
+    assert "scheduleDebugRefresh" in detail
+    assert "debugRefreshIntervalMs" in detail
+    update_runtime = detail.split("  updateRuntime() {", 1)[1].split(
+        "  suspendPreview()", 1
+    )[0]
+    assert "this.scheduleDebugRefresh()" in update_runtime
+    assert "this.refreshDebug();" not in update_runtime
+
+
 def test_slot_camera_assignments_are_many_to_many_and_visible_on_overview() -> None:
     camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
     roi_assignments = (ASSET_ROOT / "roi-assignments.js").read_text(encoding="utf-8")

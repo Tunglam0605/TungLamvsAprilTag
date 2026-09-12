@@ -187,16 +187,39 @@ class SlotStateEngine:
                     transitions.append(SlotTransition(previous, current))
         return tuple(transitions)
 
-    def incomplete_camera_quorum(self, slot_id: str, *, now: float) -> SlotState:
-        """Hold FAULT while any required camera is unavailable.
+    def incomplete_camera_quorum(
+        self,
+        slot_id: str,
+        *,
+        now: float,
+        healthy_camera_ids: tuple[str, ...] = (),
+    ) -> SlotState:
+        """Fail safe only when no healthy view still has fresh positive evidence.
 
-        A negative frame from a surviving camera cannot prove occupancy when
-        another configured view has disconnected. Positive evidence is still
-        accepted through :meth:`record` and may safely recover the slot to
-        EMPTY.
+        A negative frame cannot prove occupancy while another required view is
+        unavailable.  It must also not discard a fresh, positive observation
+        from a proven healthy alternate camera: doing so produces a visible
+        FAULT flash even though that camera continues to see this exact tag.
         """
         with self._lock:
             self._last_applied_signatures.pop(slot_id, None)
+            slot = self.registry.by_id(slot_id)
+            relevant = tuple(
+                view.camera_id
+                for view in slot.views
+                if view.camera_id in healthy_camera_ids
+            )
+            visible = self._visible_evidence(
+                self._fresh_evidence(slot_id, relevant, now)
+            )
+            if visible:
+                current = self._fsms[slot_id].snapshot(
+                    "alternate_camera_visible",
+                    now,
+                    tuple(item.camera_id for item in visible),
+                )
+                self._states[slot_id] = current
+                return current
             current = self._fsms[slot_id].apply(
                 (), healthy_camera_ids=(), now=now
             )
@@ -262,6 +285,20 @@ class SlotStateEngine:
                 if state is not None:
                     states.append(state)
             return tuple(states)
+
+    def view_evidence(self, slot_id: str, *, now: float) -> dict[str, SlotObservation]:
+        """Return fresh, per-camera evidence for one physical slot.
+
+        This is diagnostics only.  It never creates a vote or changes the FSM,
+        so a WebUI refresh cannot affect the warehouse decision.
+        """
+        with self._lock:
+            slot = self.registry.by_id(slot_id)
+            camera_ids = tuple(view.camera_id for view in slot.views)
+            return {
+                observation.camera_id: observation
+                for observation in self._fresh_evidence(slot_id, camera_ids, now)
+            }
 
     def _current_or_snapshot(
         self, slot_id: str, now: float, healthy_camera_ids: tuple[str, ...]

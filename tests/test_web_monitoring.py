@@ -2928,6 +2928,65 @@ class TestWebUi:
         finally:
             application.close()
 
+    def test_slot_detail_exposes_per_camera_observation_health(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        """Operators must see which assigned camera can actually prove one slot."""
+        config_path = tmp_path / "monitoring.toml"
+        mapping = {
+            "schema_version": 2,
+            "warehouse": {"rows": 1, "columns": 1, "start_tag_id": 4},
+            "cameras": [
+                {**_camera_payload("gate-a"), "enabled": True},
+                {**_camera_payload("gate-b"), "enabled": True},
+            ],
+            "slots": [
+                {
+                    "id": "A01",
+                    "row": 1,
+                    "column": 1,
+                    "tag_id": 4,
+                    "views": [{"camera_id": "gate-a"}, {"camera_id": "gate-b"}],
+                }
+            ],
+        }
+        save_monitoring_config(config_path, monitoring_config_from_mapping(mapping))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        try:
+            monkeypatch.setattr(
+                application.manager,
+                "status",
+                lambda: [
+                    {"id": "gate-a", "label": "Gate A", "state": "online"},
+                    {
+                        "id": "gate-b",
+                        "label": "Gate B",
+                        "state": "reconnecting",
+                        "error": "stream ended",
+                    },
+                ],
+            )
+
+            detail = application.slot("A01")
+
+            assert detail is not None
+            assert detail["camera_views"] == [
+                {
+                    "camera_id": "gate-a",
+                    "label": "Gate A",
+                    "status": "UNVERIFIED",
+                    "reason": "view_not_yet_proven",
+                },
+                {
+                    "camera_id": "gate-b",
+                    "label": "Gate B",
+                    "status": "UNAVAILABLE",
+                    "reason": "reconnecting",
+                },
+            ]
+        finally:
+            application.close()
+
     def test_metrics_excludes_camera_source(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:

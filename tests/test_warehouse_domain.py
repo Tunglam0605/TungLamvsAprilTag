@@ -777,6 +777,54 @@ def test_reconnected_camera_sequence_can_restore_visible_tag() -> None:
     assert recovered.stable_state == "EMPTY"
 
 
+def test_incomplete_camera_quorum_preserves_fresh_visible_alternate_evidence() -> None:
+    """A slow/disconnected view must not fault an EMPTY slot another view sees."""
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        camera_evidence_max_age_s=1.0,
+    )
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    visible_from_a = SlotObservation(
+        "A01", 4, "cam-a", True, 80.0, 20.0, 10.0, 10.0, 1, 0.0
+    )
+
+    assert engine.record(
+        visible_from_a, healthy_camera_ids=("cam-a", "cam-b")
+    ).stable_state == "EMPTY"
+
+    # cam-b has become unavailable, but cam-a still has fresh positive
+    # evidence for this exact slot.  The slot must retain EMPTY rather than
+    # flashing FAULT while the unavailable camera reconnects.
+    held = engine.incomplete_camera_quorum(
+        "A01", now=10.2, healthy_camera_ids=("cam-a",)
+    )
+
+    assert held.stable_state == "EMPTY"
+    assert held.reason == "alternate_camera_visible"
+
+
+def test_view_evidence_reports_visible_camera_for_the_exact_slot() -> None:
+    """The UI needs a per-slot answer, not merely a global camera health flag."""
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+        camera_evidence_max_age_s=1.0,
+    )
+    engine = SlotStateEngine(_two_camera_registry(), policy)
+    visible_from_a = SlotObservation(
+        "A01", 4, "cam-a", True, 80.0, 20.0, 10.0, 10.0, 1, 0.0
+    )
+    engine.record(visible_from_a, healthy_camera_ids=("cam-a", "cam-b"))
+
+    evidence = engine.view_evidence("A01", now=10.2)
+
+    assert tuple(evidence) == ("cam-a",)
+    assert evidence["cam-a"].visible is True
+
+
 @pytest.mark.parametrize(
     ("captured_at", "processed_at", "frame_age_ms"),
     [
