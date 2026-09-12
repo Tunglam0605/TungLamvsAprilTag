@@ -2987,6 +2987,58 @@ class TestWebUi:
         finally:
             application.close()
 
+    def test_slot_detail_shows_current_missing_evidence_before_unverified_history(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        """A camera with a fresh negative vote must be visible as that vote in the UI."""
+        config_path = tmp_path / "monitoring.toml"
+        mapping = {
+            "schema_version": 2,
+            "warehouse": {"rows": 1, "columns": 1, "start_tag_id": 4},
+            "cameras": [{**_camera_payload("gate-a"), "enabled": True}],
+            "slots": [
+                {
+                    "id": "A01",
+                    "row": 1,
+                    "column": 1,
+                    "tag_id": 4,
+                    "views": [{"camera_id": "gate-a"}],
+                }
+            ],
+        }
+        save_monitoring_config(config_path, monitoring_config_from_mapping(mapping))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        try:
+            monkeypatch.setattr(
+                application.manager,
+                "status",
+                lambda: [{"id": "gate-a", "label": "Gate A", "state": "online"}],
+            )
+            observed_at = time.monotonic()
+            application.slot_engine.record(
+                SlotObservation(
+                    "A01",
+                    4,
+                    "gate-a",
+                    False,
+                    None,
+                    None,
+                    observed_at,
+                    observed_at,
+                    1,
+                    0.0,
+                ),
+                healthy_camera_ids=("gate-a",),
+            )
+
+            detail = application.slot("A01")
+
+            assert detail is not None
+            assert detail["camera_views"][0]["status"] == "MISSING"
+            assert detail["camera_views"][0]["reason"] == "tag_missing"
+        finally:
+            application.close()
+
     def test_metrics_excludes_camera_source(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:

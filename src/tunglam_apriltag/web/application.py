@@ -2144,14 +2144,14 @@ class WebUiApplication:
             runtime_state = str(camera.get("state") or "unavailable").lower()
             if runtime_state != "online":
                 status, reason = "UNAVAILABLE", runtime_state
+            elif camera_id in evidence and evidence[camera_id].visible:
+                status, reason = "VISIBLE", "tag_visible"
+            elif camera_id in evidence:
+                status, reason = "MISSING", "tag_missing"
             elif (camera_id, getattr(slot, "slot_id")) not in seen_views:
                 status, reason = "UNVERIFIED", "view_not_yet_proven"
-            elif camera_id not in evidence:
-                status, reason = "STALE", "evidence_expired"
-            elif evidence[camera_id].visible:
-                status, reason = "VISIBLE", "tag_visible"
             else:
-                status, reason = "MISSING", "tag_missing"
+                status, reason = "STALE", "evidence_expired"
             result.append(
                 {
                     "camera_id": camera_id,
