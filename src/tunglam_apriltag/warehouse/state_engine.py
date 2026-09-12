@@ -393,7 +393,10 @@ class SlotStateEngine:
         }
         already_untrustworthy = camera_id in self._untrustworthy_views[slot_id]
         self._untrustworthy_views[slot_id].add(camera_id)
-        if already_untrustworthy:
+        previous = self._states.get(slot_id)
+        if already_untrustworthy or (
+            previous is not None and previous.stable_state in {"OCCUPIED", "EMPTY"}
+        ):
             return self._current_or_snapshot(slot_id, safe_now, ())
         current = self._fsms[slot_id].apply((), healthy_camera_ids=(), now=safe_now)
         self._states[slot_id] = current
