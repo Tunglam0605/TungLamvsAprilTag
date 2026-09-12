@@ -1668,6 +1668,7 @@ class WebUiApplication:
                 runtime.engine.incomplete_camera_quorum(
                     slot.slot_id,
                     now=processed_at,
+                    healthy_camera_ids=eligible_healthy,
                 )
                 continue
             self._record_slot_observation(

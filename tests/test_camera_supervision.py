@@ -543,6 +543,18 @@ def test_processing_watchdog_detects_stale_or_dead_processing() -> None:
         )
         == "processing_stale"
     )
+    assert (
+        runtime_state(
+            "online",
+            97.0,
+            stale_after_s=5.0,
+            last_processed_frame_at=97.0,
+            processing_stale_after_s=3.0,
+            processing_thread_alive=True,
+            now=100.5,
+        )
+        == "online"
+    )
 
 
 def test_frame_health_reset_discards_previous_connection_fingerprint() -> None:

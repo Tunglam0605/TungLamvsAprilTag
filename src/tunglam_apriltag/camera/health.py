@@ -69,17 +69,17 @@ def runtime_state(
     current_time = time.time() if now is None else now
     if last_frame_at is None or current_time - last_frame_at > stale_after_s:
         return "stale"
-    if (
-        not processing_thread_alive
-        or (
-            processing_stale_after_s > 0.0
-            and (
-                last_processed_frame_at is None
-                or current_time - last_processed_frame_at > processing_stale_after_s
-            )
-        )
-    ):
+    if not processing_thread_alive:
         return "processing_stale"
+    if processing_stale_after_s > 0.0:
+        if last_processed_frame_at is None:
+            if current_time - last_frame_at > processing_stale_after_s:
+                return "processing_stale"
+        elif (
+            last_frame_at > last_processed_frame_at
+            and current_time - last_processed_frame_at > processing_stale_after_s
+        ):
+            return "processing_stale"
     if (
         frozen_after_s > 0.0
         and last_content_change_at is not None
