@@ -293,6 +293,46 @@ export class WarehouseView {
       this.showUnconfigured(this.overviewGrid);
       return;
     }
+    const existingTable = this.overviewGrid.querySelector(".warehouse-status-table");
+    if (
+      existingTable
+      && existingTable.tBodies[0]?.rows.length === warehouseStatus.rows
+      && existingTable.tHead?.rows[0]?.cells.length === warehouseStatus.columns + 1
+    ) {
+      const rows = existingTable.tBodies[0].rows;
+      warehouseStatus.matrix.forEach((states, rowIndex) => {
+        const row = rows[rowIndex];
+        if (!row) return;
+        states.forEach((state, columnIndex) => {
+          const cell = row.cells[columnIndex + 1];
+          if (!cell) return;
+          const targetClass = this.stateClass(state);
+          if (cell.className !== targetClass) {
+            cell.className = targetClass;
+          }
+          const content = cell.querySelector(".warehouse-state-content");
+          if (content) {
+            const label = content.querySelector(".warehouse-state-label");
+            const newLabel = this.stateLabel(state);
+            if (label && label.textContent !== newLabel) {
+              label.textContent = newLabel;
+            }
+            this.updateEmptyDuration(
+              content,
+              state,
+              warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
+            );
+          } else {
+            this.renderStateContent(
+              cell,
+              state,
+              warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
+            );
+          }
+        });
+      });
+      return;
+    }
     const table = document.createElement("table");
     table.className = "warehouse-status-table";
     const head = table.createTHead().insertRow();
@@ -402,7 +442,8 @@ export class WarehouseView {
         Number(selected.dataset.column) - 1
       ] || "UNKNOWN";
       if (this.lastSelectedRuntimeState && this.lastSelectedRuntimeState !== state) {
-        window.setTimeout(() => this.loadSlotHistory(), 250);
+        window.clearTimeout(this._historyReloadTimer);
+        this._historyReloadTimer = window.setTimeout(() => this.loadSlotHistory(), 500);
       }
       this.lastSelectedRuntimeState = state;
     }

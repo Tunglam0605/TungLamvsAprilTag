@@ -1149,3 +1149,29 @@ def test_incomplete_camera_quorum_retains_occupied_when_other_camera_healthy() -
     assert retained.reason == "retaining_occupied_during_incomplete_quorum"
 
 
+def test_camera_unhealthy_retains_stable_state_when_eligible_slot_provided() -> None:
+    """When temporary camera disconnect occurs in production,
+    retain stable EMPTY/OCCUPIED without faulting.
+    """
+    policy = OccupancyPolicy(
+        empty_confirm_frames=1,
+        occupied_confirm_s=1.0,
+        minimum_visible_votes=1,
+        visible_window_frames=1,
+    )
+    engine = SlotStateEngine(_registry(), policy)
+    engine.record(_observation(True, 1.0), healthy_camera_ids=("cam-a",))
+    assert engine.state("A01").stable_state == "EMPTY"
+
+    transitions = engine.camera_unhealthy(
+        "cam-a",
+        healthy_camera_ids=(),
+        now=2.0,
+        eligible_slot_ids=frozenset(["A01"]),
+    )
+    assert transitions == ()
+    assert engine.state("A01").stable_state == "EMPTY"
+    assert engine.state("A01").reason == "retaining_empty_during_camera_offline"
+
+
+

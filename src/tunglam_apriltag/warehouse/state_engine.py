@@ -185,6 +185,18 @@ class SlotStateEngine:
                 )
                 if relevant:
                     current = self._current_or_snapshot(slot.slot_id, current_time, relevant)
+                elif (
+                    eligible_slot_ids is not None
+                    and previous is not None
+                    and previous.stable_state in {"OCCUPIED", "EMPTY"}
+                ):
+                    reason = (
+                        "retaining_occupied_during_camera_offline"
+                        if previous.stable_state == "OCCUPIED"
+                        else "retaining_empty_during_camera_offline"
+                    )
+                    current = self._fsms[slot.slot_id].snapshot(reason, current_time, ())
+                    self._states[slot.slot_id] = current
                 else:
                     current = self._fsms[slot.slot_id].apply(
                         (), healthy_camera_ids=(), now=current_time
@@ -192,6 +204,7 @@ class SlotStateEngine:
                     self._states[slot.slot_id] = current
                 if previous is None or previous.stable_state != current.stable_state:
                     transitions.append(SlotTransition(previous, current))
+
         return tuple(transitions)
 
     def incomplete_camera_quorum(
