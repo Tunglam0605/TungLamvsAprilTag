@@ -29,7 +29,7 @@ class OccupancyPolicy:
     minimum_visible_votes: int = 3
     recovery_confirm_frames: int = 2
     minimum_decision_margin: float = 35.0
-    camera_evidence_max_age_s: float = 1.0
+    camera_evidence_max_age_s: float = 1.5
 
 
 @dataclasses.dataclass(frozen=True)
