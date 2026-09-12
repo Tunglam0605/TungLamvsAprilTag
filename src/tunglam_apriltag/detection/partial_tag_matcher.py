@@ -237,9 +237,14 @@ class PartialTagMatcher:
             self._consecutive_missing_frames += 1
             if self._consecutive_missing_frames == 1:
                 alignment_searched = True
+            elif evaluation.contrast_quality < 0.35:
+                alignment_searched = False
+            elif self._consecutive_missing_frames < 20:
+                alignment_searched = self._frames_since_alignment_search >= 6
+            elif self._consecutive_missing_frames < 60:
+                alignment_searched = self._frames_since_alignment_search >= 12
             else:
-                missing_interval = 6 if self._consecutive_missing_frames < 20 else 12
-                alignment_searched = self._frames_since_alignment_search >= missing_interval
+                alignment_searched = self._frames_since_alignment_search >= 60
 
         if alignment_searched:
             alignment_searched = True
