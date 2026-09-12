@@ -324,6 +324,7 @@ export class WarehouseView {
           rowIndex + 1,
           columnIndex + 1,
           warehouseStatus.view_health?.[rowIndex]?.[columnIndex] || [],
+          state,
         );
         cell.tabIndex = 0;
         cell.role = "button";
@@ -339,7 +340,7 @@ export class WarehouseView {
     this.overviewGrid.replaceChildren(table, this.slotDetail);
   }
 
-  renderCameraAssignments(cell, row, column, cameraHealth = []) {
+  renderCameraAssignments(cell, row, column, cameraHealth = [], slotState = "UNKNOWN") {
     const config = this.getConfig();
     const slot = (config.slots || []).find(item => item.row === row && item.column === column);
     const cameraLabels = new Map(
@@ -358,11 +359,11 @@ export class WarehouseView {
       cameraIds.forEach(cameraId => {
         const health = healthByCamera.get(cameraId);
         const badge = document.createElement("span");
-        badge.className = `slot-camera-badge ${this.cameraHealthClass(health?.status)}`;
+        badge.className = `slot-camera-badge ${this.cameraReportClass(health?.status, slotState)}`;
         badge.dataset.cameraId = cameraId;
         badge.textContent = cameraLabels.get(cameraId) || cameraId;
         badge.title = health
-          ? `${health.label || cameraId}: ${this.cameraHealthLabel(health.status)}`
+          ? `${health.label || cameraId}: ${this.cameraHealthLabel(health.status, slotState)}`
           : cameraId;
         assignments.append(badge);
       });
@@ -392,6 +393,7 @@ export class WarehouseView {
       this.updateCameraHealth(
         cell,
         warehouseStatus.view_health?.[row - 1]?.[column - 1] || [],
+        state,
       );
     });
     const selected = this.historySlot.selectedOptions[0];
@@ -619,7 +621,15 @@ export class WarehouseView {
     return `is-${String(status || "UNVERIFIED").toLowerCase()}`;
   }
 
-  cameraHealthLabel(status) {
+  cameraReportClass(status, slotState) {
+    if (slotState === "EMPTY" && status === "VISIBLE") return "is-confirms-empty";
+    if (slotState === "OCCUPIED" && status === "MISSING") return "is-confirms-occupied";
+    return this.cameraHealthClass(status);
+  }
+
+  cameraHealthLabel(status, slotState = "UNKNOWN") {
+    if (slotState === "EMPTY" && status === "VISIBLE") return this.text("slotCameraReportsEmpty");
+    if (slotState === "OCCUPIED" && status === "MISSING") return this.text("slotCameraReportsOccupied");
     return this.text({
       VISIBLE: "slotCameraVisible",
       MISSING: "slotCameraMissing",
@@ -630,13 +640,13 @@ export class WarehouseView {
     }[status] || "slotCameraUnverified");
   }
 
-  updateCameraHealth(cell, cameraHealth) {
+  updateCameraHealth(cell, cameraHealth, slotState = "UNKNOWN") {
     const byId = new Map(cameraHealth.map(item => [item.camera_id, item]));
     cell.querySelectorAll(".slot-camera-badge").forEach(badge => {
       const health = byId.get(badge.dataset.cameraId);
       if (!health) return;
-      badge.className = `slot-camera-badge ${this.cameraHealthClass(health.status)}`;
-      badge.title = `${health.label || health.camera_id}: ${this.cameraHealthLabel(health.status)}`;
+      badge.className = `slot-camera-badge ${this.cameraReportClass(health.status, slotState)}`;
+      badge.title = `${health.label || health.camera_id}: ${this.cameraHealthLabel(health.status, slotState)}`;
     });
   }
 

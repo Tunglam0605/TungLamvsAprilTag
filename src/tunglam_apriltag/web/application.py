@@ -599,6 +599,7 @@ class WebUiApplication:
                 "columns",
                 "matrix",
                 "state_age_s",
+                "view_health",
                 "summary",
             )
             if key in warehouse

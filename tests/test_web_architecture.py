@@ -464,6 +464,15 @@ def test_camera_debug_refresh_is_throttled_outside_the_frame_event_path() -> Non
     assert "this.refreshDebug();" not in update_runtime
 
 
+def test_warehouse_badges_highlight_only_the_camera_confirming_the_slot_state() -> None:
+    """A configured camera name is not the same thing as a current vote."""
+    warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+
+    assert "cameraReportClass(status, slotState)" in warehouse
+    assert 'slotState === "EMPTY" && status === "VISIBLE"' in warehouse
+    assert 'slotState === "OCCUPIED" && status === "MISSING"' in warehouse
+
+
 def test_slot_camera_assignments_are_many_to_many_and_visible_on_overview() -> None:
     camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
     roi_assignments = (ASSET_ROOT / "roi-assignments.js").read_text(encoding="utf-8")
