@@ -8,6 +8,9 @@ from typing import Any
 from tunglam_apriltag.detection.families import DEFAULT_TAG_FAMILY
 
 
+AUTO_ROI_FUSION_MAX_EXPANSION = 1.35
+
+
 @dataclasses.dataclass(frozen=True)
 class ROIRegion:
     """One normalised detector ROI (0..1 in each axis) inside the source frame."""
@@ -40,6 +43,67 @@ class ROIRegion:
 
 
 FULL_FRAME_ROI = ROIRegion(0.0, 0.0, 1.0, 1.0)
+
+
+def _roi_union(first: ROIRegion, second: ROIRegion) -> ROIRegion:
+    """Return the smallest normalized rectangle containing both ROIs."""
+    x0 = min(first.x, second.x)
+    y0 = min(first.y, second.y)
+    x1 = max(first.x + first.width, second.x + second.width)
+    y1 = max(first.y + first.height, second.y + second.height)
+    return ROIRegion(x0, y0, x1 - x0, y1 - y0)
+
+
+def _fuse_detector_rois(
+    rois: tuple[ROIRegion, ...],
+    *,
+    maximum_expansion: float = AUTO_ROI_FUSION_MAX_EXPANSION,
+) -> tuple[ROIRegion, ...]:
+    """Fuse nearby ROIs while bounding extra detector work.
+
+    The operation never rescales a frame or an ROI, so every AprilTag keeps the
+    same source pixels. Two regions are merged only when their bounding rectangle
+    is at most ``maximum_expansion`` times the sum of their current areas. This
+    removes repeated native detector invocations for dense slot layouts without
+    turning sparse layouts into an expensive full-frame scan.
+    """
+    if len(rois) <= 1:
+        return rois
+
+    pending = list(rois)
+    while len(pending) > 1:
+        best: tuple[float, float, int, int, ROIRegion] | None = None
+        for first_index in range(len(pending) - 1):
+            for second_index in range(first_index + 1, len(pending)):
+                first = pending[first_index]
+                second = pending[second_index]
+                merged = _roi_union(first, second)
+                current_area = first.area() + second.area()
+                expansion = merged.area() / current_area
+                if expansion > maximum_expansion:
+                    continue
+                candidate = (
+                    expansion,
+                    merged.area(),
+                    first_index,
+                    second_index,
+                    merged,
+                )
+                if best is None or candidate[:4] < best[:4]:
+                    best = candidate
+        if best is None:
+            break
+
+        _, _, first_index, second_index, merged = best
+        pending[first_index] = merged
+        del pending[second_index]
+
+    return tuple(
+        sorted(
+            pending,
+            key=lambda roi: (roi.y, roi.x, roi.height, roi.width),
+        )
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -91,13 +155,8 @@ class CameraConfig:
         """Public configuration name; supports older persisted field names."""
         return self.detector_initial_width
 
-    def detector_rois(self) -> tuple[ROIRegion, ...]:
-        """Return the effective detector ROIs; empty means full frame.
-
-        The legacy single-ROI fields (``roi_x/y/width/height``) remain
-        supported: when ``rois`` is empty and the legacy ROI is not the full
-        frame, it is used as the single detector region.
-        """
+    def configured_detector_rois(self) -> tuple[ROIRegion, ...]:
+        """Return ROIs exactly as configured, without performance fusion."""
         if self.rois:
             return self.rois
         if not (
@@ -109,12 +168,25 @@ class CameraConfig:
             return (ROIRegion(self.roi_x, self.roi_y, self.roi_width, self.roi_height),)
         return (FULL_FRAME_ROI,)
 
-    def detector_roi_area(self) -> float:
-        """Aggregate normalised work area covered by detector ROIs.
+    def detector_rois(self) -> tuple[ROIRegion, ...]:
+        """Return effective native-resolution detector regions.
 
-        Overlapping regions deliberately count more than once because the
-        detector processes each region independently.
+        In automatic AprilTag mode, nearby configured ROIs are fused to reduce
+        repeated detector calls. Fusion changes only the crop boundaries: source
+        resolution and tag pixels are preserved. Manual mode and bit-match keep
+        the exact configured regions for deterministic engineering behaviour.
         """
+        configured = self.configured_detector_rois()
+        if (
+            self.performance_mode == "auto"
+            and self.detector_mode == "apriltag"
+            and len(configured) > 1
+        ):
+            return _fuse_detector_rois(configured)
+        return configured
+
+    def detector_roi_area(self) -> float:
+        """Return aggregate normalized area actually processed by the detector."""
         return sum(roi.area() for roi in self.detector_rois())
 
     def detector_max_roi_width_ratio(self) -> float:
@@ -126,7 +198,7 @@ class CameraConfig:
         return max(roi.height for roi in self.detector_rois())
 
     def roi_bounds(self, frame_shape: tuple[int, ...]) -> tuple[int, int, int, int]:
-        """Return safe pixel bounds for this camera's normalised ROI."""
+        """Return safe pixel bounds for this camera's first effective ROI."""
         return self.detector_rois()[0].bounds(frame_shape)
 
 
