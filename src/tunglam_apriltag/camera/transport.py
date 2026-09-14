@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from collections.abc import Mapping
 
 from tunglam_apriltag.camera.models import CameraConfig
 
 RECOGNITION_TRANSPORT_ENV = "APRILTAG_RECOGNITION_TRANSPORT"
-# Warehouse occupancy benefits more from bounded latency than excessive frame
-# rate. Keep native/high-resolution spatial detail, but cap automatic RTSP at
-# 10 FPS so multiple cameras cannot build CPU/memory pressure.
+# Preserve the camera's native/high-resolution spatial detail in automatic mode,
+# but bound temporal load so several RTSP cameras cannot build processing lag.
+# Ten FPS is ample for warehouse occupancy while retaining every source pixel.
 AUTO_RTSP_FPS_LIMIT = 10
 
 
@@ -39,27 +40,29 @@ def recognition_transport_policy(
     platform: str | None = None,
     environment: Mapping[str, str] | None = None,
 ) -> RecognitionTransportPolicy:
-    """Use native-resolution GRAY8 for RTSP recognition whenever possible.
+    """Keep BGR24 as the production auto path; retain GRAY8 as an explicit experiment.
 
-    AprilTag and bit-match recognition both operate on luminance. GRAY8 keeps
-    every source pixel while cutting raw pipe/memory traffic to one third of
-    BGR24. Color is provided by the existing on-demand preview capture, so
-    recognition quality is unchanged and WebUI still receives color images.
-    ``platform`` remains accepted for API compatibility with existing tests.
+    Automatic recognition keeps the existing single native/high-resolution BGR24
+    capture so WebUI preview and recognition share one RTSP session and no spatial
+    detail is discarded. Explicit ``gray8`` remains available only on the proven
+    Linux RTSP bit-match path for controlled benchmarking. This pass therefore
+    reduces temporal load without changing image-quality or preview contracts.
     """
-    del platform
+    host_platform = sys.platform if platform is None else platform
     values = os.environ if environment is None else environment
     requested = values.get(RECOGNITION_TRANSPORT_ENV, "auto").strip().lower()
-    is_rtsp = isinstance(config.source, str) and config.source.lower().startswith("rtsp://")
-
     if requested not in {"auto", "bgr24", "gray8"}:
         return RecognitionTransportPolicy("bgr24", "invalid_override")
     if requested == "bgr24":
         return RecognitionTransportPolicy("bgr24", "explicit_fallback")
-    if requested == "gray8":
-        if not is_rtsp:
-            return RecognitionTransportPolicy("bgr24", "unsupported_pipeline")
-        return RecognitionTransportPolicy("gray8", "explicit_native_gray")
-    if is_rtsp:
-        return RecognitionTransportPolicy("gray8", "native_gray_auto")
-    return RecognitionTransportPolicy("bgr24", "shared_preview_auto")
+    if requested == "auto":
+        return RecognitionTransportPolicy("bgr24", "shared_preview_auto")
+    compatible = (
+        host_platform.startswith("linux")
+        and config.detector_mode == "bit_match"
+        and isinstance(config.source, str)
+        and config.source.lower().startswith("rtsp://")
+    )
+    if not compatible:
+        return RecognitionTransportPolicy("bgr24", "unsupported_pipeline")
+    return RecognitionTransportPolicy("gray8", "explicit_native_gray")
