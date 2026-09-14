@@ -7,7 +7,6 @@ from typing import Any
 
 from tunglam_apriltag.detection.families import DEFAULT_TAG_FAMILY
 
-
 AUTO_ROI_FUSION_MAX_EXPANSION = 1.35
 
 
