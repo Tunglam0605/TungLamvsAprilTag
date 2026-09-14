@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tunglam-apriltag"
-version = "0.9.1"
+version = "0.9.2rc1"
 description = "PC-based multi-camera AprilTag warehouse monitoring"
 readme = "README.md"
 license = { text = "MIT" }
