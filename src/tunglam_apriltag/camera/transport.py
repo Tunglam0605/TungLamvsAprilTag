@@ -10,11 +10,11 @@ from collections.abc import Mapping
 from tunglam_apriltag.camera.models import CameraConfig
 
 RECOGNITION_TRANSPORT_ENV = "APRILTAG_RECOGNITION_TRANSPORT"
-# The automatic mode must leave deterministic CPU/GPU headroom when several
-# high-resolution cameras are active.  Twenty frames per second is the
-# product-wide processing maximum; operators can use manual mode for a lower
-# engineering limit, never an uncontrolled native-rate feed.
-AUTO_RTSP_FPS_LIMIT = 20
+# Warehouse occupancy benefits more from low latency than from excessive frame
+# rate. Keep the native/high-resolution recognition image, but bound automatic
+# RTSP capture to 10 FPS so several cameras cannot build CPU/memory pressure.
+# Manual mode remains an explicit engineering override.
+AUTO_RTSP_FPS_LIMIT = 10
 
 
 @dataclasses.dataclass(frozen=True)
@@ -28,11 +28,10 @@ class RecognitionTransportPolicy:
 def capture_fps_limit(config: CameraConfig) -> int:
     """Return the capture ceiling without duplicating camera frames.
 
-    Automatic RTSP deployments retain the camera's high-resolution source but
-    bound the raw-frame feed to the product-wide 20 FPS processing maximum.
-    This avoids allowing several native-rate streams to exhaust the host and
-    age out occupancy evidence. Manual mode continues to honor the FPS
-    selected by the engineer exactly.
+    Automatic RTSP deployments retain the camera's native/high-resolution
+    spatial detail but bound the raw-frame feed to 10 FPS. This reduces memory
+    bandwidth and detector contention without sacrificing AprilTag pixel detail.
+    Manual mode continues to honor the FPS selected by the engineer exactly.
     """
     automatic_rtsp = (
         config.performance_mode == "auto"
@@ -51,7 +50,7 @@ def recognition_transport_policy(
     """Prefer one shared BGR24 capture; keep GRAY8 as an explicit experiment.
 
     A shared BGR24 source feeds recognition and WebUI preview without opening a
-    second RTSP session when an operator starts viewing.  Explicit ``gray8`` is
+    second RTSP session when an operator starts viewing. Explicit ``gray8`` is
     retained for headless/benchmark deployments and is rejected for unsupported
     sources or detector modes instead of silently changing their frame contract.
     """
