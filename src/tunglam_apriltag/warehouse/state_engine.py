@@ -57,7 +57,6 @@ class SlotStateEngine:
         self._incomplete_quorum_since: dict[str, float] = {}
         self._lock = threading.RLock()
 
-
     def record(
         self, observation: SlotObservation, *, healthy_camera_ids: tuple[str, ...]
     ) -> SlotState:
@@ -127,7 +126,7 @@ class SlotStateEngine:
             any_visible = self._visible_evidence(evidence)
             if new_visible:
                 # Seeing the expected tag is positive evidence from one healthy
-                # camera.  It must recover a slot without waiting for slower
+                # camera. It must recover a slot without waiting for slower
                 # cameras to produce a frame in the same freshness window.
                 fused = self._aggregate(new_visible)
             elif len(evidence) != len(relevant) or any_visible:
@@ -316,7 +315,7 @@ class SlotStateEngine:
     def view_evidence(self, slot_id: str, *, now: float) -> dict[str, SlotObservation]:
         """Return fresh, per-camera evidence for one physical slot.
 
-        This is diagnostics only.  It never creates a vote or changes the FSM,
+        This is diagnostics only. It never creates a vote or changes the FSM,
         so a WebUI refresh cannot affect the warehouse decision.
         """
         with self._lock:
@@ -367,7 +366,7 @@ class SlotStateEngine:
         *,
         now: float,
     ) -> SlotState:
-        """Remove malformed timing evidence and fail safe before the occupancy FSM."""
+        """Discard malformed timing evidence without flashing a confirmed slot FAULT."""
         safe_now = (
             float(now)
             if isinstance(now, (int, float))
@@ -384,7 +383,13 @@ class SlotStateEngine:
         }
         already_untrustworthy = camera_id in self._untrustworthy_views[slot_id]
         self._untrustworthy_views[slot_id].add(camera_id)
-        if already_untrustworthy:
+        previous = self._states.get(slot_id)
+        if already_untrustworthy or (
+            previous is not None and previous.stable_state in {"OCCUPIED", "EMPTY"}
+        ):
+            # Timing jitter is view evidence degradation, not proof that every
+            # camera assigned to this slot is unavailable. The camera supervisor
+            # remains responsible for declaring a sustained camera outage.
             return self._current_or_snapshot(slot_id, safe_now, ())
         current = self._fsms[slot_id].apply((), healthy_camera_ids=(), now=safe_now)
         self._states[slot_id] = current
