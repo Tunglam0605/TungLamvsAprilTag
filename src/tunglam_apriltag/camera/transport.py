@@ -10,11 +10,10 @@ from collections.abc import Mapping
 from tunglam_apriltag.camera.models import CameraConfig
 
 RECOGNITION_TRANSPORT_ENV = "APRILTAG_RECOGNITION_TRANSPORT"
-# The automatic mode must leave deterministic CPU/GPU headroom when several
-# high-resolution cameras are active.  Twenty frames per second is the
-# product-wide processing maximum; operators can use manual mode for a lower
-# engineering limit, never an uncontrolled native-rate feed.
-AUTO_RTSP_FPS_LIMIT = 20
+# Preserve the camera's native/high-resolution spatial detail in automatic mode,
+# but bound temporal load so several RTSP cameras cannot build processing lag.
+# Ten FPS is ample for warehouse occupancy while retaining every source pixel.
+AUTO_RTSP_FPS_LIMIT = 10
 
 
 @dataclasses.dataclass(frozen=True)
@@ -26,14 +25,7 @@ class RecognitionTransportPolicy:
 
 
 def capture_fps_limit(config: CameraConfig) -> int:
-    """Return the capture ceiling without duplicating camera frames.
-
-    Automatic RTSP deployments retain the camera's high-resolution source but
-    bound the raw-frame feed to the product-wide 20 FPS processing maximum.
-    This avoids allowing several native-rate streams to exhaust the host and
-    age out occupancy evidence. Manual mode continues to honor the FPS
-    selected by the engineer exactly.
-    """
+    """Bound automatic RTSP frame rate without reducing spatial resolution."""
     automatic_rtsp = (
         config.performance_mode == "auto"
         and isinstance(config.source, str)
@@ -48,12 +40,13 @@ def recognition_transport_policy(
     platform: str | None = None,
     environment: Mapping[str, str] | None = None,
 ) -> RecognitionTransportPolicy:
-    """Prefer one shared BGR24 capture; keep GRAY8 as an explicit experiment.
+    """Keep BGR24 as the production auto path; retain GRAY8 as an explicit experiment.
 
-    A shared BGR24 source feeds recognition and WebUI preview without opening a
-    second RTSP session when an operator starts viewing.  Explicit ``gray8`` is
-    retained for headless/benchmark deployments and is rejected for unsupported
-    sources or detector modes instead of silently changing their frame contract.
+    Automatic recognition keeps the existing single native/high-resolution BGR24
+    capture so WebUI preview and recognition share one RTSP session and no spatial
+    detail is discarded. Explicit ``gray8`` remains available only on the proven
+    Linux RTSP bit-match path for controlled benchmarking. This pass therefore
+    reduces temporal load without changing image-quality or preview contracts.
     """
     host_platform = sys.platform if platform is None else platform
     values = os.environ if environment is None else environment

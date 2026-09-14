@@ -15,10 +15,10 @@ def _camera(*, source: str, performance_mode: str = "auto", fps: int = 15) -> Ca
     )
 
 
-def test_automatic_rtsp_never_feeds_more_than_twenty_fps_to_processing() -> None:
-    """Auto mode keeps high-resolution input but caps processing at 20 FPS."""
-    assert AUTO_RTSP_FPS_LIMIT == 20
-    assert capture_fps_limit(_camera(source="rtsp://camera.invalid/main")) == 20
+def test_automatic_rtsp_caps_processing_at_ten_fps_without_changing_resolution() -> None:
+    """Auto mode limits temporal load while spatial quality remains source-controlled."""
+    assert AUTO_RTSP_FPS_LIMIT == 10
+    assert capture_fps_limit(_camera(source="rtsp://camera.invalid/main")) == 10
 
 
 def test_manual_rtsp_honors_engineer_fps_limit() -> None:
