@@ -451,8 +451,31 @@ def test_camera_debug_preferences_are_server_owned() -> None:
     assert "camera.draw_detections ? camera.overlay : null" in streams
 
 
+def test_camera_debug_refresh_is_throttled_outside_the_frame_event_path() -> None:
+    """SSE camera updates must not turn the debug API into a request storm."""
+    detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+
+    assert "scheduleDebugRefresh" in detail
+    assert "debugRefreshIntervalMs" in detail
+    update_runtime = detail.split("  updateRuntime() {", 1)[1].split(
+        "  suspendPreview()", 1
+    )[0]
+    assert "this.scheduleDebugRefresh()" in update_runtime
+    assert "this.refreshDebug();" not in update_runtime
+
+
+def test_warehouse_badges_highlight_only_the_camera_confirming_the_slot_state() -> None:
+    """A configured camera name is not the same thing as a current vote."""
+    warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+
+    assert "cameraReportClass(status, slotState)" in warehouse
+    assert 'slotState === "EMPTY" && status === "VISIBLE"' in warehouse
+    assert 'slotState === "OCCUPIED" && status === "MISSING"' in warehouse
+
+
 def test_slot_camera_assignments_are_many_to_many_and_visible_on_overview() -> None:
     camera_detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    roi_assignments = (ASSET_ROOT / "roi-assignments.js").read_text(encoding="utf-8")
     warehouse = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
     styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
     translations = (ASSET_ROOT / "i18n.js").read_text(encoding="utf-8")
@@ -461,8 +484,8 @@ def test_slot_camera_assignments_are_many_to_many_and_visible_on_overview() -> N
     assert "views: []" in camera_detail
     # Recommissioning one camera replaces only that camera's views and leaves
     # views from every other camera untouched.
-    assert ".filter(view => view.camera_id !== cameraId)" in camera_detail
-    assert "views: [...slot.views, view]" in camera_detail
+    assert 'from "./roi-assignments.js"' in camera_detail
+    assert "export function mergeRoiAssignments" in roi_assignments
     assert "applyRoiAssignments" in camera_detail
     assert "draftRoiAssignments" in camera_detail
     assert "roiWarehouseDuplicate" in camera_detail

@@ -293,6 +293,46 @@ export class WarehouseView {
       this.showUnconfigured(this.overviewGrid);
       return;
     }
+    const existingTable = this.overviewGrid.querySelector(".warehouse-status-table");
+    if (
+      existingTable
+      && existingTable.tBodies[0]?.rows.length === warehouseStatus.rows
+      && existingTable.tHead?.rows[0]?.cells.length === warehouseStatus.columns + 1
+    ) {
+      const rows = existingTable.tBodies[0].rows;
+      warehouseStatus.matrix.forEach((states, rowIndex) => {
+        const row = rows[rowIndex];
+        if (!row) return;
+        states.forEach((state, columnIndex) => {
+          const cell = row.cells[columnIndex + 1];
+          if (!cell) return;
+          const targetClass = this.stateClass(state);
+          if (cell.className !== targetClass) {
+            cell.className = targetClass;
+          }
+          const content = cell.querySelector(".warehouse-state-content");
+          if (content) {
+            const label = content.querySelector(".warehouse-state-label");
+            const newLabel = this.stateLabel(state);
+            if (label && label.textContent !== newLabel) {
+              label.textContent = newLabel;
+            }
+            this.updateEmptyDuration(
+              content,
+              state,
+              warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
+            );
+          } else {
+            this.renderStateContent(
+              cell,
+              state,
+              warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
+            );
+          }
+        });
+      });
+      return;
+    }
     const table = document.createElement("table");
     table.className = "warehouse-status-table";
     const head = table.createTHead().insertRow();
@@ -319,7 +359,13 @@ export class WarehouseView {
           state,
           warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
         );
-        this.renderCameraAssignments(cell, rowIndex + 1, columnIndex + 1);
+        this.renderCameraAssignments(
+          cell,
+          rowIndex + 1,
+          columnIndex + 1,
+          warehouseStatus.view_health?.[rowIndex]?.[columnIndex] || [],
+          state,
+        );
         cell.tabIndex = 0;
         cell.role = "button";
         cell.addEventListener("click", () => this.showSlotDetail(rowIndex + 1, columnIndex + 1));
@@ -334,7 +380,7 @@ export class WarehouseView {
     this.overviewGrid.replaceChildren(table, this.slotDetail);
   }
 
-  renderCameraAssignments(cell, row, column) {
+  renderCameraAssignments(cell, row, column, cameraHealth = [], slotState = "UNKNOWN") {
     const config = this.getConfig();
     const slot = (config.slots || []).find(item => item.row === row && item.column === column);
     const cameraLabels = new Map(
@@ -349,11 +395,16 @@ export class WarehouseView {
       unassigned.textContent = this.text("slotNoCamera");
       assignments.append(unassigned);
     } else {
+      const healthByCamera = new Map(cameraHealth.map(item => [item.camera_id, item]));
       cameraIds.forEach(cameraId => {
+        const health = healthByCamera.get(cameraId);
         const badge = document.createElement("span");
-        badge.className = "slot-camera-badge";
+        badge.className = `slot-camera-badge ${this.cameraReportClass(health?.status, slotState)}`;
+        badge.dataset.cameraId = cameraId;
         badge.textContent = cameraLabels.get(cameraId) || cameraId;
-        badge.title = cameraId;
+        badge.title = health
+          ? `${health.label || cameraId}: ${this.cameraHealthLabel(health.status, slotState)}`
+          : cameraId;
         assignments.append(badge);
       });
     }
@@ -379,6 +430,11 @@ export class WarehouseView {
       const label = cell.querySelector(".cell-state");
       if (label) label.textContent = this.stateLabel(state);
       this.updateEmptyDuration(cell.querySelector(".cell-state-content"), state, age);
+      this.updateCameraHealth(
+        cell,
+        warehouseStatus.view_health?.[row - 1]?.[column - 1] || [],
+        state,
+      );
     });
     const selected = this.historySlot.selectedOptions[0];
     if (selected?.dataset.row && selected?.dataset.column) {
@@ -386,7 +442,8 @@ export class WarehouseView {
         Number(selected.dataset.column) - 1
       ] || "UNKNOWN";
       if (this.lastSelectedRuntimeState && this.lastSelectedRuntimeState !== state) {
-        window.setTimeout(() => this.loadSlotHistory(), 250);
+        window.clearTimeout(this._historyReloadTimer);
+        this._historyReloadTimer = window.setTimeout(() => this.loadSlotHistory(), 500);
       }
       this.lastSelectedRuntimeState = state;
     }
@@ -599,6 +656,39 @@ export class WarehouseView {
 
   stateClass(state) {
     return String(state || "UNKNOWN").toLowerCase().replaceAll("_", "-");
+  }
+
+  cameraHealthClass(status) {
+    return `is-${String(status || "UNVERIFIED").toLowerCase()}`;
+  }
+
+  cameraReportClass(status, slotState) {
+    if (slotState === "EMPTY" && status === "VISIBLE") return "is-confirms-empty";
+    if (slotState === "OCCUPIED" && status === "MISSING") return "is-confirms-occupied";
+    return this.cameraHealthClass(status);
+  }
+
+  cameraHealthLabel(status, slotState = "UNKNOWN") {
+    if (slotState === "EMPTY" && status === "VISIBLE") return this.text("slotCameraReportsEmpty");
+    if (slotState === "OCCUPIED" && status === "MISSING") return this.text("slotCameraReportsOccupied");
+    return this.text({
+      VISIBLE: "slotCameraVisible",
+      MISSING: "slotCameraMissing",
+      STALE: "slotCameraStale",
+      UNAVAILABLE: "slotCameraUnavailable",
+      UNVERIFIED: "slotCameraUnverified",
+      DISABLED: "slotCameraUnavailable",
+    }[status] || "slotCameraUnverified");
+  }
+
+  updateCameraHealth(cell, cameraHealth, slotState = "UNKNOWN") {
+    const byId = new Map(cameraHealth.map(item => [item.camera_id, item]));
+    cell.querySelectorAll(".slot-camera-badge").forEach(badge => {
+      const health = byId.get(badge.dataset.cameraId);
+      if (!health) return;
+      badge.className = `slot-camera-badge ${this.cameraReportClass(health.status, slotState)}`;
+      badge.title = `${health.label || health.camera_id}: ${this.cameraHealthLabel(health.status, slotState)}`;
+    });
   }
 
   stateLabel(state) {

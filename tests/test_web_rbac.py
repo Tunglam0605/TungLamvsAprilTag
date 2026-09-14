@@ -378,6 +378,14 @@ def test_operator_status_projection_removes_admin_diagnostics() -> None:
             "columns": 1,
             "matrix": [["EMPTY"]],
             "state_age_s": [[2.0]],
+            "view_health": [[[
+                {
+                    "camera_id": "camera-a",
+                    "label": "Camera A",
+                    "status": "VISIBLE",
+                    "reason": "tag_visible",
+                }
+            ]]],
             "summary": {"empty": 1},
             "internal_detail": "secret",
         },
@@ -400,6 +408,7 @@ def test_operator_status_projection_removes_admin_diagnostics() -> None:
         "columns",
         "matrix",
         "state_age_s",
+        "view_health",
         "summary",
     }
     assert WebUiApplication.project_status(raw, include_diagnostics=True) is raw

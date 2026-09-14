@@ -159,6 +159,7 @@ class PartialTagMatcher:
         self._alignment_offset_px = np.zeros(2, dtype=np.float32)
         self._alignment_frame_shape: tuple[int, int] | None = None
         self._frames_since_alignment_search = 0
+        self._consecutive_missing_frames = 0
         self._tracking_template: np.ndarray | None = None
         self._tracking_template_origin = np.zeros(2, dtype=np.float32)
         self._tracking_template_offset = np.zeros(2, dtype=np.float32)
@@ -182,23 +183,37 @@ class PartialTagMatcher:
             aligned = self.normalized_corners + normalized_offset
         return tuple(tuple(float(value) for value in point) for point in aligned)
 
-    def match(self, frame_bgr: np.ndarray) -> TagVisibilityResult:
+    def match(
+        self,
+        frame_bgr: np.ndarray,
+        *,
+        grayscale: np.ndarray | None = None,
+    ) -> TagVisibilityResult:
         """Compare one frame and locally compensate small camera translations."""
         started = time.perf_counter()
-        full_height, full_width = frame_bgr.shape[:2]
+        full_height, full_width = (
+            grayscale.shape[:2] if grayscale is not None else frame_bgr.shape[:2]
+        )
         frame_shape = (full_height, full_width)
         if self._alignment_frame_shape != frame_shape:
             self._alignment_offset_px[:] = 0.0
             self._alignment_frame_shape = frame_shape
             self._frames_since_alignment_search = 0
+            self._consecutive_missing_frames = 0
             self._tracking_template = None
             self._tracking_template_observed = False
         x0, y0, x1, y1 = self._roi_bounds(full_width, full_height)
-        grayscale = _grayscale(frame_bgr[y0:y1, x0:x1])
+        if grayscale is not None:
+            if grayscale.shape[:2] == frame_shape:
+                roi_gray = np.ascontiguousarray(grayscale[y0:y1, x0:x1])
+            else:
+                roi_gray = _grayscale(grayscale)
+        else:
+            roi_gray = _grayscale(frame_bgr[y0:y1, x0:x1])
         roi_bounds = (x0, y0, x1, y1)
         self._ensure_synthetic_tracking_template(frame_shape, roi_bounds)
         evaluation = self._evaluate_offset(
-            grayscale,
+            roi_gray,
             frame_shape,
             roi_bounds,
             self._alignment_offset_px,
@@ -212,15 +227,29 @@ class PartialTagMatcher:
         # A translation can still leave 18 valid bits while the sampling grid
         # is visibly displaced. Recheck degraded-but-visible evidence at a low
         # duty cycle so the overlay follows slow drift without taxing every
-        # frame (or repeatedly searching a genuinely occluded tag).
-        degraded = evaluation.matched_bits < round(self.pattern.total_bits * 0.85)
-        alignment_searched = not currently_visible or (
-            degraded and self._frames_since_alignment_search >= 8
-        )
+        # frame. When a tag is persistently missing/occluded, throttle alignment
+        # search via bounded backoff while base evaluation continues every frame.
+        if currently_visible:
+            self._consecutive_missing_frames = 0
+            degraded = evaluation.matched_bits < round(self.pattern.total_bits * 0.85)
+            alignment_searched = degraded and self._frames_since_alignment_search >= 8
+        else:
+            self._consecutive_missing_frames += 1
+            if self._consecutive_missing_frames == 1:
+                alignment_searched = True
+            elif evaluation.contrast_quality < 0.35:
+                alignment_searched = False
+            elif self._consecutive_missing_frames < 20:
+                alignment_searched = self._frames_since_alignment_search >= 6
+            elif self._consecutive_missing_frames < 60:
+                alignment_searched = self._frames_since_alignment_search >= 12
+            else:
+                alignment_searched = self._frames_since_alignment_search >= 60
+
         if alignment_searched:
             alignment_searched = True
             evaluation, offset = self._search_alignment(
-                grayscale,
+                roi_gray,
                 frame_shape,
                 roi_bounds,
                 evaluation,
@@ -231,7 +260,7 @@ class PartialTagMatcher:
         if evaluation.matched_bits >= round(self.pattern.total_bits * 0.95) and (
             not self._tracking_template_observed or alignment_searched
         ):
-            self._remember_tracking_template(grayscale, frame_shape, roi_bounds)
+            self._remember_tracking_template(roi_gray, frame_shape, roi_bounds)
 
         required_matched_bits = min(self.minimum_matched_bits, self.pattern.total_bits)
         latency_ms = (time.perf_counter() - started) * 1000.0

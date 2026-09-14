@@ -1,5 +1,6 @@
 import {CAMERA_SCAN_TIMEOUT_MS} from "./api.js";
 import {renderDetectionOverlay} from "./detection-overlay.js";
+import {mergeRoiAssignments} from "./roi-assignments.js";
 import {
   clampRoi,
   isConvexQuad,
@@ -50,6 +51,8 @@ export class CameraDetail {
     this.savedRoiAssignments = [""];
     this.draftRoiAssignments = [""];
     this.draftScanDetections = [null];
+    this.removedRoiSlotIds = new Set();
+    this.removedRoiSlotIdsBeforeSelection = new Set();
     this.roiBeforeSelection = [this.cloneRoi()];
     this.assignmentsBeforeSelection = [""];
     this.scanDetectionsBeforeSelection = [null];
@@ -67,6 +70,9 @@ export class CameraDetail {
     this.debugData = null;
     this.debugLoading = false;
     this.debugRequestId = 0;
+    this.debugRefreshIntervalMs = 1000;
+    this.nextDebugRefreshAt = 0;
+    this.debugRefreshTimer = null;
     this.debugEnabled = false;
     this.drawDetections = false;
     this.preferenceSaveChain = Promise.resolve();
@@ -140,6 +146,7 @@ export class CameraDetail {
     this.cameraId = cameraId;
     this.mode = "idle";
     this.pendingScanDetections = [];
+    this.removedRoiSlotIds.clear();
     this.showingDraft = false;
     this.wasStreamActive = false;
     const camera = this.getConfig().cameras.find(item => item.id === cameraId);
@@ -199,7 +206,7 @@ export class CameraDetail {
     if (!isCreating) {
       this.renderPreview();
       this.renderDebug();
-      this.refreshDebug();
+      this.scheduleDebugRefresh({immediate: true});
     }
     else {
       this.previewPanel.classList.remove("is-online");
@@ -217,11 +224,17 @@ export class CameraDetail {
       this.relocationHistoryCache.clear();
     }
     if (!this.showingDraft) this.renderPreview();
-    this.refreshDebug();
+    this.scheduleDebugRefresh();
   }
 
   suspendPreview() {
     this.streams.suspend(this.preview);
+  }
+
+  clearScheduledDebugRefresh() {
+    if (this.debugRefreshTimer !== null) window.clearTimeout(this.debugRefreshTimer);
+    this.debugRefreshTimer = null;
+    this.nextDebugRefreshAt = 0;
   }
 
   requestContext(cameraId = this.cameraId) {
@@ -240,6 +253,7 @@ export class CameraDetail {
   deactivate() {
     this.lifecycleEpoch += 1;
     this.debugRequestId += 1;
+    this.clearScheduledDebugRefresh();
     this.mode = "idle";
     this.scanning = false;
     this.debugLoading = false;
@@ -253,6 +267,7 @@ export class CameraDetail {
   clearPrivateState() {
     this.lifecycleEpoch += 1;
     this.suspendPreview();
+    this.clearScheduledDebugRefresh();
     this.cleanupSelection();
     this.debugRequestId += 1;
     this.cameraId = null;
@@ -268,6 +283,7 @@ export class CameraDetail {
     this.draftRois = [this.cloneRoi()];
     this.savedRoiAssignments = [""];
     this.draftRoiAssignments = [""];
+    this.removedRoiSlotIds.clear();
     this.openMatcherDetails.clear();
     this.openRelocationHistory.clear();
     this.relocationHistoryCache.clear();
@@ -322,7 +338,9 @@ export class CameraDetail {
     if (this.debugEnabled) {
       this.debugData = null;
       this.renderDebug();
-      this.refreshDebug();
+      this.scheduleDebugRefresh({immediate: true});
+    } else {
+      this.clearScheduledDebugRefresh();
     }
     this.persistDisplayPreferences();
   }
@@ -360,6 +378,18 @@ export class CameraDetail {
   renderDetectionOverlay() {
     const frame = this.preview.querySelector(".camera-frame");
     renderDetectionOverlay(frame, this.drawDetections ? this.debugData : null);
+  }
+
+  scheduleDebugRefresh({immediate = false} = {}) {
+    if (!this.cameraId || this.debugPanel.hidden) return;
+    if (this.debugRefreshTimer !== null) return;
+    const now = Date.now();
+    const delay = immediate ? 0 : Math.max(0, this.nextDebugRefreshAt - now);
+    this.debugRefreshTimer = window.setTimeout(() => {
+      this.debugRefreshTimer = null;
+      this.nextDebugRefreshAt = Date.now() + this.debugRefreshIntervalMs;
+      this.refreshDebug();
+    }, delay);
   }
 
   async refreshDebug() {
@@ -1035,6 +1065,7 @@ export class CameraDetail {
         savedConfig,
       );
       this.draftRoiAssignments = [...this.savedRoiAssignments];
+      this.removedRoiSlotIds.clear();
       this.draftScanDetections = this.draftRois.map(() => null);
       this.showingDraft = false;
       this.wasStreamActive = false;
@@ -1200,6 +1231,7 @@ export class CameraDetail {
       this.streams.setActive(this.preview, cameraId, false);
       this.roiBeforeSelection = this.draftRois.map(roi => this.cloneRoi(roi));
       this.assignmentsBeforeSelection = [...this.draftRoiAssignments];
+      this.removedRoiSlotIdsBeforeSelection = new Set(this.removedRoiSlotIds);
       this.scanDetectionsBeforeSelection = [...this.draftScanDetections];
       // The legacy default is one full-frame ROI.  Replace it with the first
       // drawn box so selecting a working area really reduces detector work;
@@ -1361,6 +1393,7 @@ export class CameraDetail {
       this.draftRois = this.roiBeforeSelection.map(roi => this.cloneRoi(roi));
       this.draftRoiAssignments = [...this.assignmentsBeforeSelection];
       this.draftScanDetections = [...this.scanDetectionsBeforeSelection];
+      this.removedRoiSlotIds = new Set(this.removedRoiSlotIdsBeforeSelection);
     }
     this.cornerPoints = [];
     this.previewPoint = null;
@@ -1855,45 +1888,13 @@ export class CameraDetail {
   }
 
   applyRoiAssignments(slots, cameraId) {
-    const existingBySlot = new Map();
-    const withoutCamera = slots.map(slot => {
-      const views = Array.isArray(slot.views) ? slot.views : [];
-      const existing = views.find(view => view.camera_id === cameraId);
-      if (existing) existingBySlot.set(slot.id, existing);
-      return {...slot, views: views.filter(view => view.camera_id !== cameraId)};
-    });
-    return withoutCamera.map(slot => {
-      const roiIndex = this.draftRoiAssignments.findIndex(slotId => slotId === slot.id);
-      if (roiIndex < 0) return slot;
-      const roi = this.draftRois[roiIndex];
-      const detection = this.draftScanDetections[roiIndex];
-      const existing = existingBySlot.get(slot.id) || {};
-      const view = {
-        ...existing,
-        camera_id: cameraId,
-        roi_x: roi.x,
-        roi_y: roi.y,
-        roi_width: roi.width,
-        roi_height: roi.height,
-        priority: Number(existing.priority || 0),
-      };
-      if (
-        detection
-        && detection.tag_id === slot.tag_id
-        && Array.isArray(detection.corners)
-        && detection.corners.length === 4
-      ) {
-        Object.assign(view, {
-          reference_version: 1,
-          reference_family: detection.family,
-          reference_tag_id: detection.tag_id,
-          reference_expected_bits: detection.expected_bits,
-          reference_corners: detection.corners,
-          reference_source: detection.reference_source || "scan",
-          reference_status: detection.reference_status || "ACTIVE",
-        });
-      }
-      return {...slot, views: [...slot.views, view]};
+    return mergeRoiAssignments({
+      slots,
+      cameraId,
+      draftRois: this.draftRois,
+      draftRoiAssignments: this.draftRoiAssignments,
+      draftScanDetections: this.draftScanDetections,
+      removedSlotIds: this.removedRoiSlotIds,
     });
   }
 
@@ -2017,6 +2018,7 @@ export class CameraDetail {
   assignSelectedRoi() {
     const index = this.selectedRoiIndex;
     if (index === null || index >= this.draftRois.length) return;
+    const previousSlotId = this.draftRoiAssignments[index];
     const slotId = this.assignmentSelect.value;
     const duplicate = this.draftRoiAssignments.some(
       (assigned, roiIndex) => roiIndex !== index && assigned === slotId && slotId,
@@ -2037,6 +2039,10 @@ export class CameraDetail {
       return;
     }
     this.draftRoiAssignments[index] = slotId;
+    if (previousSlotId && previousSlotId !== slotId) {
+      this.removedRoiSlotIds.add(previousSlotId);
+    }
+    if (slotId) this.removedRoiSlotIds.delete(slotId);
     this.notice.textContent = "";
     this.paintCanvas();
     this.updateAssignmentEditor();
@@ -2074,6 +2080,8 @@ export class CameraDetail {
   deleteSelectedRoi() {
     if (this.mode !== "selecting" || this.draftRois.length <= 1) return;
     const target = this.selectedRoiIndex ?? this.draftRois.length - 1;
+    const removedSlotId = this.draftRoiAssignments[target];
+    if (removedSlotId) this.removedRoiSlotIds.add(removedSlotId);
     this.draftRois = this.draftRois.filter((_, index) => index !== target);
     this.draftRoiAssignments = this.draftRoiAssignments.filter((_, index) => index !== target);
     this.draftScanDetections = this.draftScanDetections.filter((_, index) => index !== target);

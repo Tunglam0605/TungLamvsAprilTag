@@ -599,6 +599,7 @@ class WebUiApplication:
                 "columns",
                 "matrix",
                 "state_age_s",
+                "view_health",
                 "summary",
             )
             if key in warehouse
@@ -1377,6 +1378,14 @@ class WebUiApplication:
                     "detector_latency_ms": camera.get("detector_latency_ms"),
                     "pipeline_latency_ms": camera.get("pipeline_latency_ms"),
                     "jpeg_latency_ms": camera.get("jpeg_latency_ms"),
+                    "geometry_verifier_latency_ms": camera.get(
+                        "geometry_verifier_latency_ms"
+                    ),
+                    "grayscale_latency_ms": camera.get("grayscale_latency_ms"),
+                    "bit_match_latency_ms": camera.get("bit_match_latency_ms"),
+                    "alignment_search_latency_ms": camera.get(
+                        "alignment_search_latency_ms"
+                    ),
                     "captured_frames": camera.get("captured_frames", 0),
                     "processed_frames": camera.get("processed_frames", 0),
                     "skipped_frames": camera.get("skipped_frames", 0),
@@ -1435,6 +1444,7 @@ class WebUiApplication:
                 "columns": 0,
                 "matrix": [],
                 "state_age_s": [],
+                "view_health": [],
                 "summary": _summary([]),
             }
         with self._warehouse_runtime_lock:
@@ -1446,12 +1456,15 @@ class WebUiApplication:
         slot_id_by_position = {
             (slot.row, slot.column): slot.slot_id for slot in runtime.registry.slots
         }
+        slot_by_id = {slot.slot_id: slot for slot in runtime.registry.slots}
         now = time.monotonic()
         matrix = []
         state_age_s = []
+        view_health = []
         for row in range(1, warehouse.rows + 1):
             states = []
             ages = []
+            row_view_health = []
             for column in range(1, warehouse.columns + 1):
                 slot_state = state_by_position.get((row, column))
                 slot_id = slot_id_by_position.get((row, column), "")
@@ -1470,14 +1483,22 @@ class WebUiApplication:
                     and slot_state.stable_changed_at > 0.0
                     else None
                 )
+                slot = slot_by_id.get(slot_id)
+                row_view_health.append(
+                    self._slot_camera_views(slot, runtime, cameras)
+                    if slot is not None
+                    else []
+                )
             matrix.append(states)
             state_age_s.append(ages)
+            view_health.append(row_view_health)
         return {
             "generated_at": _utc(),
             "rows": warehouse.rows,
             "columns": warehouse.columns,
             "matrix": matrix,
             "state_age_s": state_age_s,
+            "view_health": view_health,
             "summary": _summary(matrix),
         }
 
@@ -1555,6 +1576,7 @@ class WebUiApplication:
                 runtime.engine.incomplete_camera_quorum(
                     slot.slot_id,
                     now=processed_at,
+                    healthy_camera_ids=eligible_healthy,
                 )
                 continue
             self._record_slot_observation(
@@ -1646,6 +1668,7 @@ class WebUiApplication:
                 runtime.engine.incomplete_camera_quorum(
                     slot.slot_id,
                     now=processed_at,
+                    healthy_camera_ids=eligible_healthy,
                 )
                 continue
             self._record_slot_observation(
@@ -2015,17 +2038,19 @@ class WebUiApplication:
                 return
             with self._warehouse_runtime_lock:
                 runtime = self._warehouse_runtime
-            eligible_slots = frozenset(
-                slot.slot_id
-                for slot, view in runtime.registry.views_for_camera(camera_id)
-                if self._view_is_proven(slot, view)
-            )
-            runtime.engine.camera_unhealthy(
-                camera_id,
-                healthy_camera_ids=healthy,
-                now=occurred_at,
-                eligible_slot_ids=eligible_slots,
-            )
+            for slot, view in runtime.registry.views_for_camera(camera_id):
+                if not self._view_is_proven(slot, view):
+                    continue
+                # Qualification belongs to a camera/slot view, not to the
+                # camera globally.  An online camera that has never proved it
+                # can see this tag must not keep the slot out of FAULT.
+                eligible_healthy = self._eligible_healthy_cameras(slot, healthy)
+                runtime.engine.camera_unhealthy(
+                    camera_id,
+                    healthy_camera_ids=eligible_healthy,
+                    now=occurred_at,
+                    eligible_slot_ids=frozenset((slot.slot_id,)),
+                )
         self.notify_status_subscribers()
 
     def _record_qualification_capture(self, sample: object) -> None:
@@ -2055,9 +2080,11 @@ class WebUiApplication:
                 runtime = self._warehouse_runtime
         slot = runtime.registry.by_id(slot_id)
         state = runtime.engine.state(slot_id)
-        misaligned = slot_id in _misaligned_slot_ids(self.manager.status())
+        cameras = self.manager.status()
+        misaligned = slot_id in _misaligned_slot_ids(cameras)
         pending = slot_id in self._pending_commissioning_slot_ids()
         configured_cameras = list(dict.fromkeys(view.camera_id for view in slot.views))
+        camera_views = self._slot_camera_views(slot, runtime, cameras)
         if state is None:
             return {
                 "slot_id": slot_id,
@@ -2079,6 +2106,7 @@ class WebUiApplication:
                 "last_observation_at": None,
                 "cameras": configured_cameras,
                 "source_cameras": [],
+                "camera_views": camera_views,
             }
         return {
             "slot_id": slot_id,
@@ -2102,7 +2130,46 @@ class WebUiApplication:
             # current runtime decision and may temporarily be a subset.
             "cameras": configured_cameras,
             "source_cameras": list(state.source_camera_ids),
+            "camera_views": camera_views,
         }
+
+    def _slot_camera_views(
+        self,
+        slot: object,
+        runtime: WarehouseRuntime,
+        cameras: list[dict[str, Any]],
+    ) -> list[dict[str, str]]:
+        """Describe each assigned camera's current ability to prove one slot."""
+        by_id = {str(camera.get("id")): camera for camera in cameras}
+        now = time.monotonic()
+        evidence = runtime.engine.view_evidence(getattr(slot, "slot_id"), now=now)
+        with self._camera_runtime_lock:
+            seen_views = set(self._runtime_seen_views)
+        result: list[dict[str, str]] = []
+        for view in getattr(slot, "views", ()):
+            camera_id = str(view.camera_id)
+            camera = by_id.get(camera_id, {})
+            label = str(camera.get("label") or camera_id)
+            runtime_state = str(camera.get("state") or "unavailable").lower()
+            if runtime_state != "online":
+                status, reason = "UNAVAILABLE", runtime_state
+            elif camera_id in evidence and evidence[camera_id].visible:
+                status, reason = "VISIBLE", "tag_visible"
+            elif camera_id in evidence:
+                status, reason = "MISSING", "tag_missing"
+            elif (camera_id, getattr(slot, "slot_id")) not in seen_views:
+                status, reason = "UNVERIFIED", "view_not_yet_proven"
+            else:
+                status, reason = "STALE", "evidence_expired"
+            result.append(
+                {
+                    "camera_id": camera_id,
+                    "label": label,
+                    "status": status,
+                    "reason": reason,
+                }
+            )
+        return result
 
 
 def _utc() -> str:

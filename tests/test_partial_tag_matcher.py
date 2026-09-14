@@ -418,6 +418,74 @@ def test_wrong_codeword_is_not_mistaken_for_expected_tag() -> None:
     )
 
     result = PartialTagMatcher(expected, corners).match(frame)
-
     assert result.mismatched_bits + result.unknown_bits >= 12
     assert result.visible is (result.matched_bits >= 18)
+
+
+def test_matcher_accepts_precomputed_grayscale_matching_bgr_result() -> None:
+    frame_bgr = np.zeros((360, 360, 3), dtype=np.uint8)
+    clean_frame, matcher, (left, top, size, _cell) = _clean_fixture()
+    frame_bgr[:, :, 0] = clean_frame
+    frame_bgr[:, :, 1] = clean_frame
+    frame_bgr[:, :, 2] = clean_frame
+
+    # Baseline call without precomputed grayscale
+    res_bgr = matcher.match(frame_bgr)
+    assert res_bgr.visible
+
+    # Call with precomputed full-frame grayscale
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    res_gray = matcher.match(frame_bgr, grayscale=gray)
+
+    assert res_gray.visible == res_bgr.visible
+    assert res_gray.matched_bits == res_bgr.matched_bits
+    assert res_gray.readable_bits == res_bgr.readable_bits
+    assert res_gray.visibility_score == pytest.approx(res_bgr.visibility_score)
+
+
+def test_alignment_search_backoff_on_persistent_occlusion() -> None:
+    clean_frame, matcher, (left, top, size, _cell) = _clean_fixture()
+    # First frame clean
+    res_clean = matcher.match(clean_frame)
+    assert res_clean.visible
+
+    # Completely occluded frame
+    occluded = _erase(clean_frame, (left, top, left + size, top + size))
+
+    # Frame 1 of missing: searches immediately to check if tag shifted
+    res1 = matcher.match(occluded)
+    assert not res1.visible
+    assert res1.alignment_searched
+
+    # Frame 2 of missing: should back off and NOT search alignment
+    res2 = matcher.match(occluded)
+    assert not res2.visible
+    assert not res2.alignment_searched
+
+    # Consecutive missing frames should only search on scheduled intervals
+    searched_flags = []
+    for _ in range(15):
+        r = matcher.match(occluded)
+        assert not r.visible
+        searched_flags.append(r.alignment_searched)
+
+    # In 15 consecutive missing frames, it should NOT search every frame
+    total_searches = sum(searched_flags)
+    assert total_searches < 5, f"Expected throttled searches, got {total_searches}/15"
+
+
+def test_occluded_tag_recovering_is_detected_immediately_without_search_delay() -> None:
+    clean_frame, matcher, (left, top, size, _cell) = _clean_fixture()
+    occluded = _erase(clean_frame, (left, top, left + size, top + size))
+
+    # Run several missing frames to put matcher into backoff
+    for _ in range(3):
+        res = matcher.match(occluded)
+        assert not res.visible
+
+    # Next frame is clean again (e.g. goods removed):
+    # Must be detected immediately on the very next frame!
+    recovered = matcher.match(clean_frame)
+    assert recovered.visible
+    assert recovered.matched_bits >= 18
+

@@ -54,7 +54,9 @@ class SlotStateEngine:
         self._last_applied_signatures: dict[str, tuple[tuple[str, int], ...]] = {}
         self._applied_evidence_ids: dict[str, set[tuple[str, int]]] = defaultdict(set)
         self._untrustworthy_views: dict[str, set[str]] = defaultdict(set)
+        self._incomplete_quorum_since: dict[str, float] = {}
         self._lock = threading.RLock()
+
 
     def record(
         self, observation: SlotObservation, *, healthy_camera_ids: tuple[str, ...]
@@ -140,6 +142,7 @@ class SlotStateEngine:
                 now=observation.processed_at,
             )
             self._states[slot.slot_id] = current
+            self._incomplete_quorum_since.pop(slot.slot_id, None)
             applied.update((item.camera_id, item.frame_sequence) for item in new_evidence)
             applied.intersection_update(self._signature(evidence))
             return current
@@ -171,6 +174,17 @@ class SlotStateEngine:
                     if identity[0] != camera_id
                 }
                 previous = self._states.get(slot.slot_id)
+                relevant = tuple(
+                    view.camera_id
+                    for view in slot.views
+                    if view.camera_id in healthy_camera_ids and view.camera_id != camera_id
+                )
+                if relevant:
+                    current = self._current_or_snapshot(slot.slot_id, current_time, relevant)
+                    self._states[slot.slot_id] = current
+                    if previous is None or previous.stable_state != current.stable_state:
+                        transitions.append(SlotTransition(previous, current))
+                    continue
                 current = self._fsms[slot.slot_id].apply(
                     (), healthy_camera_ids=(), now=current_time
                 )
@@ -179,16 +193,60 @@ class SlotStateEngine:
                     transitions.append(SlotTransition(previous, current))
         return tuple(transitions)
 
-    def incomplete_camera_quorum(self, slot_id: str, *, now: float) -> SlotState:
-        """Hold FAULT while any required camera is unavailable.
+    def incomplete_camera_quorum(
+        self,
+        slot_id: str,
+        *,
+        now: float,
+        healthy_camera_ids: tuple[str, ...] = (),
+    ) -> SlotState:
+        """Fail safe only when no healthy view still has fresh positive evidence.
 
-        A negative frame from a surviving camera cannot prove occupancy when
-        another configured view has disconnected. Positive evidence is still
-        accepted through :meth:`record` and may safely recover the slot to
-        EMPTY.
+        A negative frame cannot prove occupancy while another required view is
+        unavailable. It must also not discard a fresh, positive observation
+        from a proven healthy alternate camera: doing so produces a visible
+        FAULT flash even though that camera continues to see this exact tag.
+        During transient reconnects of one camera, a stable EMPTY or OCCUPIED
+        state is retained for a brief grace window before falling back to FAULT.
         """
         with self._lock:
             self._last_applied_signatures.pop(slot_id, None)
+            slot = self.registry.by_id(slot_id)
+            relevant = tuple(
+                view.camera_id
+                for view in slot.views
+                if view.camera_id in healthy_camera_ids
+            )
+            visible = self._visible_evidence(
+                self._fresh_evidence(slot_id, relevant, now)
+            )
+            if visible:
+                self._incomplete_quorum_since.pop(slot_id, None)
+                current = self._fsms[slot_id].snapshot(
+                    "alternate_camera_visible",
+                    now,
+                    tuple(item.camera_id for item in visible),
+                )
+                self._states[slot_id] = current
+                return current
+
+            previous = self._states.get(slot_id)
+            if previous is not None and previous.stable_state in {"EMPTY", "OCCUPIED"}:
+                since = self._incomplete_quorum_since.get(slot_id)
+                if since is None:
+                    self._incomplete_quorum_since[slot_id] = now
+                    since = now
+                grace = max(self.policy.occupied_confirm_s, 2.5)
+                if now - since < grace:
+                    current = self._fsms[slot_id].snapshot(
+                        f"incomplete_quorum_grace_{previous.stable_state.lower()}",
+                        now,
+                        relevant,
+                    )
+                    self._states[slot_id] = current
+                    return current
+
+            self._incomplete_quorum_since.pop(slot_id, None)
             current = self._fsms[slot_id].apply(
                 (), healthy_camera_ids=(), now=now
             )
@@ -254,6 +312,20 @@ class SlotStateEngine:
                 if state is not None:
                     states.append(state)
             return tuple(states)
+
+    def view_evidence(self, slot_id: str, *, now: float) -> dict[str, SlotObservation]:
+        """Return fresh, per-camera evidence for one physical slot.
+
+        This is diagnostics only.  It never creates a vote or changes the FSM,
+        so a WebUI refresh cannot affect the warehouse decision.
+        """
+        with self._lock:
+            slot = self.registry.by_id(slot_id)
+            camera_ids = tuple(view.camera_id for view in slot.views)
+            return {
+                observation.camera_id: observation
+                for observation in self._fresh_evidence(slot_id, camera_ids, now)
+            }
 
     def _current_or_snapshot(
         self, slot_id: str, now: float, healthy_camera_ids: tuple[str, ...]

@@ -1517,6 +1517,12 @@ body.camera-wall-expanded { overflow: hidden; }
 .slot-camera-assignments { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; margin-top: 7px; }
 .slot-camera-badge, .slot-camera-unassigned { max-width: 100%; overflow: hidden; padding: 2px 6px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 999px; font: 700 9px/1.25 "Fira Code", Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .slot-camera-badge { color: var(--text); background: rgba(148, 163, 184, .12); }
+.slot-camera-badge.is-visible { color: #6ee7b7; background: rgba(16, 185, 129, .18); border-color: rgba(52, 211, 153, .7); }
+.slot-camera-badge.is-confirms-empty { color: #6ee7b7; background: rgba(16, 185, 129, .24); border-color: rgba(52, 211, 153, .95); box-shadow: 0 0 8px rgba(52, 211, 153, .32); }
+.slot-camera-badge.is-confirms-occupied { color: #fdba74; background: rgba(249, 115, 22, .22); border-color: rgba(251, 146, 60, .92); box-shadow: 0 0 8px rgba(251, 146, 60, .28); }
+.slot-camera-badge.is-missing, .slot-camera-badge.is-unverified { color: #fde68a; background: rgba(234, 179, 8, .13); border-color: rgba(250, 204, 21, .62); }
+.slot-camera-badge.is-stale { color: #fdba74; background: rgba(249, 115, 22, .14); border-color: rgba(251, 146, 60, .68); }
+.slot-camera-badge.is-unavailable, .slot-camera-badge.is-disabled { color: #fca5a5; background: rgba(239, 68, 68, .14); border-color: rgba(248, 113, 113, .72); }
 .slot-camera-unassigned { color: var(--muted); border-style: dashed; background: transparent; }
 .warehouse-table td.empty, .warehouse-status-table td.empty { border-color: var(--accent); background: rgba(16, 185, 129, .14); color: #34d399; box-shadow: var(--glow-shadow-soft); }
 .warehouse-table td.occupied, .warehouse-status-table td.occupied { border-color: #f97316; background: rgba(249, 115, 22, .12); color: #fb923c; }
