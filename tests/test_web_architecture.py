@@ -905,19 +905,20 @@ def test_warehouse_mobile_layout_is_contained_inside_the_viewport() -> None:
     assert ".warehouse-status-table { min-width: 560px; }" in mobile
 
 
-def test_empty_slot_timer_has_a_stable_layout_and_uses_backend_age() -> None:
+def test_slot_state_timer_has_a_stable_layout_and_uses_backend_age() -> None:
     styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
     script = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
 
     assert "formatDuration(seconds)" in script
     assert "warehouseStatus.state_age_s" in script
-    assert 'timer.className = "empty-duration"' in script
+    assert 'timer.className = "state-duration"' in script
     assert "timer.dataset.ageBaseSeconds" in script
     assert "timer.dataset.ageSampledAt" in script
     assert "tickDurations(now = Date.now())" in script
-    assert 'state !== "EMPTY"' in script
+    assert '["EMPTY", "OCCUPIED"].includes(state)' in script
+    assert '"occupiedDuration"' in script
     assert "age == null" in script
-    duration_block = styles.split(".empty-duration {", 1)[1].split("}", 1)[0]
+    duration_block = styles.split(".state-duration {", 1)[1].split("}", 1)[0]
     assert "min-width: 8ch;" in duration_block
     assert "monospace" in duration_block
 

@@ -11,6 +11,7 @@ import pytest
 from tunglam_apriltag.detection.families import TAG_FAMILIES
 from tunglam_apriltag.detection.geometry_guard import GeometryAssessment
 from tunglam_apriltag.detection.partial_tag_matcher import (
+    AdaptiveEmptyReferenceSnapshot,
     CellReading,
     PartialTagMatcher,
     SlotVisibilityEvidence,
@@ -210,6 +211,50 @@ def test_learned_empty_reference_recovers_same_tag_under_very_low_contrast() -> 
     assert recovered.empty_reference_similarity is not None
     assert recovered.empty_reference_similarity >= 0.96
     assert not recovered.alignment_searched
+
+
+def test_learned_empty_reference_can_be_restored_after_matcher_restart() -> None:
+    frame, original, _geometry = _clean_fixture()
+    learned_matcher = PartialTagMatcher(
+        original.pattern,
+        tuple(tuple(point) for point in original.normalized_corners),
+        minimum_matched_bits=28,
+    )
+    for _index in range(5):
+        assert learned_matcher.match(frame).visible
+    snapshot = learned_matcher.adaptive_empty_snapshot()
+    assert snapshot is not None
+
+    restarted_matcher = PartialTagMatcher(
+        original.pattern,
+        tuple(tuple(point) for point in original.normalized_corners),
+        minimum_matched_bits=28,
+    )
+    assert restarted_matcher.restore_adaptive_empty_snapshot(snapshot)
+    low_contrast = cv2.convertScaleAbs(frame, alpha=0.05, beta=120)
+
+    restored = restarted_matcher.match(low_contrast)
+
+    assert restored.visible
+    assert restored.visibility_source == "adaptive_empty_reference"
+    assert restored.adaptive_reference_ready
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    (
+        AdaptiveEmptyReferenceSnapshot((), 5),
+        AdaptiveEmptyReferenceSnapshot((float("nan"),) * 41, 5),
+        AdaptiveEmptyReferenceSnapshot((1.0,) * 41, 1),
+    ),
+)
+def test_invalid_adaptive_empty_snapshot_is_rejected(
+    snapshot: AdaptiveEmptyReferenceSnapshot,
+) -> None:
+    _frame, matcher, _geometry = _clean_fixture()
+
+    assert not matcher.restore_adaptive_empty_snapshot(snapshot)
+    assert matcher.adaptive_empty_snapshot() is None
 
 
 def test_missing_frames_never_poison_the_learned_empty_reference() -> None:

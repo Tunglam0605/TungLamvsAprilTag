@@ -429,7 +429,7 @@ export class WarehouseView {
       cell.classList.add(this.stateClass(state));
       const label = cell.querySelector(".cell-state");
       if (label) label.textContent = this.stateLabel(state);
-      this.updateEmptyDuration(cell.querySelector(".cell-state-content"), state, age);
+      this.updateStateDuration(cell.querySelector(".cell-state-content"), state, age);
       this.updateCameraHealth(
         cell,
         warehouseStatus.view_health?.[row - 1]?.[column - 1] || [],
@@ -721,35 +721,36 @@ export class WarehouseView {
     label.className = "warehouse-state-label";
     label.textContent = this.stateLabel(state);
     content.append(label);
-    this.updateEmptyDuration(content, state, age);
+    this.updateStateDuration(content, state, age);
     cell.replaceChildren(content);
   }
 
-  updateEmptyDuration(content, state, age) {
+  updateStateDuration(content, state, age) {
     if (!content) return;
-    content.querySelector(".empty-duration")?.remove();
-    if (state !== "EMPTY" || age == null || !Number.isFinite(Number(age))) return;
+    content.querySelector(".state-duration")?.remove();
+    if (!["EMPTY", "OCCUPIED"].includes(state) || age == null || !Number.isFinite(Number(age))) return;
     const duration = this.formatDuration(age);
     const timer = document.createElement("span");
-    timer.className = "empty-duration";
+    timer.className = "state-duration";
     timer.dataset.ageBaseSeconds = String(Math.max(0, Number(age)));
     timer.dataset.ageSampledAt = String(Date.now());
+    timer.dataset.durationLabelKey = state === "EMPTY" ? "emptyDuration" : "occupiedDuration";
     timer.textContent = duration;
-    timer.title = this.text("emptyDuration", {duration});
+    timer.title = this.text(timer.dataset.durationLabelKey, {duration});
     timer.setAttribute("aria-label", timer.title);
     content.append(timer);
   }
 
-  /** Advance visible EMPTY timers locally without polling or rebuilding the grid. */
+  /** Advance visible state timers locally without polling or rebuilding the grid. */
   tickDurations(now = Date.now()) {
-    document.querySelectorAll(".empty-duration[data-age-sampled-at]").forEach(timer => {
+    document.querySelectorAll(".state-duration[data-age-sampled-at]").forEach(timer => {
       const baseSeconds = Number(timer.dataset.ageBaseSeconds);
       const sampledAt = Number(timer.dataset.ageSampledAt);
       if (!Number.isFinite(baseSeconds) || !Number.isFinite(sampledAt)) return;
       const elapsedSeconds = Math.max(0, now - sampledAt) / 1000;
       const duration = this.formatDuration(baseSeconds + elapsedSeconds);
       if (timer.textContent !== duration) timer.textContent = duration;
-      timer.title = this.text("emptyDuration", {duration});
+      timer.title = this.text(timer.dataset.durationLabelKey || "emptyDuration", {duration});
       timer.setAttribute("aria-label", timer.title);
     });
   }

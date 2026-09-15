@@ -7,6 +7,7 @@ import logging
 import math
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 import cv2  # noqa: F401  # Backward-compatible module export used by integrations/tests.
@@ -85,6 +86,10 @@ from tunglam_apriltag.camera.transport import (
     recognition_transport_policy,
 )
 from tunglam_apriltag.compat.fast_jpeg import encode_jpeg
+from tunglam_apriltag.detection.adaptive_reference_store import (
+    AdaptiveReferenceKey,
+    AdaptiveReferenceStore,
+)
 from tunglam_apriltag.detection.apriltag_detector import AprilTagDetector
 from tunglam_apriltag.detection.geometry_guard import GeometryAssessment, GeometryGuard
 from tunglam_apriltag.detection.partial_tag_matcher import (
@@ -1431,7 +1436,9 @@ def _detector_thread_allocations(config: MonitoringConfig) -> dict[str, int]:
 
 
 def _bit_match_targets(
-    config: MonitoringConfig, camera: CameraConfig
+    config: MonitoringConfig,
+    camera: CameraConfig,
+    adaptive_reference_store: AdaptiveReferenceStore | None = None,
 ) -> tuple[_BitMatchTarget, ...]:
     """Build matchers for commissioned views without changing the selected mode.
 
@@ -1468,22 +1475,37 @@ def _bit_match_targets(
                 or view.reference_expected_bits != pattern.expected_bits
             ):
                 raise ValueError(f"stale matcher reference for slot {slot.slot_id}")
+            key = AdaptiveReferenceKey(
+                camera.camera_id,
+                slot.slot_id,
+                slot.tag_id,
+                pattern.family,
+                pattern.expected_bits,
+                tuple(tuple(float(value) for value in point) for point in view.reference_corners),
+                (view.roi_x, view.roi_y, view.roi_width, view.roi_height),
+                pattern.total_width * 12,
+            )
+            matcher = PartialTagMatcher(
+                pattern,
+                view.reference_corners,
+                normalized_roi=(view.roi_x, view.roi_y, view.roi_width, view.roi_height),
+                visible_threshold=camera.bit_match_visible_threshold,
+                minimum_matched_bits=camera.bit_match_minimum_matched_bits,
+                adaptive_empty_ready_callback=(
+                    (lambda snapshot, key=key: adaptive_reference_store.save(key, snapshot))
+                    if adaptive_reference_store is not None
+                    else None
+                ),
+            )
+            if adaptive_reference_store is not None:
+                snapshot = adaptive_reference_store.load(key)
+                if snapshot is not None:
+                    matcher.restore_adaptive_empty_snapshot(snapshot)
             targets.append(
                 _BitMatchTarget(
                     slot.slot_id,
                     slot.tag_id,
-                    PartialTagMatcher(
-                        pattern,
-                        view.reference_corners,
-                        normalized_roi=(
-                            view.roi_x,
-                            view.roi_y,
-                            view.roi_width,
-                            view.roi_height,
-                        ),
-                        visible_threshold=camera.bit_match_visible_threshold,
-                        minimum_matched_bits=camera.bit_match_minimum_matched_bits,
-                    ),
+                    matcher,
                     GeometryGuard(
                         view.reference_corners,
                         (
@@ -1546,6 +1568,7 @@ class CameraMonitorManager:
             ]
             | None
         ) = None,
+        adaptive_reference_path: Path | str | None = None,
     ) -> None:
         """Initialize worker ownership, supervision and adaptive planning."""
         self._lock = threading.RLock()
@@ -1554,6 +1577,11 @@ class CameraMonitorManager:
         self._cycle_callback = cycle_callback
         self._health_transition_callback = health_transition_callback
         self._visibility_cycle_callback = visibility_cycle_callback
+        self._adaptive_reference_store = (
+            AdaptiveReferenceStore(adaptive_reference_path)
+            if adaptive_reference_path is not None
+            else None
+        )
         self._health_states: dict[str, str] = {}
         self._workers: dict[str, CameraWorker] = {}
         # Browser preview connections outlive a worker restart.  Keep their
@@ -1595,7 +1623,9 @@ class CameraMonitorManager:
                         frozen_detection_enabled=self._config.camera_frozen_after_s > 0.0,
                         read_timeout_s=self._config.camera_read_timeout_s,
                         effective_detector_threads=detector_threads[camera.camera_id],
-                        bit_match_targets=_bit_match_targets(self._config, camera),
+                        bit_match_targets=_bit_match_targets(
+                            self._config, camera, self._adaptive_reference_store
+                        ),
                         visibility_cycle_callback=self._visibility_cycle_callback,
                     )
                     self._workers[camera.camera_id] = worker

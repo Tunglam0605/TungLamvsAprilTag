@@ -6,6 +6,7 @@ import dataclasses
 import math
 import time
 from enum import Enum
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -20,6 +21,14 @@ class CellReading(str, Enum):
     BLACK = "BLACK"
     WHITE = "WHITE"
     UNKNOWN = "UNKNOWN"
+
+
+@dataclasses.dataclass(frozen=True)
+class AdaptiveEmptyReferenceSnapshot:
+    """Validated, frame-free state needed to restore an adaptive empty model."""
+
+    reference: tuple[float, ...]
+    samples: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,6 +109,8 @@ class PartialTagMatcher:
         adaptive_empty_enabled: bool = True,
         adaptive_empty_min_samples: int = 5,
         adaptive_empty_similarity_threshold: float = 0.96,
+        adaptive_empty_ready_callback: Callable[[AdaptiveEmptyReferenceSnapshot], None]
+        | None = None,
     ) -> None:
         """Cache all constant geometry and thresholds for one slot/camera view."""
         if len(normalized_corners) != 4 or any(
@@ -143,6 +154,7 @@ class PartialTagMatcher:
         self.adaptive_empty_enabled = adaptive_empty_enabled
         self.adaptive_empty_min_samples = adaptive_empty_min_samples
         self.adaptive_empty_similarity_threshold = adaptive_empty_similarity_threshold
+        self._adaptive_empty_ready_callback = adaptive_empty_ready_callback
         self._canonical_size = pattern.total_width * pixels_per_cell
         self._destination_corners = self._make_destination_corners()
         self._sample_y, self._sample_x = self._make_sample_indices(central_sample_ratio)
@@ -198,6 +210,38 @@ class PartialTagMatcher:
             )
             aligned = self.normalized_corners + normalized_offset
         return tuple(tuple(float(value) for value in point) for point in aligned)
+
+    def adaptive_empty_snapshot(self) -> AdaptiveEmptyReferenceSnapshot | None:
+        """Return a safe immutable snapshot only after the model is trusted."""
+        if (
+            not self.adaptive_empty_enabled
+            or self._adaptive_empty_reference is None
+            or self._adaptive_empty_samples < self.adaptive_empty_min_samples
+        ):
+            return None
+        return AdaptiveEmptyReferenceSnapshot(
+            tuple(float(value) for value in self._adaptive_empty_reference),
+            self._adaptive_empty_samples,
+        )
+
+    def restore_adaptive_empty_snapshot(self, snapshot: AdaptiveEmptyReferenceSnapshot) -> bool:
+        """Restore only a complete finite signature compatible with this tag."""
+        if (
+            not self.adaptive_empty_enabled
+            or snapshot.samples < self.adaptive_empty_min_samples
+            or len(snapshot.reference) != self.pattern.total_bits
+        ):
+            return False
+        reference = np.asarray(snapshot.reference, dtype=np.float64)
+        if not np.all(np.isfinite(reference)):
+            return False
+        centered = reference - float(np.mean(reference))
+        norm = float(np.linalg.norm(centered))
+        if norm <= 1e-6:
+            return False
+        self._adaptive_empty_reference = (centered / norm).astype(np.float32)
+        self._adaptive_empty_samples = int(snapshot.samples)
+        return True
 
     def match(
         self,
@@ -481,6 +525,7 @@ class PartialTagMatcher:
         signature = _normalized_signature(evaluation.medians)
         if signature is None:
             return
+        was_ready = self.adaptive_empty_snapshot() is not None
         if self._adaptive_empty_reference is None:
             self._adaptive_empty_reference = signature
         else:
@@ -490,6 +535,9 @@ class PartialTagMatcher:
             if normalized is not None:
                 self._adaptive_empty_reference = normalized
         self._adaptive_empty_samples += 1
+        snapshot = self.adaptive_empty_snapshot()
+        if not was_ready and snapshot is not None and self._adaptive_empty_ready_callback:
+            self._adaptive_empty_ready_callback(snapshot)
 
     def _search_alignment(
         self,

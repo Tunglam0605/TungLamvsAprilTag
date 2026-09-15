@@ -317,6 +317,7 @@ class WebUiApplication:
             cycle_callback=self._record_cycle,
             health_transition_callback=self._record_health_transition,
             visibility_cycle_callback=self._record_visibility_cycle,
+            adaptive_reference_path=project_root / "data" / "adaptive-empty-references.json",
         )
         self._output_sequence_lock = threading.Lock()
         self._output_sequence = 0
@@ -1441,7 +1442,7 @@ class WebUiApplication:
         }
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
-        """Render stable slot states and EMPTY durations in row-major order."""
+        """Render stable slot states and their durations in row-major order."""
         misaligned_slots = _misaligned_slot_ids(cameras)
         pending_slots = self._pending_commissioning_slot_ids()
         warehouse = self.manager.config.warehouse
@@ -1487,7 +1488,7 @@ class WebUiApplication:
                 ages.append(
                     max(0.0, now - slot_state.stable_changed_at)
                     if slot_state is not None
-                    and state_name == "EMPTY"
+                    and state_name in {"EMPTY", "OCCUPIED"}
                     and slot_state.stable_changed_at > 0.0
                     else None
                 )

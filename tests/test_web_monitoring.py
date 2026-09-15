@@ -2578,7 +2578,7 @@ class TestWebUi:
         finally:
             application.close()
 
-    def test_warehouse_status_reports_age_only_for_confirmed_empty_slots(
+    def test_warehouse_status_reports_age_for_each_confirmed_occupancy_state(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:
         config_path = tmp_path / "monitoring.toml"
@@ -2622,6 +2622,16 @@ class TestWebUi:
             candidate_status = application._warehouse_status([])
             assert candidate_status["matrix"] == [["EMPTY"]]
             assert candidate_status["state_age_s"] == [[pytest.approx(8.5)]]
+
+            application.slot_engine.record(
+                SlotObservation(
+                    "A01", 4, "gate-a", False, None, None, 17.0, 17.0, 5, 0.0
+                ),
+                healthy_camera_ids=("gate-a",),
+            )
+            occupied_status = application._warehouse_status([])
+            assert occupied_status["matrix"] == [["OCCUPIED"]]
+            assert occupied_status["state_age_s"] == [[pytest.approx(3.5)]]
         finally:
             application.close()
 
