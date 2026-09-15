@@ -40,6 +40,14 @@ def bit_match_summary(evidence: SlotVisibilityEvidence) -> dict[str, Any]:
         "alignment_offset_x_px": round(result.alignment_offset_x_px, 1),
         "alignment_offset_y_px": round(result.alignment_offset_y_px, 1),
         "alignment_searched": result.alignment_searched,
+        "visibility_source": result.visibility_source,
+        "adaptive_reference_ready": result.adaptive_reference_ready,
+        "adaptive_reference_samples": result.adaptive_reference_samples,
+        "empty_reference_similarity": (
+            round(result.empty_reference_similarity * 100.0, 1)
+            if result.empty_reference_similarity is not None
+            else None
+        ),
         "geometry": geometry_summary(evidence.geometry),
     }
 
@@ -78,6 +86,14 @@ def bit_match_debug_summary(
         "alignment_offset_x_px": round(result.alignment_offset_x_px, 1),
         "alignment_offset_y_px": round(result.alignment_offset_y_px, 1),
         "alignment_searched": result.alignment_searched,
+        "visibility_source": result.visibility_source,
+        "adaptive_reference_ready": result.adaptive_reference_ready,
+        "adaptive_reference_samples": result.adaptive_reference_samples,
+        "empty_reference_similarity": (
+            round(result.empty_reference_similarity * 100.0, 1)
+            if result.empty_reference_similarity is not None
+            else None
+        ),
         "geometry": geometry_summary(evidence.geometry),
         "corners_px": corners_px,
         "frame_width": width,

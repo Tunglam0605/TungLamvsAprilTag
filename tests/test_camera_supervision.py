@@ -41,6 +41,10 @@ def test_bit_match_worker_processes_slot_views_without_apriltag_detector() -> No
                 visibility_score=0.71,
                 visible=True,
                 matcher_latency_ms=0.2,
+                adaptive_reference_ready=True,
+                adaptive_reference_samples=7,
+                empty_reference_similarity=0.981,
+                visibility_source="adaptive_empty_reference",
             )
 
     camera = dataclasses.replace(_config().cameras[0], detector_mode="bit_match")
@@ -67,6 +71,10 @@ def test_bit_match_worker_processes_slot_views_without_apriltag_detector() -> No
     assert snapshot.detected[0]["tag_visibility_percent"] == 71.0
     assert snapshot.detected[0]["confidence_percent"] == 71.0
     assert snapshot.detected[0]["readable_percent"] == pytest.approx(78.0)
+    assert snapshot.detected[0]["visibility_source"] == "adaptive_empty_reference"
+    assert snapshot.detected[0]["adaptive_reference_ready"] is True
+    assert snapshot.detected[0]["adaptive_reference_samples"] == 7
+    assert snapshot.detected[0]["empty_reference_similarity"] == pytest.approx(98.1)
     assert emitted[0][1][0].result.visible
     assert worker.performance()["detection_mode"] == "bit_match"
 

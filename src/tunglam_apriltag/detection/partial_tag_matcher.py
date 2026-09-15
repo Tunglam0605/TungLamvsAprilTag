@@ -44,6 +44,10 @@ class TagVisibilityResult:
     alignment_offset_x_px: float = 0.0
     alignment_offset_y_px: float = 0.0
     alignment_searched: bool = False
+    adaptive_reference_ready: bool = False
+    adaptive_reference_samples: int = 0
+    empty_reference_similarity: float | None = None
+    visibility_source: str = "bit_match"
 
     @property
     def tag_visibility_percent(self) -> float:
@@ -93,6 +97,9 @@ class PartialTagMatcher:
         minimum_contrast: float = 18.0,
         ambiguous_fraction: float = 0.14,
         match_exponent: float = 3.0,
+        adaptive_empty_enabled: bool = True,
+        adaptive_empty_min_samples: int = 5,
+        adaptive_empty_similarity_threshold: float = 0.96,
     ) -> None:
         """Cache all constant geometry and thresholds for one slot/camera view."""
         if len(normalized_corners) != 4 or any(
@@ -120,6 +127,10 @@ class PartialTagMatcher:
             raise ValueError("central_sample_ratio must be in [0.1, 0.9]")
         if match_exponent < 1.0:
             raise ValueError("match_exponent must be at least 1")
+        if adaptive_empty_min_samples < 1:
+            raise ValueError("adaptive_empty_min_samples must be at least 1")
+        if not 0.0 <= adaptive_empty_similarity_threshold <= 1.0:
+            raise ValueError("adaptive_empty_similarity_threshold must be in [0, 1]")
         self.pattern = pattern
         self.normalized_corners = np.asarray(normalized_corners, dtype=np.float32)
         self.normalized_roi = normalized_roi
@@ -129,6 +140,9 @@ class PartialTagMatcher:
         self.minimum_contrast = minimum_contrast
         self.ambiguous_fraction = ambiguous_fraction
         self.match_exponent = match_exponent
+        self.adaptive_empty_enabled = adaptive_empty_enabled
+        self.adaptive_empty_min_samples = adaptive_empty_min_samples
+        self.adaptive_empty_similarity_threshold = adaptive_empty_similarity_threshold
         self._canonical_size = pattern.total_width * pixels_per_cell
         self._destination_corners = self._make_destination_corners()
         self._sample_y, self._sample_x = self._make_sample_indices(central_sample_ratio)
@@ -164,6 +178,8 @@ class PartialTagMatcher:
         self._tracking_template_origin = np.zeros(2, dtype=np.float32)
         self._tracking_template_offset = np.zeros(2, dtype=np.float32)
         self._tracking_template_observed = False
+        self._adaptive_empty_reference: np.ndarray | None = None
+        self._adaptive_empty_samples = 0
 
     @property
     def canonical_size(self) -> int:
@@ -219,23 +235,48 @@ class PartialTagMatcher:
             self._alignment_offset_px,
         )
         self._frames_since_alignment_search += 1
-        currently_visible = _matched_bits_are_visible(
+        bit_visible = _matched_bits_are_visible(
             evaluation.matched_bits,
             self.pattern.total_bits,
             self.minimum_matched_bits,
         )
+        empty_similarity = self._empty_reference_similarity(evaluation.medians)
+        adaptive_visible = self._adaptive_empty_visible(empty_similarity)
+        currently_visible = bit_visible or adaptive_visible
         # A translation can still leave 18 valid bits while the sampling grid
         # is visibly displaced. Recheck degraded-but-visible evidence at a low
         # duty cycle so the overlay follows slow drift without taxing every
-        # frame. When a tag is persistently missing/occluded, throttle alignment
-        # search via bounded backoff while base evaluation continues every frame.
+        # frame.  A trusted local reference turns complete missing evidence
+        # into a frozen position: goods covering a tag must not let relocation
+        # drift to a look-alike patch.  Cold-start references retain bounded
+        # search so a moved, clean tag can still be commissioned automatically.
+        degraded = evaluation.matched_bits < round(self.pattern.total_bits * 0.85)
+        partial_evidence_floor = max(
+            4,
+            round(min(self.minimum_matched_bits, self.pattern.total_bits) * 0.5),
+        )
         if currently_visible:
             self._consecutive_missing_frames = 0
-            degraded = evaluation.matched_bits < round(self.pattern.total_bits * 0.85)
-            alignment_searched = degraded and self._frames_since_alignment_search >= 8
+            alignment_searched = (
+                bit_visible
+                and degraded
+                and self._frames_since_alignment_search >= 8
+            )
         else:
             self._consecutive_missing_frames += 1
-            if self._consecutive_missing_frames == 1:
+            template_similarity = None
+            if self._tracking_template_observed:
+                template_candidate = self._template_alignment_candidate(roi_gray)
+                template_similarity = (
+                    template_candidate[1] if template_candidate is not None else None
+                )
+            trusted_relocation = bool(
+                template_similarity is not None and template_similarity >= 0.75
+            )
+            enough_tag_evidence = evaluation.matched_bits >= partial_evidence_floor
+            if self._tracking_template_observed:
+                alignment_searched = enough_tag_evidence or trusted_relocation
+            elif self._consecutive_missing_frames == 1:
                 alignment_searched = True
             elif evaluation.contrast_quality < 0.35:
                 alignment_searched = False
@@ -245,7 +286,6 @@ class PartialTagMatcher:
                 alignment_searched = self._frames_since_alignment_search >= 12
             else:
                 alignment_searched = self._frames_since_alignment_search >= 60
-
         if alignment_searched:
             alignment_searched = True
             evaluation, offset = self._search_alignment(
@@ -263,6 +303,27 @@ class PartialTagMatcher:
             self._remember_tracking_template(roi_gray, frame_shape, roi_bounds)
 
         required_matched_bits = min(self.minimum_matched_bits, self.pattern.total_bits)
+        bit_visible = _matched_bits_are_visible(
+            evaluation.matched_bits,
+            self.pattern.total_bits,
+            self.minimum_matched_bits,
+        )
+        empty_similarity = self._empty_reference_similarity(evaluation.medians)
+        adaptive_visible = self._adaptive_empty_visible(empty_similarity)
+        self._learn_empty_reference(evaluation)
+        visible = bit_visible or adaptive_visible
+        visibility_source = (
+            "bit_match"
+            if bit_visible
+            else "adaptive_empty_reference"
+            if adaptive_visible
+            else "missing"
+        )
+        visibility_score = (
+            max(evaluation.visibility_score, empty_similarity or 0.0)
+            if adaptive_visible
+            else evaluation.visibility_score
+        )
         latency_ms = (time.perf_counter() - started) * 1000.0
         public_readings = tuple(
             CellReading.WHITE
@@ -281,12 +342,8 @@ class PartialTagMatcher:
             unknown_bits=self.pattern.total_bits - evaluation.readable_bits,
             coverage_ratio=evaluation.coverage_ratio,
             match_ratio=evaluation.match_ratio,
-            visibility_score=evaluation.visibility_score,
-            visible=_matched_bits_are_visible(
-                evaluation.matched_bits,
-                self.pattern.total_bits,
-                self.minimum_matched_bits,
-            ),
+            visibility_score=visibility_score,
+            visible=visible,
             matcher_latency_ms=latency_ms,
             readings=public_readings,
             contrast_quality=evaluation.contrast_quality,
@@ -295,6 +352,13 @@ class PartialTagMatcher:
             alignment_offset_x_px=float(self._alignment_offset_px[0]),
             alignment_offset_y_px=float(self._alignment_offset_px[1]),
             alignment_searched=alignment_searched,
+            adaptive_reference_ready=(
+                self.adaptive_empty_enabled
+                and self._adaptive_empty_samples >= self.adaptive_empty_min_samples
+            ),
+            adaptive_reference_samples=self._adaptive_empty_samples,
+            empty_reference_similarity=empty_similarity,
+            visibility_source=visibility_source,
         )
 
     def _evaluate_offset(
@@ -374,6 +438,7 @@ class PartialTagMatcher:
         )
         return _MatchEvaluation(
             readings=readings,
+            medians=medians,
             readable_bits=readable_count,
             matched_bits=matched_count,
             mismatched_bits=readable_count - matched_count,
@@ -383,6 +448,48 @@ class PartialTagMatcher:
             contrast_quality=contrast_quality,
             sharpness_quality=sharpness_quality,
         )
+
+    def _empty_reference_similarity(self, medians: np.ndarray) -> float | None:
+        """Compare current cells with the trusted empty appearance invariant to light."""
+        if not self.adaptive_empty_enabled or self._adaptive_empty_reference is None:
+            return None
+        signature = _normalized_signature(medians)
+        if signature is None:
+            return None
+        return float(
+            np.clip(np.dot(signature, self._adaptive_empty_reference), -1.0, 1.0)
+        )
+
+    def _adaptive_empty_visible(self, similarity: float | None) -> bool:
+        return bool(
+            self.adaptive_empty_enabled
+            and self._adaptive_empty_samples >= self.adaptive_empty_min_samples
+            and similarity is not None
+            and similarity >= self.adaptive_empty_similarity_threshold
+        )
+
+    def _learn_empty_reference(self, evaluation: _MatchEvaluation) -> None:
+        """Learn only from strong bit proof, never from inferred empty appearance."""
+        if not self.adaptive_empty_enabled:
+            return
+        required = max(
+            min(self.minimum_matched_bits, self.pattern.total_bits),
+            round(self.pattern.total_bits * 0.85),
+        )
+        if evaluation.matched_bits < required:
+            return
+        signature = _normalized_signature(evaluation.medians)
+        if signature is None:
+            return
+        if self._adaptive_empty_reference is None:
+            self._adaptive_empty_reference = signature
+        else:
+            alpha = 1.0 / min(self._adaptive_empty_samples + 1, 20)
+            updated = (1.0 - alpha) * self._adaptive_empty_reference + alpha * signature
+            normalized = _normalized_signature(updated)
+            if normalized is not None:
+                self._adaptive_empty_reference = normalized
+        self._adaptive_empty_samples += 1
 
     def _search_alignment(
         self,
@@ -442,7 +549,8 @@ class PartialTagMatcher:
             and template_candidate is not None
         ):
             candidate_offset, correlation = template_candidate
-            if correlation >= 0.35:
+            minimum_correlation = 0.75 if self._tracking_template_observed else 0.35
+            if correlation >= minimum_correlation:
                 candidate = self._evaluate_offset(
                     grayscale,
                     full_shape,
@@ -709,6 +817,7 @@ class _MatchEvaluation:
     """Internal metrics for one candidate camera-shake translation."""
 
     readings: np.ndarray
+    medians: np.ndarray
     readable_bits: int
     matched_bits: int
     mismatched_bits: int
@@ -743,6 +852,16 @@ def _matched_bits_are_visible(
     """Apply the configured absolute matched-bit presence rule."""
     required = min(minimum_matched_bits, total_bits)
     return total_bits > 0 and matched_bits >= required
+
+
+def _normalized_signature(values: np.ndarray) -> np.ndarray | None:
+    """Remove global brightness/contrast while retaining the learned cell pattern."""
+    signature = np.asarray(values, dtype=np.float32)
+    centered = signature - float(np.mean(signature))
+    norm = float(np.linalg.norm(centered))
+    if norm < 1.0:
+        return None
+    return centered / norm
 
 
 def _grayscale(image: np.ndarray) -> np.ndarray:

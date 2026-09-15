@@ -173,6 +173,91 @@ def test_alignment_returns_when_camera_moves_back() -> None:
     assert abs(returned.alignment_offset_y_px) <= 4.0
 
 
+def test_fully_missing_tag_freezes_last_trusted_alignment() -> None:
+    """Goods covering the tag must not start a search for a look-alike patch."""
+    frame, matcher, (left, top, size, _cell) = _clean_fixture()
+    assert matcher.match(frame).visible
+    covered = _erase(frame, (left, top, left + size, top + size), 90)
+
+    missing = matcher.match(covered)
+
+    assert not missing.visible
+    assert not missing.alignment_searched
+    assert missing.alignment_offset_x_px == 0.0
+    assert missing.alignment_offset_y_px == 0.0
+
+
+def test_learned_empty_reference_recovers_same_tag_under_very_low_contrast() -> None:
+    """A learned empty appearance should rescue a tag whose bits turn unreadable."""
+    frame, original, _geometry = _clean_fixture()
+    matcher = PartialTagMatcher(
+        original.pattern,
+        tuple(tuple(point) for point in original.normalized_corners),
+        minimum_matched_bits=28,
+    )
+    learned = None
+    for _index in range(5):
+        learned = matcher.match(frame)
+    assert learned is not None
+    assert learned.adaptive_reference_ready
+
+    low_contrast = cv2.convertScaleAbs(frame, alpha=0.05, beta=120)
+    recovered = matcher.match(low_contrast)
+
+    assert recovered.matched_bits < recovered.required_matched_bits
+    assert recovered.visible
+    assert recovered.visibility_source == "adaptive_empty_reference"
+    assert recovered.empty_reference_similarity is not None
+    assert recovered.empty_reference_similarity >= 0.96
+    assert not recovered.alignment_searched
+
+
+def test_missing_frames_never_poison_the_learned_empty_reference() -> None:
+    """Only direct strong bit evidence may update the online empty model."""
+    frame, matcher, (left, top, size, _cell) = _clean_fixture()
+    learned = None
+    for _index in range(5):
+        learned = matcher.match(frame)
+    assert learned is not None
+    baseline_samples = learned.adaptive_reference_samples
+    covered = _erase(frame, (left, top, left + size, top + size), 90)
+
+    for _index in range(20):
+        missing = matcher.match(covered)
+
+    assert not missing.visible
+    assert missing.visibility_source == "missing"
+    assert missing.adaptive_reference_samples == baseline_samples
+    assert missing.empty_reference_similarity is None
+
+
+def test_learned_empty_reference_rejects_a_different_codeword() -> None:
+    """Adaptive appearance must not weaken the expected AprilTag identity check."""
+    frame, original, (left, top, _size, cell) = _clean_fixture()
+    matcher = PartialTagMatcher(
+        original.pattern,
+        tuple(tuple(point) for point in original.normalized_corners),
+        minimum_matched_bits=29,
+    )
+    for _index in range(5):
+        assert matcher.match(frame).visible
+    wrong_pattern = get_expected_pattern("tagStandard41h12", 18)
+    minimum = wrong_pattern.minimum_coordinate
+    for bit, (bit_x, bit_y) in zip(
+        wrong_pattern.expected_bits, wrong_pattern.bit_coordinates
+    ):
+        x0 = left + (bit_x - minimum) * cell
+        y0 = top + (bit_y - minimum) * cell
+        frame[y0 : y0 + cell, x0 : x0 + cell] = 255 if bit == "1" else 0
+
+    wrong = matcher.match(frame)
+
+    assert not wrong.visible
+    assert wrong.visibility_source == "missing"
+    assert wrong.empty_reference_similarity is not None
+    assert wrong.empty_reference_similarity < 0.96
+
+
 def test_visible_but_degraded_translation_is_periodically_realigned() -> None:
     frame, matcher, _geometry = _clean_fixture()
     # Build up the low-cost periodic-search counter on stable frames.
@@ -443,7 +528,7 @@ def test_matcher_accepts_precomputed_grayscale_matching_bgr_result() -> None:
     assert res_gray.visibility_score == pytest.approx(res_bgr.visibility_score)
 
 
-def test_alignment_search_backoff_on_persistent_occlusion() -> None:
+def test_persistent_occlusion_freezes_the_observed_tag_alignment() -> None:
     clean_frame, matcher, (left, top, size, _cell) = _clean_fixture()
     # First frame clean
     res_clean = matcher.match(clean_frame)
@@ -452,26 +537,25 @@ def test_alignment_search_backoff_on_persistent_occlusion() -> None:
     # Completely occluded frame
     occluded = _erase(clean_frame, (left, top, left + size, top + size))
 
-    # Frame 1 of missing: searches immediately to check if tag shifted
+    # A clean observed template exists now.  Goods covering the tag must not
+    # trigger relocation toward a look-alike ROI patch.
     res1 = matcher.match(occluded)
     assert not res1.visible
-    assert res1.alignment_searched
+    assert not res1.alignment_searched
 
-    # Frame 2 of missing: should back off and NOT search alignment
+    # Subsequent missing frames remain frozen as well.
     res2 = matcher.match(occluded)
     assert not res2.visible
     assert not res2.alignment_searched
 
-    # Consecutive missing frames should only search on scheduled intervals
+    # Persistent occlusion never searches alignment from missing evidence.
     searched_flags = []
     for _ in range(15):
         r = matcher.match(occluded)
         assert not r.visible
         searched_flags.append(r.alignment_searched)
 
-    # In 15 consecutive missing frames, it should NOT search every frame
-    total_searches = sum(searched_flags)
-    assert total_searches < 5, f"Expected throttled searches, got {total_searches}/15"
+    assert not any(searched_flags)
 
 
 def test_occluded_tag_recovering_is_detected_immediately_without_search_delay() -> None:
