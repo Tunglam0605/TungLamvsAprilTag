@@ -4,10 +4,13 @@ import {mergeRoiAssignments} from "./roi-assignments.js";
 import {
   clampRoi,
   isConvexQuad,
+  moveQuadCorner,
   normalizedCanvasPoint,
   orderQuadCorners,
   polygonArea,
+  resizeRoiFromHandle,
   roiFromCorners,
+  translateRoi,
 } from "./roi-geometry.js";
 
 /**
@@ -58,6 +61,7 @@ export class CameraDetail {
     this.scanDetectionsBeforeSelection = [null];
     this.cornerPoints = [];
     this.previewPoint = null;
+    this.roiAdjustment = null;
     this.canvas = null;
     this.sourceImage = null;
     this.snapshotUrl = null;
@@ -65,6 +69,7 @@ export class CameraDetail {
     this.showingDraft = false;
     this.scanning = false;
     this.pendingScanDetections = [];
+    this.lastScanSummary = null;
     this.selectedRoiIndex = null;
     this.hoverRoiIndex = null;
     this.debugData = null;
@@ -92,12 +97,17 @@ export class CameraDetail {
     this.finishButton = document.getElementById("roiFinish");
     this.resetButton = document.getElementById("roiReset");
     this.scanButton = document.getElementById("roiScan");
+    this.refreshSnapshotButton = document.getElementById("roiRefreshSnapshot");
     this.scanSelectedButton = document.getElementById("roiScanSelected");
     this.manualReferenceButton = document.getElementById("roiManualReference");
     this.deleteRoiButton = document.getElementById("roiDelete");
     this.assignmentEditor = document.getElementById("roiAssignmentEditor");
     this.assignmentSelect = document.getElementById("roiSlotAssignment");
     this.assignmentHint = document.getElementById("roiAssignmentHint");
+    this.roiReview = document.getElementById("roiReview");
+    this.roiReviewSummary = document.getElementById("roiReviewSummary");
+    this.roiReviewList = document.getElementById("roiReviewList");
+    this.nextRoiIssueButton = document.getElementById("roiNextIssue");
     this.dirtyChip = document.getElementById("roiDirty");
     this.saveButton = document.getElementById("cameraSave");
     this.deleteButton = document.getElementById("deleteCamera");
@@ -120,10 +130,12 @@ export class CameraDetail {
     this.finishButton.addEventListener("click", () => this.finishSelection());
     this.resetButton.addEventListener("click", () => this.resetFullFrame());
     this.scanButton.addEventListener("click", () => this.scanForTags());
+    this.refreshSnapshotButton.addEventListener("click", () => this.refreshSelectionSnapshot());
     this.scanSelectedButton.addEventListener("click", () => this.scanSelectedRoi());
     this.manualReferenceButton.addEventListener("click", () => this.createManualReference());
     this.deleteRoiButton.addEventListener("click", () => this.deleteSelectedRoi());
     this.assignmentSelect.addEventListener("change", () => this.assignSelectedRoi());
+    this.nextRoiIssueButton.addEventListener("click", () => this.selectNextRoiIssue());
     this.overlayToggle.addEventListener("change", () => this.toggleDetectionOverlay());
     this.debugToggle.addEventListener("change", () => this.toggleDebug());
     this.setupModeToggle.addEventListener("change", () => this.toggleSetupSettings());
@@ -146,6 +158,7 @@ export class CameraDetail {
     this.cameraId = cameraId;
     this.mode = "idle";
     this.pendingScanDetections = [];
+    this.lastScanSummary = null;
     this.removedRoiSlotIds.clear();
     this.showingDraft = false;
     this.wasStreamActive = false;
@@ -1262,6 +1275,41 @@ export class CameraDetail {
     }
   }
 
+  async refreshSelectionSnapshot() {
+    if (!this.cameraId || this.mode !== "selecting" || this.scanning) return;
+    const context = this.requestContext();
+    this.scanning = true;
+    this.notice.textContent = this.text("roiLoading");
+    this.updateControls();
+    let pendingSnapshotUrl = null;
+    try {
+      const blob = await this.fetchImage(
+        `/api/cameras/${encodeURIComponent(context.cameraId)}/snapshot.jpg?ts=${Date.now()}`,
+      );
+      if (!this.isRequestCurrent(context) || this.mode !== "selecting") return;
+      pendingSnapshotUrl = URL.createObjectURL(blob);
+      const image = await this.loadImage(pendingSnapshotUrl);
+      if (!this.isRequestCurrent(context) || this.mode !== "selecting") return;
+      this.releaseSnapshot();
+      this.snapshotUrl = pendingSnapshotUrl;
+      pendingSnapshotUrl = null;
+      this.sourceImage = image;
+      this.cornerPoints = [];
+      this.previewPoint = null;
+      this.roiAdjustment = null;
+      this.installCanvas();
+      this.notice.textContent = this.text("roiSnapshotRefreshed");
+    } catch (_error) {
+      if (this.isRequestCurrent(context)) this.notice.textContent = this.text("roiSnapshotFailed");
+    } finally {
+      if (pendingSnapshotUrl) URL.revokeObjectURL(pendingSnapshotUrl);
+      if (this.isRequestCurrent(context)) {
+        this.scanning = false;
+        this.updateControls();
+      }
+    }
+  }
+
   installCanvas() {
     const frame = this.preview.querySelector(".camera-frame");
     if (!frame || !this.sourceImage) return;
@@ -1286,6 +1334,10 @@ export class CameraDetail {
     this.paintCanvas();
 
     canvas.addEventListener("pointermove", event => {
+      if (this.roiAdjustment) {
+        this.updateRoiAdjustment(event);
+        return;
+      }
       if (this.cornerPoints.length) {
         this.previewPoint = this.canvasPoint(event);
         this.paintCanvas();
@@ -1299,13 +1351,130 @@ export class CameraDetail {
       }
     });
     canvas.addEventListener("pointerdown", event => {
-      this.selectPoint(event);
+      this.beginRoiAdjustment(event);
     });
+    canvas.addEventListener("pointerup", event => this.finishRoiAdjustment(event));
+    canvas.addEventListener("pointercancel", event => this.finishRoiAdjustment(event));
     canvas.addEventListener("pointerleave", () => {
+      if (this.roiAdjustment) return;
       if (!this.cornerPoints.length) return;
       this.previewPoint = null;
       this.paintCanvas();
     });
+  }
+
+  beginRoiAdjustment(event) {
+    if (event.button !== 0 || this.mode !== "selecting") return;
+    const point = this.canvasPoint(event);
+    const adjustment = this.roiAdjustmentAt(point);
+    if (!adjustment) {
+      this.selectPoint(event);
+      return;
+    }
+    event.preventDefault();
+    this.roiAdjustment = {
+      ...adjustment,
+      pointerId: event.pointerId,
+      startPoint: point,
+      original: this.cloneRoi(this.draftRois[adjustment.index]),
+      originalCorners: this.referenceForRoi(adjustment.index)?.corners || null,
+    };
+    this.canvas.setPointerCapture?.(event.pointerId);
+  }
+
+  roiAdjustmentAt(point) {
+    const index = this.selectedRoiIndex;
+    if (index === null || index >= this.draftRois.length || this.cornerPoints.length) return null;
+    const roi = this.draftRois[index];
+    const radius = .018;
+    const reference = this.referenceForRoi(index);
+    const corners = Array.isArray(reference?.corners) ? reference.corners : roi.manual_corners;
+    if (Array.isArray(corners) && corners.length === 4) {
+      const cornerIndex = corners.findIndex(corner => (
+        Math.hypot(point.x - Number(corner[0]), point.y - Number(corner[1])) <= radius
+      ));
+      if (cornerIndex >= 0) return {index, kind: "quad", cornerIndex};
+    }
+    const handles = {
+      nw: [roi.x, roi.y], ne: [roi.x + roi.width, roi.y],
+      se: [roi.x + roi.width, roi.y + roi.height], sw: [roi.x, roi.y + roi.height],
+    };
+    const handle = Object.entries(handles).find(([, corner]) => (
+      Math.hypot(point.x - corner[0], point.y - corner[1]) <= radius
+    ));
+    if (handle) return {index, kind: "resize", handle: handle[0]};
+    if (this.roiAtPoint(point) === index) return {index, kind: "move"};
+    return null;
+  }
+
+  updateRoiAdjustment(event) {
+    const adjustment = this.roiAdjustment;
+    if (!adjustment || adjustment.pointerId !== event.pointerId) return;
+    const point = this.canvasPoint(event);
+    const {index, kind, original} = adjustment;
+    if (kind === "resize") {
+      this.draftRois[index] = this.cloneRoi({
+        ...resizeRoiFromHandle(original, adjustment.handle, point),
+        manual_corners: original.manual_corners,
+      });
+    } else if (kind === "quad") {
+      const boundedPoint = {
+        x: Math.max(original.x, Math.min(original.x + original.width, point.x)),
+        y: Math.max(original.y, Math.min(original.y + original.height, point.y)),
+      };
+      const corners = moveQuadCorner(
+        adjustment.originalCorners,
+        adjustment.cornerIndex,
+        boundedPoint,
+      );
+      this.draftRois[index] = this.cloneRoi({
+        ...original,
+        manual_corners: corners,
+      });
+      this.setDraftReferenceCorners(index, corners);
+    } else {
+      const delta = {x: point.x - adjustment.startPoint.x, y: point.y - adjustment.startPoint.y};
+      const moved = translateRoi(original, delta);
+      const actualDelta = {x: moved.x - original.x, y: moved.y - original.y};
+      const manualCorners = Array.isArray(original.manual_corners)
+        ? original.manual_corners.map(corner => [
+          Math.max(0, Math.min(1, Number(corner[0]) + actualDelta.x)),
+          Math.max(0, Math.min(1, Number(corner[1]) + actualDelta.y)),
+        ])
+        : undefined;
+      this.draftRois[index] = this.cloneRoi({...moved, manual_corners: manualCorners});
+      if (Array.isArray(adjustment.originalCorners)) {
+        this.setDraftReferenceCorners(index, adjustment.originalCorners.map(corner => [
+          Math.max(0, Math.min(1, Number(corner[0]) + actualDelta.x)),
+          Math.max(0, Math.min(1, Number(corner[1]) + actualDelta.y)),
+        ]));
+      }
+    }
+    this.paintCanvas();
+    this.renderRoiReview();
+  }
+
+  finishRoiAdjustment(event) {
+    if (!this.roiAdjustment || this.roiAdjustment.pointerId !== event.pointerId) return;
+    this.canvas.releasePointerCapture?.(event.pointerId);
+    this.roiAdjustment = null;
+    this.updateControls();
+  }
+
+  setDraftReferenceCorners(index, corners) {
+    const slot = this.slotById(this.draftRoiAssignments[index]);
+    const reference = this.referenceForRoi(index);
+    if (!slot || !reference || !Array.isArray(corners) || corners.length !== 4) return;
+    const savedView = (slot.views || []).find(view => view.camera_id === this.cameraId);
+    this.draftScanDetections[index] = {
+      ...reference,
+      tag_id: slot.tag_id,
+      family: reference.family || savedView?.reference_family,
+      expected_bits: reference.expected_bits || savedView?.reference_expected_bits,
+      corners,
+      reference_source: reference.reference_source || savedView?.reference_source || "manual_adjustment",
+      reference_status: reference.reference_status || savedView?.reference_status || "ACTIVE",
+    };
   }
 
   selectPoint(event) {
@@ -1320,7 +1489,7 @@ export class CameraDetail {
       if (hit >= 0) {
         this.selectedRoiIndex = hit;
         this.previewPoint = null;
-        if (label) label.textContent = this.text("roiSelected");
+        if (label) label.textContent = this.text("roiAdjustHint");
         this.paintCanvas();
         this.updateAssignmentEditor();
         this.updateControls();
@@ -1532,6 +1701,33 @@ export class CameraDetail {
       context.stroke();
       context.restore();
     });
+    const selectedIndex = this.selectedRoiIndex;
+    if (selectedIndex !== null && this.draftRois[selectedIndex]) {
+      const roi = this.draftRois[selectedIndex];
+      const handleSize = Math.max(10, Math.round(width / 90));
+      const rectangleHandles = [
+        [roi.x, roi.y], [roi.x + roi.width, roi.y],
+        [roi.x + roi.width, roi.y + roi.height], [roi.x, roi.y + roi.height],
+      ];
+      context.save();
+      context.fillStyle = "#f8fafc";
+      context.strokeStyle = "#ef4444";
+      context.lineWidth = Math.max(2, Math.round(width / 650));
+      rectangleHandles.forEach(([x, y]) => {
+        context.fillRect(x * width - handleSize / 2, y * height - handleSize / 2, handleSize, handleSize);
+        context.strokeRect(x * width - handleSize / 2, y * height - handleSize / 2, handleSize, handleSize);
+      });
+      const corners = this.referenceForRoi(selectedIndex)?.corners || roi.manual_corners;
+      if (Array.isArray(corners) && corners.length === 4) {
+        context.fillStyle = "#f59e0b";
+        corners.forEach(([x, y]) => {
+          context.beginPath();
+          context.arc(Number(x) * width, Number(y) * height, handleSize * .6, 0, Math.PI * 2);
+          context.fill();
+        });
+      }
+      context.restore();
+    }
     const draftCorners = this.previewPoint
       ? [...this.cornerPoints, this.previewPoint]
       : this.cornerPoints;
@@ -1590,12 +1786,94 @@ export class CameraDetail {
     });
   }
 
+  roiReviewState(index) {
+    if (!this.draftRoiAssignments[index]) return "unassigned";
+    const status = this.commissioningStatusForRoi(index);
+    return status === "ACTIVE" || status === "RUNTIME_VERIFIED" ? "ready" : "pending";
+  }
+
+  renderRoiReview() {
+    const visible = this.mode === "selecting" && this.draftRois.length > 0;
+    this.roiReview.hidden = !visible;
+    if (!visible) return;
+    const states = this.draftRois.map((_roi, index) => this.roiReviewState(index));
+    const counts = states.reduce((total, state) => ({
+      ...total,
+      [state]: total[state] + 1,
+    }), {ready: 0, pending: 0, unassigned: 0});
+    const reviewSummary = this.text("roiReviewSummary", {
+      total: this.draftRois.length,
+      ...counts,
+    });
+    this.roiReviewSummary.textContent = this.lastScanSummary
+      ? `${reviewSummary} · ${this.text("roiScanReviewSummary", this.lastScanSummary)}`
+      : reviewSummary;
+    const items = this.draftRois.map((_roi, index) => {
+      const slot = this.slotById(this.draftRoiAssignments[index]);
+      const state = states[index];
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `roi-review-item ${index === this.selectedRoiIndex ? "is-selected" : ""}`;
+      item.dataset.roiIndex = String(index);
+      const ordinal = document.createElement("span");
+      ordinal.className = "roi-review-index";
+      ordinal.textContent = String(index + 1).padStart(2, "0");
+      const main = document.createElement("span");
+      main.className = "roi-review-main";
+      const title = document.createElement("strong");
+      title.textContent = slot
+        ? this.text("roiWarehouseCanvasLabel", {position: this.slotPosition(slot)})
+        : `ROI ${index + 1}`;
+      const detail = document.createElement("span");
+      detail.textContent = slot
+        ? `Tag ID ${slot.tag_id}`
+        : this.text("roiWarehouseUnassigned");
+      main.append(title, detail);
+      const status = document.createElement("span");
+      status.className = `roi-review-status ${state}`;
+      status.textContent = this.text({
+        ready: "roiReviewReady",
+        pending: "roiReviewPending",
+        unassigned: "roiReviewUnassigned",
+      }[state]);
+      item.append(ordinal, main, status);
+      item.addEventListener("click", () => this.selectRoiForReview(index));
+      return item;
+    });
+    this.roiReviewList.replaceChildren(...items);
+  }
+
+  selectRoiForReview(index) {
+    if (this.mode !== "selecting" || index < 0 || index >= this.draftRois.length) return;
+    this.selectedRoiIndex = index;
+    this.cornerPoints = [];
+    this.previewPoint = null;
+    const label = this.preview.querySelector(".selection-label");
+    if (label) label.textContent = this.text("roiAdjustHint");
+    this.paintCanvas();
+    this.updateControls();
+  }
+
+  selectNextRoiIssue() {
+    const start = this.selectedRoiIndex ?? -1;
+    const count = this.draftRois.length;
+    const next = Array.from({length: count}, (_value, offset) => (start + offset + 1) % count)
+      .find(index => this.roiReviewState(index) !== "ready");
+    if (next !== undefined) this.selectRoiForReview(next);
+  }
+
+  focusFirstRoiIssue() {
+    const next = this.draftRois.findIndex((_roi, index) => this.roiReviewState(index) !== "ready");
+    if (next >= 0) this.selectedRoiIndex = next;
+  }
+
   updateControls() {
     const selecting = this.mode === "selecting";
     const busy = this.mode === "loading" || this.mode === "saving";
     this.setupButton.hidden = selecting;
     this.finishButton.hidden = !selecting;
     this.resetButton.hidden = !selecting;
+    this.refreshSnapshotButton.hidden = !selecting;
     // Automatic scanning is a first-class setup path, not a sub-action hidden
     // behind manual drawing mode.
     this.scanButton.hidden = false;
@@ -1608,6 +1886,7 @@ export class CameraDetail {
     this.setupButton.disabled = busy;
     this.finishButton.disabled = busy;
     this.resetButton.disabled = busy;
+    this.refreshSnapshotButton.disabled = busy || this.scanning;
     this.scanButton.disabled = busy || this.scanning;
     this.scanSelectedButton.disabled = busy || this.scanning;
     this.manualReferenceButton.disabled = busy || this.scanning;
@@ -1615,8 +1894,11 @@ export class CameraDetail {
     this.saveButton.disabled = busy || selecting;
     this.saveButton.textContent = this.mode === "saving"
       ? this.text("saving")
-      : this.cameraId ? this.text("saveConfiguration") : this.text("createAndConnect");
+      : this.cameraId && this.isDirty()
+        ? this.text("saveAndApplyRois")
+        : this.cameraId ? this.text("saveConfiguration") : this.text("createAndConnect");
     this.updateAssignmentEditor();
+    this.renderRoiReview();
   }
 
   isDirty() {
@@ -1677,6 +1959,7 @@ export class CameraDetail {
       if (!this.isRequestCurrent(context)) return;
       const detections = result?.detections || [];
       if (!detections.length) {
+        this.lastScanSummary = {found: 0};
         this.notice.textContent = this.text("scanNoTags");
         return;
       }
@@ -1691,6 +1974,7 @@ export class CameraDetail {
       this.draftRoiAssignments = validDetections.map(detection => (
         slots.find(slot => slot.tag_id === detection.tag_id)?.id || ""
       ));
+      this.lastScanSummary = {found: validDetections.length};
       this.selectedRoiIndex = this.draftRois.length ? 0 : null;
       this.notice.textContent = this.text("scanFound").replace("{n}", detections.length);
       // Paint immediately even if the user is not inside beginSelection (the
@@ -1702,6 +1986,7 @@ export class CameraDetail {
         this.paintCanvas();
       }
       this.updateAssignmentEditor();
+      this.focusFirstRoiIssue();
       this.updateControls();
     } catch (_error) {
       if (this.isRequestCurrent(context)) {

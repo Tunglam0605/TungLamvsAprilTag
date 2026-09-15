@@ -415,10 +415,21 @@
                 <div class="roi-actions">
                   <button id="roiScan" class="button primary" type="button" data-i18n="roiScan">Quét tự động</button>
                   <button id="roiSetup" class="button secondary" type="button" data-i18n="roiSelect">Vẽ ROI 4 góc</button>
+                  <button id="roiRefreshSnapshot" class="button secondary" type="button" hidden data-i18n="roiRefreshSnapshot">Nạp ảnh mới</button>
                   <button id="roiFinish" class="button primary" type="button" hidden data-i18n="roiFinishSelection">Hoàn tất</button>
                   <button id="roiReset" class="button secondary" type="button" hidden data-i18n="roiReset">Dùng toàn ảnh</button>
                   <button id="roiDelete" class="button secondary danger" type="button" hidden data-i18n="roiDelete">Xóa ROI</button>
                 </div>
+                <section id="roiReview" class="roi-review" hidden aria-labelledby="roiReviewTitle">
+                  <div class="roi-review-heading">
+                    <div>
+                      <strong id="roiReviewTitle" data-i18n="roiReviewTitle">Rà soát ROI</strong>
+                      <p id="roiReviewSummary" class="field-hint"></p>
+                    </div>
+                    <button id="roiNextIssue" class="button secondary" type="button" data-i18n="roiNextIssue">Tới ROI cần xử lý</button>
+                  </div>
+                  <div id="roiReviewList" class="roi-review-list" aria-live="polite"></div>
+                </section>
                 <div id="roiAssignmentEditor" class="roi-assignment-editor" hidden>
                   <div class="roi-assignment-field">
                     <label for="roiSlotAssignment" data-i18n="roiWarehousePosition">Gán ROI vào vị trí kho</label>

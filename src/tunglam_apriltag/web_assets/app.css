@@ -1247,6 +1247,24 @@ body.camera-wall-expanded { overflow: hidden; }
 .roi-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .roi-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .roi-actions .button { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font-size: 12px; line-height: 1.25; white-space: normal; }
+.roi-review { display: grid; gap: 10px; margin-top: 12px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-soft); }
+.roi-review[hidden] { display: none; }
+.roi-review-heading { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
+.roi-review-heading strong { font-size: 12px; }
+.roi-review-heading .field-hint { margin: 3px 0 0; }
+.roi-review-heading .button { flex: 0 0 auto; min-height: 36px; padding: 6px 9px; font-size: 11px; }
+.roi-review-list { display: grid; gap: 6px; max-height: 260px; overflow: auto; padding-right: 2px; }
+.roi-review-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); text-align: left; }
+.roi-review-item:hover, .roi-review-item:focus-visible { border-color: var(--accent); outline: none; }
+.roi-review-item.is-selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.roi-review-index { color: var(--muted); font: 700 11px "Fira Code", Consolas, monospace; }
+.roi-review-main { display: grid; gap: 2px; min-width: 0; }
+.roi-review-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.roi-review-main span { color: var(--muted); font-size: 10px; }
+.roi-review-status { padding: 2px 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 9px; font-weight: 800; white-space: nowrap; }
+.roi-review-status.ready { color: var(--accent); }
+.roi-review-status.pending { color: var(--warning); }
+.roi-review-status.unassigned { color: var(--danger); }
 .roi-assignment-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; margin-top: 12px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-soft); }
 .roi-assignment-editor[hidden] { display: none; }
 .roi-assignment-field { display: grid; gap: 7px; min-width: 0; }

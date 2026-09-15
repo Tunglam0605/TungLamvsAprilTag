@@ -451,6 +451,23 @@ def test_camera_debug_preferences_are_server_owned() -> None:
     assert "camera.draw_detections ? camera.overlay : null" in streams
 
 
+def test_roi_commissioning_workspace_supports_review_and_direct_adjustment() -> None:
+    html = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+    detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")
+    styles = (ASSET_ROOT / "app.css").read_text(encoding="utf-8")
+
+    assert 'id="roiReview"' in html
+    assert 'id="roiRefreshSnapshot"' in html
+    assert "renderRoiReview()" in detail
+    assert "beginRoiAdjustment" in detail
+    assert "updateRoiAdjustment" in detail
+    assert "resizeRoiFromHandle" in detail
+    assert "lastScanSummary" in detail
+    assert "focusFirstRoiIssue" in detail
+    assert "saveAndApplyRois" in detail
+    assert ".roi-review-list" in styles
+
+
 def test_camera_debug_refresh_is_throttled_outside_the_frame_event_path() -> None:
     """SSE camera updates must not turn the debug API into a request storm."""
     detail = (ASSET_ROOT / "camera-detail.js").read_text(encoding="utf-8")

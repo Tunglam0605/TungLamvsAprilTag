@@ -8,6 +8,54 @@ export function clampRoi(roi) {
   return {x, y, width, height};
 }
 
+export function translateRoi(roi, delta) {
+  // Move a ROI without changing its size or allowing it outside the frame.
+  const current = clampRoi(roi);
+  const deltaX = Number(delta?.x) || 0;
+  const deltaY = Number(delta?.y) || 0;
+  return {
+    ...current,
+    x: Math.max(0, Math.min(1 - current.width, current.x + deltaX)),
+    y: Math.max(0, Math.min(1 - current.height, current.y + deltaY)),
+  };
+}
+
+export function resizeRoiFromHandle(roi, handle, point) {
+  // Resize one rectangle corner while preserving a small valid work area.
+  const current = clampRoi(roi);
+  const minimum = 0.001;
+  const right = current.x + current.width;
+  const bottom = current.y + current.height;
+  const x = Math.max(0, Math.min(1, Number(point?.x) || 0));
+  const y = Math.max(0, Math.min(1, Number(point?.y) || 0));
+  let left = current.x;
+  let top = current.y;
+  let nextRight = right;
+  let nextBottom = bottom;
+  if (handle.includes("w")) left = Math.min(x, right - minimum);
+  if (handle.includes("e")) nextRight = Math.max(x, current.x + minimum);
+  if (handle.includes("n")) top = Math.min(y, bottom - minimum);
+  if (handle.includes("s")) nextBottom = Math.max(y, current.y + minimum);
+  return clampRoi({
+    x: left,
+    y: top,
+    width: nextRight - left,
+    height: nextBottom - top,
+  });
+}
+
+export function moveQuadCorner(corners, index, point) {
+  // Return a quadrilateral with one perspective corner clamped to the frame.
+  if (!Array.isArray(corners) || corners.length !== 4 || index < 0 || index >= 4) {
+    return corners;
+  }
+  const x = Math.max(0, Math.min(1, Number(point?.x) || 0));
+  const y = Math.max(0, Math.min(1, Number(point?.y) || 0));
+  return corners.map((corner, cornerIndex) => (
+    cornerIndex === index ? [x, y] : [Number(corner[0]), Number(corner[1])]
+  ));
+}
+
 export function normalizedCanvasPoint(canvas, event) {
   const bounds = canvas.getBoundingClientRect();
   return {
