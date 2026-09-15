@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
+from tunglam_apriltag.detection import partial_tag_matcher as partial_matcher_module
 from tunglam_apriltag.detection.families import TAG_FAMILIES
 from tunglam_apriltag.detection.geometry_guard import GeometryAssessment
 from tunglam_apriltag.detection.partial_tag_matcher import (
@@ -240,10 +241,14 @@ def test_learned_empty_reference_can_be_restored_after_matcher_restart() -> None
     assert restored.adaptive_reference_ready
 
 
-def test_trusted_adaptive_reference_includes_the_five_accepted_roi_thumbnails() -> None:
-    """Admin evidence is sourced only from the strong frames that built the model."""
+def test_trusted_adaptive_reference_keeps_five_initial_and_five_recent_samples(
+    monkeypatch,
+) -> None:
+    """Reference evidence keeps provenance without continuously writing every strong frame."""
     frame, original, _geometry = _clean_fixture()
     saved: list[AdaptiveEmptyReferenceSnapshot] = []
+    clock = [1_700_000_000.0]
+    monkeypatch.setattr(partial_matcher_module.time, "time", lambda: clock[0])
     matcher = PartialTagMatcher(
         original.pattern,
         tuple(tuple(point) for point in original.normalized_corners),
@@ -257,12 +262,27 @@ def test_trusted_adaptive_reference_includes_the_five_accepted_roi_thumbnails() 
     snapshot = saved[0]
     assert snapshot.samples == 5
     assert snapshot.updated_at is not None
-    assert len(snapshot.thumbnails) == 5
+    assert len(snapshot.initial_thumbnails) == 5
+    assert snapshot.recent_thumbnails == ()
     assert all(
         cv2.imdecode(np.frombuffer(thumbnail, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
         is not None
-        for thumbnail in snapshot.thumbnails
+        for thumbnail in snapshot.initial_thumbnails
     )
+
+    # Strong frames update the in-memory signature but do not trigger disk I/O
+    # until this camera/slot reaches the five-minute persistence interval.
+    clock[0] += 299.0
+    matcher.match(frame)
+    assert len(saved) == 1
+
+    for _index in range(6):
+        clock[0] += 300.0
+        matcher.match(frame)
+
+    assert len(saved) == 7
+    assert len(saved[-1].initial_thumbnails) == 5
+    assert len(saved[-1].recent_thumbnails) == 5
 
 
 @pytest.mark.parametrize(

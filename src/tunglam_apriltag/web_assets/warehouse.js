@@ -838,27 +838,39 @@ export class WarehouseView {
         time: updatedAt,
       });
       card.append(title, meta);
-      if (!reference.thumbnail_count) {
+      const initialCount = Number(
+        reference.initial_thumbnail_count ?? reference.thumbnail_count ?? 0,
+      );
+      const recentCount = Number(reference.recent_thumbnail_count ?? 0);
+      if (!initialCount && !recentCount) {
         const unavailable = document.createElement("p");
         unavailable.className = "field-hint";
         unavailable.textContent = this.text("adaptiveReferenceLegacy");
         card.append(unavailable);
         return card;
       }
-      const gallery = document.createElement("div");
-      gallery.className = "adaptive-reference-gallery";
-      for (let index = 0; index < reference.thumbnail_count; index += 1) {
-        const image = document.createElement("img");
-        image.loading = "lazy";
-        image.decoding = "async";
-        image.src = `/api/adaptive-references/${encodeURIComponent(reference.reference_id)}/thumbnails/${index}.jpg`;
-        image.alt = this.text("adaptiveReferenceThumbnailAlt", {
-          camera: title.textContent,
-          index: index + 1,
-        });
-        gallery.append(image);
-      }
-      card.append(gallery);
+      const appendGallery = (headingKey, count, offset) => {
+        if (!count) return;
+        const heading = document.createElement("strong");
+        heading.className = "adaptive-reference-gallery-heading";
+        heading.textContent = this.text(headingKey, {count});
+        const gallery = document.createElement("div");
+        gallery.className = "adaptive-reference-gallery";
+        for (let index = 0; index < count; index += 1) {
+          const image = document.createElement("img");
+          image.loading = "lazy";
+          image.decoding = "async";
+          image.src = `/api/adaptive-references/${encodeURIComponent(reference.reference_id)}/thumbnails/${offset + index}.jpg`;
+          image.alt = this.text("adaptiveReferenceThumbnailAlt", {
+            camera: title.textContent,
+            index: offset + index + 1,
+          });
+          gallery.append(image);
+        }
+        card.append(heading, gallery);
+      };
+      appendGallery("adaptiveReferenceInitialSamples", initialCount, 0);
+      appendGallery("adaptiveReferenceRecentSamples", recentCount, initialCount);
       return card;
     });
     this.adaptiveReferenceList.replaceChildren(...cards);

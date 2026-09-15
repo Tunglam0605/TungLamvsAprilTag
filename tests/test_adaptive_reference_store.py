@@ -56,7 +56,8 @@ def test_store_retains_admin_visual_evidence_for_a_trusted_reference(tmp_path) -
         (0.5, -0.5, 0.5, -0.5),
         5,
         updated_at=1_700_000_000.0,
-        thumbnails=(b"first-thumbnail", b"second-thumbnail"),
+        initial_thumbnails=(b"first-thumbnail",),
+        recent_thumbnails=(b"second-thumbnail",),
     )
 
     store.save(key, snapshot)
@@ -70,6 +71,8 @@ def test_store_retains_admin_visual_evidence_for_a_trusted_reference(tmp_path) -
             "tag_id": 4,
             "samples": 5,
             "updated_at": 1_700_000_000.0,
+            "initial_thumbnail_count": 1,
+            "recent_thumbnail_count": 1,
             "thumbnail_count": 2,
             "similarity_threshold": 0.96,
         }

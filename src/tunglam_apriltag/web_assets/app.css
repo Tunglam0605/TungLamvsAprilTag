@@ -1517,6 +1517,7 @@ body.camera-wall-expanded { overflow: hidden; }
 .adaptive-reference-card { padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--surface) 90%, var(--accent) 10%); }
 .adaptive-reference-card h4, .adaptive-reference-card p { margin: 0; }
 .adaptive-reference-card p { margin-top: 5px; }
+.adaptive-reference-gallery-heading { display: block; margin-top: 12px; font-size: 12px; }
 .adaptive-reference-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .adaptive-reference-gallery img { width: 96px; height: 96px; object-fit: contain; image-rendering: pixelated; border: 1px solid var(--border); border-radius: 6px; background: #101820; }
 .warehouse-status-table td { height: 82px; font-size: 12px; font-weight: 800; }

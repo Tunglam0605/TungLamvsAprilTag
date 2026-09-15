@@ -48,7 +48,7 @@ class AdaptiveReferenceKey:
 class AdaptiveReferenceStore:
     """Small atomic JSON cache; invalid cache content always fails closed."""
 
-    _SCHEMA_VERSION = 2
+    _SCHEMA_VERSION = 3
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
@@ -66,7 +66,10 @@ class AdaptiveReferenceStore:
         reference = snapshot.get("reference")
         samples = snapshot.get("samples")
         updated_at = snapshot.get("updated_at")
-        thumbnails = snapshot.get("thumbnails", [])
+        initial_thumbnails = snapshot.get(
+            "initial_thumbnails", snapshot.get("thumbnails", [])
+        )
+        recent_thumbnails = snapshot.get("recent_thumbnails", [])
         if (
             not isinstance(reference, list)
             or not isinstance(samples, int)
@@ -79,24 +82,34 @@ class AdaptiveReferenceStore:
                 updated_at is not None
                 and (not isinstance(updated_at, (int, float)) or not math.isfinite(updated_at))
             )
-            or not isinstance(thumbnails, list)
+            or not isinstance(initial_thumbnails, list)
+            or not isinstance(recent_thumbnails, list)
         ):
             return None
         try:
-            decoded_thumbnails = tuple(
+            decoded_initial_thumbnails = tuple(
                 base64.b64decode(value.encode("ascii"), validate=True)
-                for value in thumbnails
+                for value in initial_thumbnails
+                if isinstance(value, str)
+            )
+            decoded_recent_thumbnails = tuple(
+                base64.b64decode(value.encode("ascii"), validate=True)
+                for value in recent_thumbnails
                 if isinstance(value, str)
             )
         except (ValueError, UnicodeEncodeError):
             return None
-        if len(decoded_thumbnails) != len(thumbnails):
+        if (
+            len(decoded_initial_thumbnails) != len(initial_thumbnails)
+            or len(decoded_recent_thumbnails) != len(recent_thumbnails)
+        ):
             return None
         return AdaptiveEmptyReferenceSnapshot(
             tuple(float(value) for value in reference),
             samples,
             float(updated_at) if updated_at is not None else None,
-            decoded_thumbnails,
+            decoded_initial_thumbnails,
+            decoded_recent_thumbnails,
         )
 
     def save(self, key: AdaptiveReferenceKey, snapshot: AdaptiveEmptyReferenceSnapshot) -> None:
@@ -110,8 +123,13 @@ class AdaptiveReferenceStore:
                 "reference": list(snapshot.reference),
                 "samples": snapshot.samples,
                 "updated_at": snapshot.updated_at,
-                "thumbnails": [
-                    base64.b64encode(image).decode("ascii") for image in snapshot.thumbnails
+                "initial_thumbnails": [
+                    base64.b64encode(image).decode("ascii")
+                    for image in snapshot.initial_thumbnails[:5]
+                ],
+                "recent_thumbnails": [
+                    base64.b64encode(image).decode("ascii")
+                    for image in snapshot.recent_thumbnails[-5:]
                 ],
             },
         }
@@ -128,7 +146,7 @@ class AdaptiveReferenceStore:
             return {}
         if (
             not isinstance(payload, dict)
-            or payload.get("schema_version") not in {1, self._SCHEMA_VERSION}
+            or payload.get("schema_version") not in {1, 2, self._SCHEMA_VERSION}
         ):
             return {}
         references = payload.get("references")
@@ -147,8 +165,15 @@ class AdaptiveReferenceStore:
             if not isinstance(key, dict) or not isinstance(snapshot, dict):
                 continue
             samples = snapshot.get("samples")
-            thumbnails = snapshot.get("thumbnails", [])
-            if not isinstance(samples, int) or not isinstance(thumbnails, list):
+            initial_thumbnails = snapshot.get(
+                "initial_thumbnails", snapshot.get("thumbnails", [])
+            )
+            recent_thumbnails = snapshot.get("recent_thumbnails", [])
+            if (
+                not isinstance(samples, int)
+                or not isinstance(initial_thumbnails, list)
+                or not isinstance(recent_thumbnails, list)
+            ):
                 continue
             rows.append(
                 {
@@ -158,7 +183,9 @@ class AdaptiveReferenceStore:
                     "tag_id": key.get("tag_id"),
                     "samples": samples,
                     "updated_at": snapshot.get("updated_at"),
-                    "thumbnail_count": len(thumbnails),
+                    "initial_thumbnail_count": len(initial_thumbnails),
+                    "recent_thumbnail_count": len(recent_thumbnails),
+                    "thumbnail_count": len(initial_thumbnails) + len(recent_thumbnails),
                     "similarity_threshold": 0.96,
                 }
             )
@@ -171,8 +198,18 @@ class AdaptiveReferenceStore:
         if not isinstance(record, dict) or index < 0:
             return None
         snapshot = record.get("snapshot")
-        thumbnails = snapshot.get("thumbnails", []) if isinstance(snapshot, dict) else []
-        if not isinstance(thumbnails, list) or index >= len(thumbnails):
+        initial_thumbnails = (
+            snapshot.get("initial_thumbnails", snapshot.get("thumbnails", []))
+            if isinstance(snapshot, dict)
+            else []
+        )
+        recent_thumbnails = (
+            snapshot.get("recent_thumbnails", []) if isinstance(snapshot, dict) else []
+        )
+        if not isinstance(initial_thumbnails, list) or not isinstance(recent_thumbnails, list):
+            return None
+        thumbnails = initial_thumbnails + recent_thumbnails
+        if index >= len(thumbnails):
             return None
         encoded = thumbnails[index]
         if not isinstance(encoded, str):

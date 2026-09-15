@@ -947,3 +947,5 @@ def test_admin_warehouse_view_renders_adaptive_reference_evidence() -> None:
 
     assert "/api/adaptive-references?slot_id=" in script
     assert "adaptiveReferencePanel" in page
+    assert "adaptiveReferenceInitialSamples" in script
+    assert "adaptiveReferenceRecentSamples" in script

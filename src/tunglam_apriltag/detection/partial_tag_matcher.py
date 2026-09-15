@@ -30,7 +30,8 @@ class AdaptiveEmptyReferenceSnapshot:
     reference: tuple[float, ...]
     samples: int
     updated_at: float | None = None
-    thumbnails: tuple[bytes, ...] = ()
+    initial_thumbnails: tuple[bytes, ...] = ()
+    recent_thumbnails: tuple[bytes, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -195,7 +196,9 @@ class PartialTagMatcher:
         self._adaptive_empty_reference: np.ndarray | None = None
         self._adaptive_empty_samples = 0
         self._adaptive_empty_updated_at: float | None = None
-        self._adaptive_empty_thumbnails: list[bytes] = []
+        self._adaptive_empty_initial_thumbnails: list[bytes] = []
+        self._adaptive_empty_recent_thumbnails: list[bytes] = []
+        self._adaptive_empty_last_persisted_at: float | None = None
 
     @property
     def canonical_size(self) -> int:
@@ -227,7 +230,8 @@ class PartialTagMatcher:
             tuple(float(value) for value in self._adaptive_empty_reference),
             self._adaptive_empty_samples,
             self._adaptive_empty_updated_at,
-            tuple(self._adaptive_empty_thumbnails),
+            tuple(self._adaptive_empty_initial_thumbnails),
+            tuple(self._adaptive_empty_recent_thumbnails),
         )
 
     def restore_adaptive_empty_snapshot(self, snapshot: AdaptiveEmptyReferenceSnapshot) -> bool:
@@ -248,7 +252,9 @@ class PartialTagMatcher:
         self._adaptive_empty_reference = (centered / norm).astype(np.float32)
         self._adaptive_empty_samples = int(snapshot.samples)
         self._adaptive_empty_updated_at = snapshot.updated_at
-        self._adaptive_empty_thumbnails = list(snapshot.thumbnails[:5])
+        self._adaptive_empty_initial_thumbnails = list(snapshot.initial_thumbnails[:5])
+        self._adaptive_empty_recent_thumbnails = list(snapshot.recent_thumbnails[-5:])
+        self._adaptive_empty_last_persisted_at = snapshot.updated_at
         return True
 
     def match(
@@ -535,16 +541,23 @@ class PartialTagMatcher:
         if signature is None:
             return
         was_ready = self.adaptive_empty_snapshot() is not None
-        thumbnail_added = False
-        if len(self._adaptive_empty_thumbnails) < 5:
-            encoded, thumbnail = cv2.imencode(
-                ".jpg",
-                evaluation.canonical,
-                [cv2.IMWRITE_JPEG_QUALITY, 85],
-            )
-            if encoded:
-                self._adaptive_empty_thumbnails.append(bytes(thumbnail))
-                thumbnail_added = True
+        now = time.time()
+        initial_thumbnail_added = False
+        recent_thumbnail_added = False
+        if len(self._adaptive_empty_initial_thumbnails) < 5:
+            thumbnail = self._encode_adaptive_thumbnail(evaluation.canonical)
+            if thumbnail is not None:
+                self._adaptive_empty_initial_thumbnails.append(thumbnail)
+                initial_thumbnail_added = True
+        elif (
+            self._adaptive_empty_last_persisted_at is None
+            or now - self._adaptive_empty_last_persisted_at >= 300.0
+        ):
+            thumbnail = self._encode_adaptive_thumbnail(evaluation.canonical)
+            if thumbnail is not None:
+                self._adaptive_empty_recent_thumbnails.append(thumbnail)
+                del self._adaptive_empty_recent_thumbnails[:-5]
+                recent_thumbnail_added = True
         if self._adaptive_empty_reference is None:
             self._adaptive_empty_reference = signature
         else:
@@ -554,14 +567,24 @@ class PartialTagMatcher:
             if normalized is not None:
                 self._adaptive_empty_reference = normalized
         self._adaptive_empty_samples += 1
-        self._adaptive_empty_updated_at = time.time()
+        self._adaptive_empty_updated_at = now
         snapshot = self.adaptive_empty_snapshot()
-        if (
+        should_persist = (
             snapshot is not None
-            and self._adaptive_empty_ready_callback
-            and (not was_ready or thumbnail_added)
-        ):
-            self._adaptive_empty_ready_callback(snapshot)
+            and (not was_ready or initial_thumbnail_added or recent_thumbnail_added)
+        )
+        if should_persist:
+            self._adaptive_empty_last_persisted_at = now
+            if self._adaptive_empty_ready_callback:
+                self._adaptive_empty_ready_callback(snapshot)
+
+    @staticmethod
+    def _encode_adaptive_thumbnail(canonical: np.ndarray) -> bytes | None:
+        """Encode one small canonical ROI only at a controlled persistence point."""
+        encoded, thumbnail = cv2.imencode(
+            ".jpg", canonical, [cv2.IMWRITE_JPEG_QUALITY, 85]
+        )
+        return bytes(thumbnail) if encoded else None
 
     def _search_alignment(
         self,
