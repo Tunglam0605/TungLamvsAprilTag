@@ -29,6 +29,8 @@ class AdaptiveEmptyReferenceSnapshot:
 
     reference: tuple[float, ...]
     samples: int
+    updated_at: float | None = None
+    thumbnails: tuple[bytes, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,6 +194,8 @@ class PartialTagMatcher:
         self._tracking_template_observed = False
         self._adaptive_empty_reference: np.ndarray | None = None
         self._adaptive_empty_samples = 0
+        self._adaptive_empty_updated_at: float | None = None
+        self._adaptive_empty_thumbnails: list[bytes] = []
 
     @property
     def canonical_size(self) -> int:
@@ -222,6 +226,8 @@ class PartialTagMatcher:
         return AdaptiveEmptyReferenceSnapshot(
             tuple(float(value) for value in self._adaptive_empty_reference),
             self._adaptive_empty_samples,
+            self._adaptive_empty_updated_at,
+            tuple(self._adaptive_empty_thumbnails),
         )
 
     def restore_adaptive_empty_snapshot(self, snapshot: AdaptiveEmptyReferenceSnapshot) -> bool:
@@ -241,6 +247,8 @@ class PartialTagMatcher:
             return False
         self._adaptive_empty_reference = (centered / norm).astype(np.float32)
         self._adaptive_empty_samples = int(snapshot.samples)
+        self._adaptive_empty_updated_at = snapshot.updated_at
+        self._adaptive_empty_thumbnails = list(snapshot.thumbnails[:5])
         return True
 
     def match(
@@ -481,6 +489,7 @@ class PartialTagMatcher:
             * sharpness_quality
         )
         return _MatchEvaluation(
+            canonical=canonical,
             readings=readings,
             medians=medians,
             readable_bits=readable_count,
@@ -526,6 +535,16 @@ class PartialTagMatcher:
         if signature is None:
             return
         was_ready = self.adaptive_empty_snapshot() is not None
+        thumbnail_added = False
+        if len(self._adaptive_empty_thumbnails) < 5:
+            encoded, thumbnail = cv2.imencode(
+                ".jpg",
+                evaluation.canonical,
+                [cv2.IMWRITE_JPEG_QUALITY, 85],
+            )
+            if encoded:
+                self._adaptive_empty_thumbnails.append(bytes(thumbnail))
+                thumbnail_added = True
         if self._adaptive_empty_reference is None:
             self._adaptive_empty_reference = signature
         else:
@@ -535,8 +554,13 @@ class PartialTagMatcher:
             if normalized is not None:
                 self._adaptive_empty_reference = normalized
         self._adaptive_empty_samples += 1
+        self._adaptive_empty_updated_at = time.time()
         snapshot = self.adaptive_empty_snapshot()
-        if not was_ready and snapshot is not None and self._adaptive_empty_ready_callback:
+        if (
+            snapshot is not None
+            and self._adaptive_empty_ready_callback
+            and (not was_ready or thumbnail_added)
+        ):
             self._adaptive_empty_ready_callback(snapshot)
 
     def _search_alignment(
@@ -864,6 +888,7 @@ _UNKNOWN = np.int8(2)
 class _MatchEvaluation:
     """Internal metrics for one candidate camera-shake translation."""
 
+    canonical: np.ndarray
     readings: np.ndarray
     medians: np.ndarray
     readable_bits: int

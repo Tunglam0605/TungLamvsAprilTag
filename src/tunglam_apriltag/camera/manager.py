@@ -2083,6 +2083,21 @@ class CameraMonitorManager:
             )
         return worker.source_jpeg(maximum_width=1280, quality=76)
 
+    def adaptive_reference_inspection(self, *, slot_id: str | None = None) -> dict[str, object]:
+        """Return only administrator-safe metadata for durable empty references."""
+        store = self._adaptive_reference_store
+        if store is None:
+            return {"references": []}
+        rows = store.inspection_rows()
+        if slot_id is not None:
+            rows = [row for row in rows if row["slot_id"] == slot_id]
+        return {"references": rows}
+
+    def adaptive_reference_thumbnail(self, reference_id: str, index: int) -> bytes | None:
+        """Return one previously accepted canonical ROI thumbnail."""
+        store = self._adaptive_reference_store
+        return store.thumbnail(reference_id, index) if store is not None else None
+
     def rescan_camera_references(
         self,
         camera_id: str,

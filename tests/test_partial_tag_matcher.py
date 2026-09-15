@@ -240,6 +240,31 @@ def test_learned_empty_reference_can_be_restored_after_matcher_restart() -> None
     assert restored.adaptive_reference_ready
 
 
+def test_trusted_adaptive_reference_includes_the_five_accepted_roi_thumbnails() -> None:
+    """Admin evidence is sourced only from the strong frames that built the model."""
+    frame, original, _geometry = _clean_fixture()
+    saved: list[AdaptiveEmptyReferenceSnapshot] = []
+    matcher = PartialTagMatcher(
+        original.pattern,
+        tuple(tuple(point) for point in original.normalized_corners),
+        adaptive_empty_ready_callback=saved.append,
+    )
+
+    for _index in range(5):
+        assert matcher.match(frame).visible
+
+    assert len(saved) == 1
+    snapshot = saved[0]
+    assert snapshot.samples == 5
+    assert snapshot.updated_at is not None
+    assert len(snapshot.thumbnails) == 5
+    assert all(
+        cv2.imdecode(np.frombuffer(thumbnail, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        is not None
+        for thumbnail in snapshot.thumbnails
+    )
+
+
 @pytest.mark.parametrize(
     "snapshot",
     (

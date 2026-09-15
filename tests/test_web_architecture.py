@@ -938,3 +938,12 @@ def test_slot_history_exposes_a_professional_confirmation_snapshot() -> None:
     assert 'slotHistoryReason: "Cơ sở xác nhận: {reason}"' in translations
     assert ".slot-history-technical-grid" in styles
     assert ".image-lightbox-diagnostics" in styles
+
+
+def test_admin_warehouse_view_renders_adaptive_reference_evidence() -> None:
+    """The authenticated warehouse editor must expose stored ROI sample evidence."""
+    script = (ASSET_ROOT / "warehouse.js").read_text(encoding="utf-8")
+    page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
+
+    assert "/api/adaptive-references?slot_id=" in script
+    assert "adaptiveReferencePanel" in page

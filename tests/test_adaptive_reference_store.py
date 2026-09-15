@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 
 from tunglam_apriltag.detection.adaptive_reference_store import (
     AdaptiveReferenceKey,
@@ -45,3 +46,52 @@ def test_malformed_store_is_ignored_without_preventing_future_save(tmp_path) -> 
     assert store.load(key) is None
     store.save(key, snapshot)
     assert AdaptiveReferenceStore(path).load(key) == snapshot
+
+
+def test_store_retains_admin_visual_evidence_for_a_trusted_reference(tmp_path) -> None:
+    """An administrator can inspect the exact accepted ROI samples after restart."""
+    store = AdaptiveReferenceStore(tmp_path / "adaptive-empty-references.json")
+    key = _key()
+    snapshot = AdaptiveEmptyReferenceSnapshot(
+        (0.5, -0.5, 0.5, -0.5),
+        5,
+        updated_at=1_700_000_000.0,
+        thumbnails=(b"first-thumbnail", b"second-thumbnail"),
+    )
+
+    store.save(key, snapshot)
+
+    assert AdaptiveReferenceStore(store.path).load(key) == snapshot
+    assert AdaptiveReferenceStore(store.path).inspection_rows() == [
+        {
+            "reference_id": key.identifier(),
+            "camera_id": "cam-a",
+            "slot_id": "R01C01",
+            "tag_id": 4,
+            "samples": 5,
+            "updated_at": 1_700_000_000.0,
+            "thumbnail_count": 2,
+            "similarity_threshold": 0.96,
+        }
+    ]
+    assert AdaptiveReferenceStore(store.path).thumbnail(key.identifier(), 1) == b"second-thumbnail"
+
+
+def test_schema_one_reference_remains_usable_but_has_no_visual_samples(tmp_path) -> None:
+    """The deployed persistence cache predates thumbnails and must load unchanged."""
+    key = _key()
+    path = tmp_path / "adaptive-empty-references.json"
+    path.write_text(
+        (
+            "{\"schema_version\":1,\"references\":{"
+            f"\"{key.identifier()}\":{{\"key\":"
+            f"{json.dumps(key.as_mapping(), separators=(',', ':'))},"
+            "\"snapshot\":{\"reference\":[0.5,-0.5,0.5,-0.5],\"samples\":5}}}}"
+        ),
+        encoding="utf-8",
+    )
+
+    store = AdaptiveReferenceStore(path)
+
+    assert store.load(key) == AdaptiveEmptyReferenceSnapshot((0.5, -0.5, 0.5, -0.5), 5)
+    assert store.inspection_rows()[0]["thumbnail_count"] == 0

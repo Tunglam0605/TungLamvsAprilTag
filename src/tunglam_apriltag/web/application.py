@@ -1123,6 +1123,19 @@ class WebUiApplication:
         """Return one authenticated evidence image from the slot-state history."""
         return self.slot_history.image(event_id)
 
+    def adaptive_reference_inspection(self, *, slot_id: str | None = None) -> dict[str, object]:
+        """Return adaptive-empty evidence metadata for elevated administrators only."""
+        if slot_id is not None:
+            with self._warehouse_runtime_lock:
+                known_slots = {slot.slot_id for slot in self._warehouse_runtime.registry.slots}
+            if slot_id not in known_slots:
+                raise ValueError("Unknown warehouse slot")
+        return self.manager.adaptive_reference_inspection(slot_id=slot_id)
+
+    def adaptive_reference_thumbnail(self, reference_id: str, index: int) -> bytes | None:
+        """Return one stored adaptive-reference ROI thumbnail."""
+        return self.manager.adaptive_reference_thumbnail(reference_id, index)
+
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a one-shot full-source JPEG used by the ROI editor."""
         return self.manager.source_jpeg_for(camera_id)

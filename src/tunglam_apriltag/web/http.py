@@ -622,6 +622,40 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 else:
                     self._send_bytes(HTTPStatus.OK, jpeg, "image/jpeg")
                 return
+            if path == "/api/adaptive-references":
+                if not self._require_authorized() or not self._require_camera_authorized():
+                    return
+                slot_id = parse_qs(parsed_url.query).get("slot_id", [None])[0]
+                try:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        application.adaptive_reference_inspection(slot_id=slot_id),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            adaptive_thumbnail_prefix = "/api/adaptive-references/"
+            if path.startswith(adaptive_thumbnail_prefix) and path.endswith(".jpg"):
+                if not self._require_authorized() or not self._require_camera_authorized():
+                    return
+                components = path.removeprefix(adaptive_thumbnail_prefix).split("/")
+                if len(components) != 3 or components[1] != "thumbnails":
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                    return
+                try:
+                    image = application.adaptive_reference_thumbnail(
+                        unquote(components[0]), int(components[2].removesuffix(".jpg"))
+                    )
+                except ValueError:
+                    image = None
+                if image is None:
+                    self._send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "Adaptive reference thumbnail not found"},
+                    )
+                else:
+                    self._send_bytes(HTTPStatus.OK, image, "image/jpeg")
+                return
             stream_suffix = "/stream.mjpg"
             if path.startswith(prefix) and path.endswith(stream_suffix):
                 if not self._require_authorized():

@@ -44,6 +44,8 @@ export class WarehouseView {
     this.gridTitle = document.getElementById("warehouseGridTitle");
     this.gridHint = document.getElementById("warehouseGridHint");
     this.historyPanel = document.getElementById("slotHistoryPanel");
+    this.adaptiveReferencePanel = document.getElementById("adaptiveReferencePanel");
+    this.adaptiveReferenceList = document.getElementById("adaptiveReferenceList");
     this.notice = document.getElementById("warehouseNotice");
     this.saveButton = document.getElementById("warehouseSave");
     this.historySlot = document.getElementById("slotHistorySlot");
@@ -59,6 +61,7 @@ export class WarehouseView {
     this.historyLoading = false;
     this.historyRequest = 0;
     this.lastSelectedRuntimeState = null;
+    this.adaptiveReferenceRequest = 0;
     this.slotDetail = document.createElement("aside");
     this.slotDetail.className = "slot-detail";
     document.getElementById("warehouseGenerate").addEventListener("click", () => {
@@ -80,6 +83,7 @@ export class WarehouseView {
         this.renderCurrentSlotBadge();
         this.syncSelectedCellFromHistorySlot();
         this.loadSlotHistory();
+        this.loadAdaptiveReferences();
       });
     }
     if (this.historyState) {
@@ -131,6 +135,7 @@ export class WarehouseView {
     this.form.hidden = !settingsMode || !canWrite;
     this.form.setAttribute("aria-hidden", String(this.form.hidden));
     this.historyPanel.hidden = settingsMode;
+    this.adaptiveReferencePanel.hidden = !settingsMode || !canWrite;
     this.readOnlyNotice.hidden = true;
     this.view.classList.toggle("is-read-only", this.readOnly);
     this.view.classList.toggle("is-monitoring", !settingsMode);
@@ -788,7 +793,75 @@ export class WarehouseView {
     }
     this.renderCurrentSlotBadge();
     this.loadSlotHistory();
+    this.loadAdaptiveReferences();
     this.syncSelectedCellFromHistorySlot();
+  }
+
+  async loadAdaptiveReferences() {
+    const slotId = this.historySlot.value;
+    if (this.adaptiveReferencePanel.hidden || !slotId) return;
+    const requestId = ++this.adaptiveReferenceRequest;
+    this.adaptiveReferenceList.textContent = this.text("adaptiveReferenceLoading");
+    try {
+      const payload = await this.request(
+        `/api/adaptive-references?slot_id=${encodeURIComponent(slotId)}`,
+      );
+      if (requestId !== this.adaptiveReferenceRequest) return;
+      this.renderAdaptiveReferences(payload.references || []);
+    } catch (error) {
+      if (requestId === this.adaptiveReferenceRequest) {
+        this.adaptiveReferenceList.textContent = error.message;
+      }
+    }
+  }
+
+  renderAdaptiveReferences(references) {
+    if (!references.length) {
+      this.adaptiveReferenceList.textContent = this.text("adaptiveReferenceEmpty");
+      return;
+    }
+    const labels = new Map(
+      (this.getConfig().cameras || []).map(camera => [camera.id, camera.label || camera.id]),
+    );
+    const cards = references.map(reference => {
+      const card = document.createElement("article");
+      card.className = "adaptive-reference-card";
+      const title = document.createElement("h4");
+      title.textContent = labels.get(reference.camera_id) || reference.camera_id;
+      const meta = document.createElement("p");
+      const updatedAt = reference.updated_at
+        ? new Date(reference.updated_at * 1000).toLocaleString()
+        : this.text("adaptiveReferenceNoTimestamp");
+      meta.textContent = this.text("adaptiveReferenceMeta", {
+        samples: reference.samples,
+        threshold: Number(reference.similarity_threshold || 0.96).toFixed(2),
+        time: updatedAt,
+      });
+      card.append(title, meta);
+      if (!reference.thumbnail_count) {
+        const unavailable = document.createElement("p");
+        unavailable.className = "field-hint";
+        unavailable.textContent = this.text("adaptiveReferenceLegacy");
+        card.append(unavailable);
+        return card;
+      }
+      const gallery = document.createElement("div");
+      gallery.className = "adaptive-reference-gallery";
+      for (let index = 0; index < reference.thumbnail_count; index += 1) {
+        const image = document.createElement("img");
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.src = `/api/adaptive-references/${encodeURIComponent(reference.reference_id)}/thumbnails/${index}.jpg`;
+        image.alt = this.text("adaptiveReferenceThumbnailAlt", {
+          camera: title.textContent,
+          index: index + 1,
+        });
+        gallery.append(image);
+      }
+      card.append(gallery);
+      return card;
+    });
+    this.adaptiveReferenceList.replaceChildren(...cards);
   }
 
   async loadSlotHistory({append = false} = {}) {
@@ -1122,6 +1195,7 @@ export class WarehouseView {
         this.lastSelectedRuntimeState = null;
         this.renderCurrentSlotBadge();
         this.loadSlotHistory();
+        this.loadAdaptiveReferences();
       }
     }
     this.highlightSelectedCell(row, column);

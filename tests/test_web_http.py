@@ -257,6 +257,59 @@ def test_relocation_history_and_image_require_camera_admin_access() -> None:
         thread.join(timeout=2)
 
 
+def test_adaptive_reference_evidence_requires_camera_admin_access() -> None:
+    class AdaptiveReferenceApplication(_AuthRoutingApplication):
+        def camera_authorized(self, cookie: str | None) -> bool:
+            return cookie == "webui_session=valid"
+
+        def adaptive_reference_inspection(self, *, slot_id: str | None = None) -> dict[str, object]:
+            assert slot_id == "R01C01"
+            return {
+                "references": [
+                    {
+                        "reference_id": "ref-1",
+                        "slot_id": "R01C01",
+                        "camera_id": "cam-a",
+                        "samples": 5,
+                        "thumbnail_count": 2,
+                    }
+                ]
+            }
+
+        def adaptive_reference_thumbnail(self, reference_id: str, index: int) -> bytes | None:
+            assert (reference_id, index) == ("ref-1", 1)
+            return b"roi-thumbnail"
+
+    app = AdaptiveReferenceApplication()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))  # type: ignore[arg-type]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _, _ = _get(server.server_port, "/api/adaptive-references?slot_id=R01C01")
+        assert status == HTTPStatus.UNAUTHORIZED
+
+        status, _, body = _get(
+            server.server_port,
+            "/api/adaptive-references?slot_id=R01C01",
+            cookie="webui_session=valid",
+        )
+        assert status == HTTPStatus.OK
+        assert json.loads(body)["references"][0]["thumbnail_count"] == 2
+
+        status, headers, body = _get(
+            server.server_port,
+            "/api/adaptive-references/ref-1/thumbnails/1.jpg",
+            cookie="webui_session=valid",
+        )
+        assert status == HTTPStatus.OK
+        assert headers["Content-Type"] == "image/jpeg"
+        assert body == b"roi-thumbnail"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_authenticated_slot_history_forwards_date_range_filters() -> None:
     class SlotHistoryApplication(_AuthRoutingApplication):
         def slot_state_history(

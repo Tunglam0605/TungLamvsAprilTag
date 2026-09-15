@@ -1303,7 +1303,7 @@ body.camera-wall-expanded { overflow: hidden; }
 .draft-label { border-color: var(--warning); background: rgba(69, 43, 8, .9); color: #fef3c7; }
 
 .warehouse-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-.warehouse-settings, .warehouse-board, .warehouse-monitor, .slot-history-panel { padding: 17px; box-shadow: none; }
+.warehouse-settings, .warehouse-board, .warehouse-monitor, .slot-history-panel, .adaptive-reference-panel { padding: 17px; box-shadow: none; }
 .warehouse-settings {
   display: grid;
   grid-template-columns: max-content minmax(64px, 140px) minmax(64px, 140px) minmax(96px, 220px) max-content max-content;
@@ -1513,6 +1513,12 @@ body.camera-wall-expanded { overflow: hidden; }
 .cell-state-content, .warehouse-state-content { display: inline-grid; min-width: 8ch; place-items: center; gap: 3px; }
 .cell-state { font-size: 8px; }
 .state-duration { min-width: 8ch; color: currentColor; font: 700 11px/1.2 "Fira Code", Consolas, monospace; letter-spacing: 0; opacity: .85; white-space: nowrap; }
+.adaptive-reference-list { display: grid; gap: 12px; }
+.adaptive-reference-card { padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--surface) 90%, var(--accent) 10%); }
+.adaptive-reference-card h4, .adaptive-reference-card p { margin: 0; }
+.adaptive-reference-card p { margin-top: 5px; }
+.adaptive-reference-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.adaptive-reference-gallery img { width: 96px; height: 96px; object-fit: contain; image-rendering: pixelated; border: 1px solid var(--border); border-radius: 6px; background: #101820; }
 .warehouse-status-table td { height: 82px; font-size: 12px; font-weight: 800; }
 .slot-camera-assignments { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; margin-top: 7px; }
 .slot-camera-badge, .slot-camera-unassigned { max-width: 100%; overflow: hidden; padding: 2px 6px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 999px; font: 700 9px/1.25 "Fira Code", Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
