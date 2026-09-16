@@ -13,9 +13,16 @@ const FALLBACK_FAMILY = {
   grid_limit: 1000,
 };
 
+// Keep the first paint of the warehouse grid aligned with the last runtime
+// snapshot.  A missing snapshot is the only case where UNKNOWN is appropriate.
+export function stateForWarehousePosition(warehouseStatus, row, column) {
+  return warehouseStatus?.matrix?.[row - 1]?.[column - 1] || "UNKNOWN";
+}
+
 export class WarehouseView {
-  constructor({getConfig, setConfig, request, text, toast}) {
+  constructor({getConfig, getStatus, setConfig, request, text, toast}) {
     this.getConfig = getConfig;
+    this.getStatus = getStatus || (() => ({}));
     this.setConfig = setConfig;
     this.request = request;
     this.text = text;
@@ -428,7 +435,7 @@ export class WarehouseView {
     if (!matrix) return;
     this.grid.querySelectorAll("[data-position]").forEach(cell => {
       const [row, column] = cell.dataset.position.split(":").map(Number);
-      const state = matrix[row - 1]?.[column - 1] || "UNKNOWN";
+      const state = stateForWarehousePosition(warehouseStatus, row, column);
       const age = warehouseStatus.state_age_s?.[row - 1]?.[column - 1];
       cell.classList.remove(...STATE_CLASSES);
       cell.classList.add(this.stateClass(state));
@@ -443,9 +450,11 @@ export class WarehouseView {
     });
     const selected = this.historySlot.selectedOptions[0];
     if (selected?.dataset.row && selected?.dataset.column) {
-      const state = matrix[Number(selected.dataset.row) - 1]?.[
-        Number(selected.dataset.column) - 1
-      ] || "UNKNOWN";
+      const state = stateForWarehousePosition(
+        warehouseStatus,
+        Number(selected.dataset.row),
+        Number(selected.dataset.column),
+      );
       if (this.lastSelectedRuntimeState && this.lastSelectedRuntimeState !== state) {
         window.clearTimeout(this._historyReloadTimer);
         this._historyReloadTimer = window.setTimeout(() => this.loadSlotHistory(), 500);
@@ -456,6 +465,7 @@ export class WarehouseView {
 
   buildGrid(overrides = {}) {
     // `overrides` chỉ chứa ID đã sửa; các ô còn lại được sinh tuần tự.
+    const warehouseStatus = this.getStatus()?.warehouse;
     const family = this.selectedFamily();
     const rows = this.numberValue(this.rows, this.text("warehouseRows"), 1, family.grid_limit);
     const columns = this.numberValue(
@@ -511,9 +521,11 @@ export class WarehouseView {
       row.append(rowHeading);
       for (let column = 1; column <= columns; column += 1) {
         const key = `${rowNumber}:${column}`;
+        const slotState = stateForWarehousePosition(warehouseStatus, rowNumber, column);
+        const slotAge = warehouseStatus?.state_age_s?.[rowNumber - 1]?.[column - 1];
         const cell = row.insertCell();
         cell.dataset.position = key;
-        cell.className = "unknown";
+        cell.className = this.stateClass(slotState);
         cell.tabIndex = 0;
         cell.role = "button";
         cell.addEventListener("click", () => this.selectSlot(rowNumber, column));
@@ -531,8 +543,9 @@ export class WarehouseView {
         stateContent.className = "cell-state-content";
         const state = document.createElement("span");
         state.className = "cell-state";
-        state.textContent = this.text("unknown");
+        state.textContent = this.stateLabel(slotState);
         stateContent.append(state);
+        this.updateStateDuration(stateContent, slotState, slotAge);
         label.append(stateContent);
         const input = document.createElement("input");
         input.id = inputId;

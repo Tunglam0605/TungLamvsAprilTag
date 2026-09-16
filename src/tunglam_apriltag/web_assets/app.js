@@ -225,6 +225,7 @@ const directory = new CameraDirectory({
 
 const warehouse = new WarehouseView({
   getConfig: () => state.config,
+  getStatus: () => state.status,
   setConfig,
   request: api,
   text,
