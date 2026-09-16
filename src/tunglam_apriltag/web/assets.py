@@ -38,6 +38,7 @@ WEB_ASSETS = {
     "qualification.js": "text/javascript; charset=utf-8",
     "roi-geometry.js": "text/javascript; charset=utf-8",
     "roi-assignments.js": "text/javascript; charset=utf-8",
+    "route-status.js": "text/javascript; charset=utf-8",
     "warehouse.js": "text/javascript; charset=utf-8",
 }
 

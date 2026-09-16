@@ -6,6 +6,7 @@ import {CameraStreams} from "./camera-stream.js";
 import {I18n} from "./i18n.js";
 import {OutputIntegration} from "./integration.js";
 import {OverviewCameraView} from "./overview-camera-view.js";
+import {shouldRefreshStatusOnRouteActivation} from "./route-status.js";
 import {WarehouseView} from "./warehouse.js";
 
 /**
@@ -443,6 +444,10 @@ function showRoute(route) {
     detail.open(cameraId);
   }
   renderCurrentView();
+  // A route can be opened after the initial snapshot was captured while the
+  // cameras were warming up. Fetch once now so an operator never has to F5
+  // merely to replace the transient UNKNOWN grid with the current verdict.
+  if (shouldRefreshStatusOnRouteActivation(viewName)) void refreshStatus();
   document.getElementById("main").focus({preventScroll: true});
 }
 
