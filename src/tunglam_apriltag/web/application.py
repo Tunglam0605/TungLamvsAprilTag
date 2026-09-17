@@ -886,6 +886,10 @@ class WebUiApplication:
             self.manager.update_config(candidate)
         else:
             self.manager.replace_config(candidate)
+        # A configuration save replaces the in-memory FSMs.  Camera health is
+        # edge-triggered by the supervisor, so an already-failed camera will
+        # not necessarily emit another callback after that replacement.
+        self._reconcile_warehouse_camera_health(current_states, time.monotonic())
         mapping = monitoring_config_to_mapping(candidate)
         if not include_camera_sources:
             for camera in mapping["cameras"]:
@@ -2045,35 +2049,52 @@ class WebUiApplication:
         except Exception:
             LOGGER.exception("Could not enqueue camera diagnostic event")
         if new_state != "online":
-            configured = next(
-                (
-                    camera
-                    for camera in self.manager.config.cameras
-                    if camera.camera_id == camera_id
-                ),
-                None,
-            )
-            if configured is not None and not configured.enabled:
-                # Disabled cameras do not influence warehouse fusion, but their
-                # health state still belongs in the WebUI status snapshot.
-                self.notify_status_subscribers()
-                return
-            with self._warehouse_runtime_lock:
-                runtime = self._warehouse_runtime
-            for slot, view in runtime.registry.views_for_camera(camera_id):
-                if not self._view_is_proven(slot, view):
-                    continue
-                # Qualification belongs to a camera/slot view, not to the
-                # camera globally.  An online camera that has never proved it
-                # can see this tag must not keep the slot out of FAULT.
-                eligible_healthy = self._eligible_healthy_cameras(slot, healthy)
-                runtime.engine.camera_unhealthy(
-                    camera_id,
-                    healthy_camera_ids=eligible_healthy,
-                    now=occurred_at,
-                    eligible_slot_ids=frozenset((slot.slot_id,)),
-                )
+            self._apply_camera_unhealthy_state(camera_id, healthy, occurred_at)
         self.notify_status_subscribers()
+
+    def _reconcile_warehouse_camera_health(
+        self, camera_states: dict[str, str], occurred_at: float
+    ) -> None:
+        """Apply already-active camera outages to a newly built warehouse runtime."""
+        healthy = tuple(
+            camera_id for camera_id, state in camera_states.items() if state == "online"
+        )
+        for camera in self.manager.config.cameras:
+            if camera.enabled and camera_states.get(camera.camera_id) != "online":
+                self._apply_camera_unhealthy_state(camera.camera_id, healthy, occurred_at)
+
+    def _apply_camera_unhealthy_state(
+        self,
+        camera_id: str,
+        healthy_camera_ids: tuple[str, ...],
+        occurred_at: float,
+    ) -> None:
+        """Make a known unhealthy camera unavailable to every proven slot view."""
+        configured = next(
+            (
+                camera
+                for camera in self.manager.config.cameras
+                if camera.camera_id == camera_id
+            ),
+            None,
+        )
+        if configured is None or not configured.enabled:
+            return
+        with self._warehouse_runtime_lock:
+            runtime = self._warehouse_runtime
+        for slot, view in runtime.registry.views_for_camera(camera_id):
+            if not self._view_is_proven(slot, view):
+                continue
+            # Qualification belongs to a camera/slot view, not to the camera
+            # globally.  An online camera that has never proved it can see this
+            # tag must not keep the slot out of FAULT.
+            eligible_healthy = self._eligible_healthy_cameras(slot, healthy_camera_ids)
+            runtime.engine.camera_unhealthy(
+                camera_id,
+                healthy_camera_ids=eligible_healthy,
+                now=occurred_at,
+                eligible_slot_ids=frozenset((slot.slot_id,)),
+            )
 
     def _record_qualification_capture(self, sample: object) -> None:
         """Observe a completed qualification write; never affect that capture."""
