@@ -8,6 +8,9 @@ from typing import Any
 from tunglam_apriltag.detection.families import DEFAULT_TAG_FAMILY
 
 AUTO_ROI_FUSION_MAX_EXPANSION = 1.35
+CAMERA_ROLE_WAREHOUSE_VISION = "warehouse_vision"
+CAMERA_ROLE_LIVE_MONITOR = "live_monitor"
+CAMERA_ROLES = (CAMERA_ROLE_WAREHOUSE_VISION, CAMERA_ROLE_LIVE_MONITOR)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -118,6 +121,7 @@ class CameraConfig:
     height: int = 2160
     fps: int = 15
     enabled: bool = True
+    role: str = CAMERA_ROLE_WAREHOUSE_VISION
     tag_ids: tuple[int, ...] = ()
     discovery_mode: bool = False
     family: str = DEFAULT_TAG_FAMILY
@@ -139,15 +143,25 @@ class CameraConfig:
     draw_detections: bool = False
     debug_enabled: bool = False
 
+    @property
+    def is_warehouse_vision(self) -> bool:
+        """Return whether this camera is allowed to contribute warehouse evidence."""
+        return self.role == CAMERA_ROLE_WAREHOUSE_VISION
+
+    @property
+    def is_live_monitor(self) -> bool:
+        """Return whether this camera is video-only and must never run recognition."""
+        return self.role == CAMERA_ROLE_LIVE_MONITOR
+
     def accepts(self, tag_id: int) -> bool:
-        """All camera workers forward every detected AprilTag to slot routing."""
+        """Only warehouse-vision cameras may forward detections to slot routing."""
         del tag_id
-        return True
+        return self.is_warehouse_vision
 
     def detects(self, tag_id: int) -> bool:
-        """All detected tags are available for monitoring and commissioning."""
+        """Only warehouse-vision cameras expose detections for commissioning."""
         del tag_id
-        return True
+        return self.is_warehouse_vision
 
     @property
     def detector_max_width(self) -> int:

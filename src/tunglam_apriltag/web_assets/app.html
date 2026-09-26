@@ -356,9 +356,17 @@
                   <div class="field"><label for="cameraZone" data-i18n="zone">Khu vực kho</label><input id="cameraZone" maxlength="80" required></div>
                 </div>
                 <div class="field"><label for="cameraSource" data-i18n="source">Nguồn RTSP</label><input id="cameraSource" maxlength="2048" required></div>
+                <div class="field">
+                  <label for="cameraRole">Vai trò camera</label>
+                  <select id="cameraRole">
+                    <option value="warehouse_vision">Nhận diện kho</option>
+                    <option value="live_monitor">Giám sát Live · không nhận diện</option>
+                  </select>
+                  <p class="field-hint">Camera Live chỉ phục vụ xem trực tiếp; không quét ROI, AprilTag, trạng thái kho hay MQTT.</p>
+                </div>
               </section>
 
-              <section class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">
+              <section id="cameraVisionSettings" class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">
                 <h4 id="cameraPerformanceTitle" data-i18n="cameraPerformanceTitle">Nguồn hình ảnh và tối ưu xử lý</h4>
                 <div class="field-grid two-columns">
                   <div class="field">

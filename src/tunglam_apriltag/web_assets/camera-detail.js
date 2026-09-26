@@ -174,6 +174,7 @@ export class CameraDetail {
       height: 2160,
       fps: 15,
       enabled: true,
+      role: "warehouse_vision",
       performance_mode: "auto",
       detector_max_width: 1280,
       minimum_working_tag_edge_px: 14,
@@ -1015,11 +1016,30 @@ export class CameraDetail {
     this.debugContent.append(empty);
   }
 
+  toggleCameraRoleSettings() {
+    const role = document.getElementById("cameraRole")?.value || "warehouse_vision";
+    const vision = role === "warehouse_vision";
+    const visionSettings = document.getElementById("cameraVisionSettings");
+    if (visionSettings) visionSettings.hidden = !vision;
+    const roiSettings = document.getElementById("roiSettings");
+    if (roiSettings) roiSettings.hidden = !vision;
+    if (!vision) {
+      this.drawDetections = false;
+      this.debugEnabled = false;
+      if (this.overlayToggle) this.overlayToggle.checked = false;
+      if (this.debugToggle) this.debugToggle.checked = false;
+    }
+  }
+
   fillForm(camera) {
     document.getElementById("cameraId").value = camera.id;
     document.getElementById("cameraLabel").value = camera.label;
     document.getElementById("cameraZone").value = camera.zone;
     document.getElementById("cameraSource").value = camera.source;
+    const roleSelect = document.getElementById("cameraRole");
+    roleSelect.value = camera.role || "warehouse_vision";
+    roleSelect.onchange = () => this.toggleCameraRoleSettings();
+    this.toggleCameraRoleSettings();
     this.setupModeToggle.checked = camera.resolution_mode !== "manual"
       && camera.performance_mode !== "manual";
     document.getElementById("cameraProfile").value = `${camera.width}x${camera.height}`;
@@ -1162,6 +1182,7 @@ export class CameraDetail {
       height,
       fps: Number(document.getElementById("cameraFps").value),
       enabled: document.getElementById("cameraEnabled").checked,
+      role: document.getElementById("cameraRole").value || "warehouse_vision",
       // Retain legacy configuration data without using it as a detection
       // filter. Slot views and ROIs are the authoritative assignment model.
       tag_ids: previous?.tag_ids || [],

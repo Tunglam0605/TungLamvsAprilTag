@@ -1959,11 +1959,17 @@ class WebUiApplication:
         slot: object,
         healthy_camera_ids: tuple[str, ...],
     ) -> tuple[str, ...]:
-        """Exclude pending bit-match views only from this slot's fusion quorum."""
+        """Use only healthy warehouse-vision cameras in this slot's fusion quorum."""
+        vision_camera_ids = {
+            camera.camera_id
+            for camera in self.manager.config.cameras
+            if camera.is_warehouse_vision
+        }
         return tuple(
             view.camera_id
             for view in slot.views
             if view.camera_id in healthy_camera_ids
+            and view.camera_id in vision_camera_ids
             and self._view_is_proven(slot, view)
         )
 
@@ -1989,7 +1995,7 @@ class WebUiApplication:
         enabled = tuple(
             camera.camera_id
             for camera in self.manager.config.cameras
-            if camera.enabled
+            if camera.enabled and camera.is_warehouse_vision
         )
         with self._camera_runtime_lock:
             return self._eligible_healthy_cameras(slot, enabled)

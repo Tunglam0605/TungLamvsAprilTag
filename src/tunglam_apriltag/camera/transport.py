@@ -25,7 +25,9 @@ class RecognitionTransportPolicy:
 
 
 def capture_fps_limit(config: CameraConfig) -> int:
-    """Bound automatic RTSP frame rate without reducing spatial resolution."""
+    """Bound recognition FPS while preserving configured live-monitor smoothness."""
+    if config.is_live_monitor:
+        return config.fps
     automatic_rtsp = (
         config.performance_mode == "auto"
         and isinstance(config.source, str)
@@ -48,6 +50,9 @@ def recognition_transport_policy(
     Linux RTSP bit-match path for controlled benchmarking. This pass therefore
     reduces temporal load without changing image-quality or preview contracts.
     """
+    if config.is_live_monitor:
+        return RecognitionTransportPolicy("bgr24", "live_monitor_shared_preview")
+
     host_platform = sys.platform if platform is None else platform
     values = os.environ if environment is None else environment
     requested = values.get(RECOGNITION_TRANSPORT_ENV, "auto").strip().lower()

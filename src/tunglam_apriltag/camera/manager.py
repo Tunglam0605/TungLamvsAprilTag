@@ -199,7 +199,9 @@ class CameraWorker(CameraPreviewMixin):
         # may legitimately have zero commissioned slot views while a warehouse
         # is being installed; silently switching it back to AprilTag makes the
         # runtime disagree with the operator's explicit selection.
-        self._effective_detection_mode = config.detector_mode
+        self._effective_detection_mode = (
+            config.detector_mode if config.is_warehouse_vision else "live"
+        )
         self._reconnect_delay_s = max(0.0, reconnect_delay_s)
         self._processing_failure_limit = max(1, processing_failure_limit)
         self._processing_retry_delay_s = max(0.0, processing_retry_delay_s)
@@ -851,7 +853,12 @@ class CameraWorker(CameraPreviewMixin):
         detector_settings = self._detector_configuration()
         detector: object | None = None
         try:
-            if self._effective_detection_mode == "apriltag":
+            if self._effective_detection_mode == "live":
+                with self._performance_lock:
+                    self._detector_backend = None
+                    self._adaptive_state = "live_monitor"
+                    self._adaptive_reason = "recognition_disabled_by_camera_role"
+            elif self._effective_detection_mode == "apriltag":
                 try:
                     detector = self._create_detector(detector_settings)
                     self._record_detector_runtime(detector, detector_settings)
@@ -916,15 +923,25 @@ class CameraWorker(CameraPreviewMixin):
                             self._record_detector_runtime(detector, detector_settings)
                         finally:
                             _close_detector(previous)
-                    snapshot = self._process_one_frame(
-                        detector,
-                        frame,
-                        captured_at_s,
-                        sequence,
-                        fps,
-                        now,
-                        connection_generation=connection_generation,
-                    )
+                    if self._effective_detection_mode == "live":
+                        snapshot = self._process_live_frame(
+                            frame,
+                            captured_at_s,
+                            sequence,
+                            fps,
+                            now,
+                            connection_generation=connection_generation,
+                        )
+                    else:
+                        snapshot = self._process_one_frame(
+                            detector,
+                            frame,
+                            captured_at_s,
+                            sequence,
+                            fps,
+                            now,
+                            connection_generation=connection_generation,
+                        )
                 except Exception as exc:
                     handled = self._handle_processing_error(
                         exc,
@@ -955,6 +972,32 @@ class CameraWorker(CameraPreviewMixin):
                 _close_detector(detector)
             except Exception:
                 LOGGER.exception("Camera %s detector cleanup failed", self.config.camera_id)
+
+    def _process_live_frame(
+        self,
+        frame: np.ndarray,
+        captured_at_s: float,
+        sequence: int,
+        fps: float,
+        now: float,
+        *,
+        connection_generation: int,
+    ) -> CameraSnapshot | None:
+        """Publish a live-monitor frame without detector, ROI, FSM or MQTT evidence."""
+        self._queue_preview_for_generation(connection_generation, frame, ())
+        return self._update_snapshot_for_generation(
+            connection_generation,
+            detected=(),
+            debug_detections=(),
+            fps=fps,
+            state="online",
+            error=None,
+            frame_width=int(frame.shape[1]) if frame.ndim >= 2 else 0,
+            frame_height=int(frame.shape[0]) if frame.ndim >= 2 else 0,
+            source_width=int(frame.shape[1]) if frame.ndim >= 2 else 0,
+            source_height=int(frame.shape[0]) if frame.ndim >= 2 else 0,
+            last_processed_frame_at=time.time(),
+        )
 
     def _create_detector(self, settings: tuple[int, float]) -> AprilTagDetector:
         threads, quad_decimate = settings
@@ -1429,7 +1472,7 @@ def _detector_thread_allocations(config: MonitoringConfig) -> dict[str, int]:
             ),
         )
         for camera in config.cameras
-        if camera.enabled
+        if camera.enabled and camera.is_warehouse_vision
     )
     plan = AdaptivePerformanceController(maximum_threads_per_camera=4).plan(profiles)
     return {decision.camera_id: decision.threads for decision in plan.decisions}
@@ -1446,7 +1489,7 @@ def _bit_match_targets(
     reference remain unobserved by this camera until setup is completed; other
     complete views continue to run in bit-match mode.
     """
-    if camera.detector_mode != "bit_match":
+    if not camera.is_warehouse_vision or camera.detector_mode != "bit_match":
         return ()
     assigned = tuple(
         (slot, view)
@@ -1622,7 +1665,7 @@ class CameraMonitorManager:
                         ),
                         frozen_detection_enabled=self._config.camera_frozen_after_s > 0.0,
                         read_timeout_s=self._config.camera_read_timeout_s,
-                        effective_detector_threads=detector_threads[camera.camera_id],
+                        effective_detector_threads=detector_threads.get(camera.camera_id),
                         bit_match_targets=_bit_match_targets(
                             self._config, camera, self._adaptive_reference_store
                         ),
@@ -1778,16 +1821,25 @@ class CameraMonitorManager:
                     "label": camera_config.label,
                     "zone": camera_config.zone,
                     "enabled": camera_config.enabled,
+                    "role": camera_config.role,
+                    "recognition_enabled": camera_config.is_warehouse_vision,
                     "draw_detections": camera_config.draw_detections,
                     "debug_enabled": camera_config.debug_enabled,
                     "tag_ids": list(camera_config.tag_ids),
-                    "configured_detection_mode": camera_config.detector_mode,
+                    "configured_detection_mode": (
+                        camera_config.detector_mode
+                        if camera_config.is_warehouse_vision
+                        else "disabled"
+                    ),
                     "assigned_slot_count": len(assigned_views),
                     "commissioned_slot_count": commissioned_views,
                     "pending_verification_slot_count": pending_views,
                     "uncommissioned_slot_count": len(assigned_views) - commissioned_views,
                     "reference_rescan": {
-                        "enabled": monitoring_config.reference_rescan_interval_s > 0.0,
+                        "enabled": (
+                            camera_config.is_warehouse_vision
+                            and monitoring_config.reference_rescan_interval_s > 0.0
+                        ),
                         "interval_s": monitoring_config.reference_rescan_interval_s,
                         **rescan_status.get(camera_id, {}),
                     },
@@ -1991,7 +2043,7 @@ class CameraMonitorManager:
                 frozen_detection_enabled=config.camera_frozen_after_s > 0.0,
                 read_timeout_s=config.camera_read_timeout_s,
                 initial_reconnect_count=reconnect_count,
-                effective_detector_threads=_detector_thread_allocations(config)[camera_id],
+                effective_detector_threads=_detector_thread_allocations(config).get(camera_id),
                 bit_match_targets=_bit_match_targets(config, camera),
                 visibility_cycle_callback=self._visibility_cycle_callback,
             )
@@ -2022,7 +2074,9 @@ class CameraMonitorManager:
         if callable(get_performance):
             return get_performance()
         return {
-            "detection_mode": config.detector_mode,
+            "detection_mode": (
+                config.detector_mode if config.is_warehouse_vision else "live"
+            ),
             "capture_fps": 0.0,
             "processing_fps": 0.0,
             "detector_latency_ms": None,
@@ -2125,7 +2179,13 @@ class CameraMonitorManager:
                 if view.camera_id == camera_id
             )
         started_at = time.time()
-        if camera is None or not camera.enabled or worker is None or not assigned:
+        if (
+            camera is None
+            or not camera.enabled
+            or not camera.is_warehouse_vision
+            or worker is None
+            or not assigned
+        ):
             self._record_reference_rescan(camera_id, started_at, "not_applicable", 0)
             return ()
 

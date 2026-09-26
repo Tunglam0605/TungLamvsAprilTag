@@ -259,7 +259,11 @@ export class CameraStreams {
         height: configured.height,
         fps,
       });
-    card.querySelector(".camera-ids").textContent = this.text("allIds");
+    const liveOnly = (configured.role || camera.role) === "live_monitor";
+    card.dataset.cameraRole = liveOnly ? "live_monitor" : "warehouse_vision";
+    card.querySelector(".camera-ids").textContent = liveOnly
+      ? "Giám sát Live · không nhận diện kho"
+      : this.text("allIds");
 
     const active = this.isActive(host, camera.id);
     card.classList.toggle("live-active", active);
@@ -286,7 +290,10 @@ export class CameraStreams {
         );
       }
       frame.querySelector("strong").textContent = this.text("idleTitle");
-      frame.querySelector("small").textContent = this.text("idleHint");
+      const configured = (this.getConfig()?.cameras || []).find(item => item.id === camera.id) || camera;
+      frame.querySelector("small").textContent = configured.role === "live_monitor"
+        ? "Chỉ mở luồng video trực tiếp; không chạy xử lý nhận diện."
+        : this.text("idleHint");
       const start = frame.querySelector("button");
       start.textContent = this.text("startView");
       return;
