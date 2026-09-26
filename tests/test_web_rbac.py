@@ -18,6 +18,7 @@ GUEST_CAPABILITIES = ["public_history.read"]
 OPERATOR_CAPABILITIES = GUEST_CAPABILITIES + [
     "monitor.read",
     "video.read",
+    "camera.ptz",
     "history.full_read",
     "qualification.read",
     "qualification.write",

@@ -32,6 +32,11 @@ export class CameraStreams {
     this.activeOwnerByCameraId = new Map();
     this.revisions = new Map();
     this.runtimeById = new Map();
+    this.ptzCapabilities = new Map();
+    this.ptzCapabilityRequests = new Map();
+    this.ptzPresets = new Map();
+    this.ptzPresetRequests = new Map();
+    this.ptzActiveCameraId = null;
     this.fullscreenIdleTimers = new WeakMap();
     this.previewQualityControls = [...previewQualityControls];
     const savedQuality = localStorage.getItem(PREVIEW_QUALITY_STORAGE_KEY);
@@ -302,6 +307,7 @@ export class CameraStreams {
       frame.querySelector("img.preview").alt = `${camera.label} ${this.text("liveStream")}`;
       this.renderDetectionOverlay(frame, camera);
       this.ensureFullscreenButton(frame, card);
+      this.ensurePtzControls(frame, card, camera);
       return;
     }
     frame.dataset.mode = "stream";
@@ -314,6 +320,182 @@ export class CameraStreams {
     frame.append(image);
     this.renderDetectionOverlay(frame, camera);
     this.ensureFullscreenButton(frame, card);
+    this.ensurePtzControls(frame, card, camera);
+  }
+
+  ensurePtzControls(frame, card, camera) {
+    const configured = (this.getConfig()?.cameras || []).find(item => item.id === camera.id) || camera;
+    const liveOnly = (configured.role || camera.role) === "live_monitor";
+    if (!liveOnly) {
+      frame.querySelector(".camera-ptz-panel")?.remove();
+      return;
+    }
+
+    const cached = this.ptzCapabilities.get(camera.id);
+    if (cached === undefined) {
+      this.loadPtzCapabilities(camera.id, card);
+      return;
+    }
+    if (!cached?.available) {
+      frame.querySelector(".camera-ptz-panel")?.remove();
+      return;
+    }
+    if (cached.presets && this.ptzPresets.get(camera.id) === undefined) {
+      this.loadPtzPresets(camera.id, card);
+    }
+    if (frame.querySelector(".camera-ptz-panel")) return;
+
+    const panel = document.createElement("div");
+    panel.className = "camera-ptz-panel";
+    panel.setAttribute("aria-label", "Điều khiển PTZ");
+    const movement = [
+      ["↑", {pan: 0, tilt: 0.5, zoom: 0}, "Quay lên"],
+      ["←", {pan: -0.5, tilt: 0, zoom: 0}, "Quay trái"],
+      ["■", null, "Dừng"],
+      ["→", {pan: 0.5, tilt: 0, zoom: 0}, "Quay phải"],
+      ["↓", {pan: 0, tilt: -0.5, zoom: 0}, "Quay xuống"],
+    ];
+    movement.forEach(([label, velocity, title]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "camera-ptz-button";
+      button.textContent = label;
+      button.title = title;
+      if (velocity) this.bindPtzHold(button, camera.id, velocity);
+      else button.addEventListener("click", () => this.ptzStop(camera.id));
+      panel.append(button);
+    });
+
+    if (cached.zoom) {
+      const zoomOut = document.createElement("button");
+      zoomOut.type = "button";
+      zoomOut.className = "camera-ptz-button camera-ptz-zoom";
+      zoomOut.textContent = "−";
+      zoomOut.title = "Thu nhỏ";
+      this.bindPtzHold(zoomOut, camera.id, {pan: 0, tilt: 0, zoom: -0.5});
+      panel.append(zoomOut);
+
+      const zoomIn = document.createElement("button");
+      zoomIn.type = "button";
+      zoomIn.className = "camera-ptz-button camera-ptz-zoom";
+      zoomIn.textContent = "+";
+      zoomIn.title = "Phóng to";
+      this.bindPtzHold(zoomIn, camera.id, {pan: 0, tilt: 0, zoom: 0.5});
+      panel.append(zoomIn);
+    }
+
+    if (cached.home) {
+      const home = document.createElement("button");
+      home.type = "button";
+      home.className = "camera-ptz-button camera-ptz-home";
+      home.textContent = "⌂";
+      home.title = "Về vị trí Home";
+      home.addEventListener("click", () => this.ptzCommand(camera.id, "home", {}));
+      panel.append(home);
+    }
+
+    const presets = this.ptzPresets.get(camera.id) || [];
+    if (presets.length) {
+      const select = document.createElement("select");
+      select.className = "camera-ptz-preset-select";
+      select.title = "Vị trí Preset";
+      presets.forEach(item => {
+        const option = document.createElement("option");
+        option.value = item.token;
+        option.textContent = item.name || item.token;
+        select.append(option);
+      });
+      const go = document.createElement("button");
+      go.type = "button";
+      go.className = "camera-ptz-button camera-ptz-preset-go";
+      go.textContent = "↪";
+      go.title = "Đi tới Preset";
+      go.addEventListener("click", () => {
+        if (!select.value) return;
+        this.ptzCommand(camera.id, "preset", {token: select.value});
+      });
+      panel.append(select, go);
+    }
+    frame.append(panel);
+  }
+
+  loadPtzPresets(cameraId, card) {
+    if (this.ptzPresetRequests.has(cameraId)) return;
+    const url = "/api/cameras/" + encodeURIComponent(cameraId) + "/ptz/presets";
+    const request = fetch(url, {
+      credentials: "same-origin",
+      cache: "no-store",
+    })
+      .then(async response => response.ok ? response.json() : {presets: []})
+      .catch(() => ({presets: []}))
+      .then(payload => {
+        this.ptzPresets.set(cameraId, Array.isArray(payload.presets) ? payload.presets : []);
+        card.querySelector(".camera-ptz-panel")?.remove();
+        const host = card.parentElement;
+        const runtime = this.runtimeById.get(cameraId);
+        if (host && runtime) this.updateCard(host, card, runtime);
+      })
+      .finally(() => this.ptzPresetRequests.delete(cameraId));
+    this.ptzPresetRequests.set(cameraId, request);
+  }
+
+  loadPtzCapabilities(cameraId, card) {
+    if (this.ptzCapabilityRequests.has(cameraId)) return;
+    const request = fetch(`/api/cameras/${encodeURIComponent(cameraId)}/ptz/capabilities`, {
+      credentials: "same-origin",
+      cache: "no-store",
+    })
+      .then(async response => {
+        if (!response.ok) return {available: false};
+        return response.json();
+      })
+      .catch(() => ({available: false}))
+      .then(capabilities => {
+        this.ptzCapabilities.set(cameraId, capabilities);
+        const host = card.parentElement;
+        const runtime = this.runtimeById.get(cameraId);
+        if (host && runtime) this.updateCard(host, card, runtime);
+      })
+      .finally(() => this.ptzCapabilityRequests.delete(cameraId));
+    this.ptzCapabilityRequests.set(cameraId, request);
+  }
+
+  bindPtzHold(button, cameraId, velocity) {
+    const begin = event => {
+      event.preventDefault();
+      button.setPointerCapture?.(event.pointerId);
+      this.ptzActiveCameraId = cameraId;
+      this.ptzCommand(cameraId, "move", velocity);
+    };
+    const end = event => {
+      if (event) event.preventDefault();
+      if (this.ptzActiveCameraId !== cameraId) return;
+      this.ptzActiveCameraId = null;
+      this.ptzStop(cameraId);
+    };
+    button.addEventListener("pointerdown", begin);
+    button.addEventListener("pointerup", end);
+    button.addEventListener("pointercancel", end);
+    button.addEventListener("lostpointercapture", end);
+  }
+
+  ptzCommand(cameraId, action, payload) {
+    return fetch(`/api/cameras/${encodeURIComponent(cameraId)}/ptz/${action}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    }).then(response => {
+      if (response.ok) return response;
+      if (response.status === 503 || response.status === 502) {
+        this.ptzCapabilities.set(cameraId, {available: false});
+      }
+      throw new Error(`PTZ ${action} failed: ${response.status}`);
+    }).catch(() => {});
+  }
+
+  ptzStop(cameraId) {
+    return this.ptzCommand(cameraId, "stop", {});
   }
 
   ensureFullscreenButton(frame, card) {

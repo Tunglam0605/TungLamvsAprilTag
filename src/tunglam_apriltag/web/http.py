@@ -13,6 +13,7 @@ from socketserver import TCPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from tunglam_apriltag.camera.onvif_ptz import OnvifAuthenticationError, OnvifUnavailableError
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.assets import get_asset
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE, PUBLIC_HISTORY_PAGE
@@ -656,6 +657,54 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 else:
                     self._send_bytes(HTTPStatus.OK, image, "image/jpeg")
                 return
+            ptz_presets_suffix = "/ptz/presets"
+            if path.startswith(prefix) and path.endswith(ptz_presets_suffix):
+                if not self._require_authorized():
+                    return
+                camera_id = unquote(path[len(prefix) : -len(ptz_presets_suffix)])
+                try:
+                    presets = application.camera_ptz_presets(camera_id)
+                except LookupError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Camera not found"})
+                    return
+                except OnvifAuthenticationError:
+                    self._send_json(
+                        HTTPStatus.BAD_GATEWAY,
+                        {"error": "ONVIF authentication failed", "code": "onvif_auth_failed"},
+                    )
+                    return
+                except OnvifUnavailableError:
+                    self._send_json(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        {"error": "PTZ service unavailable", "code": "ptz_unavailable"},
+                    )
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"presets": presets})
+                return
+
+            ptz_capability_suffix = "/ptz/capabilities"
+            if path.startswith(prefix) and path.endswith(ptz_capability_suffix):
+                if not self._require_authorized():
+                    return
+                camera_id = unquote(path[len(prefix) : -len(ptz_capability_suffix)])
+                refresh = parse_qs(parsed_url.query).get("refresh", ["0"])[0] == "1"
+                try:
+                    capabilities = application.camera_ptz_capabilities(
+                        camera_id,
+                        refresh=refresh,
+                    )
+                except LookupError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Camera not found"})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, capabilities)
+                return
+
             stream_suffix = "/stream.mjpg"
             if path.startswith(prefix) and path.endswith(stream_suffix):
                 if not self._require_authorized():
@@ -819,6 +868,37 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 camera_prefix = "/api/cameras/"
+                ptz_move_suffix = "/ptz/move"
+                ptz_stop_suffix = "/ptz/stop"
+                ptz_home_suffix = "/ptz/home"
+                ptz_preset_suffix = "/ptz/preset"
+                if path.startswith(camera_prefix) and path.endswith(ptz_move_suffix):
+                    camera_id = unquote(path[len(camera_prefix) : -len(ptz_move_suffix)])
+                    self._send_json(
+                        HTTPStatus.OK,
+                        application.camera_ptz_move(
+                            camera_id,
+                            pan=payload.get("pan", 0.0),
+                            tilt=payload.get("tilt", 0.0),
+                            zoom=payload.get("zoom", 0.0),
+                        ),
+                    )
+                    return
+                if path.startswith(camera_prefix) and path.endswith(ptz_stop_suffix):
+                    camera_id = unquote(path[len(camera_prefix) : -len(ptz_stop_suffix)])
+                    self._send_json(HTTPStatus.OK, application.camera_ptz_stop(camera_id))
+                    return
+                if path.startswith(camera_prefix) and path.endswith(ptz_home_suffix):
+                    camera_id = unquote(path[len(camera_prefix) : -len(ptz_home_suffix)])
+                    self._send_json(HTTPStatus.OK, application.camera_ptz_home(camera_id))
+                    return
+                if path.startswith(camera_prefix) and path.endswith(ptz_preset_suffix):
+                    camera_id = unquote(path[len(camera_prefix) : -len(ptz_preset_suffix)])
+                    self._send_json(
+                        HTTPStatus.OK,
+                        application.camera_ptz_preset(camera_id, payload.get("token")),
+                    )
+                    return
                 manual_reference_suffix = "/manual-reference"
                 if path.startswith(camera_prefix) and path.endswith(
                     manual_reference_suffix
@@ -855,6 +935,18 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            except LookupError:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Camera not found"})
+            except OnvifAuthenticationError:
+                self._send_json(
+                    HTTPStatus.BAD_GATEWAY,
+                    {"error": "ONVIF authentication failed", "code": "onvif_auth_failed"},
+                )
+            except OnvifUnavailableError:
+                self._send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "PTZ service unavailable", "code": "ptz_unavailable"},
+                )
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception:

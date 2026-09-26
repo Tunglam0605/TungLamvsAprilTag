@@ -26,6 +26,7 @@ from tunglam_apriltag.camera.manager import (
     save_monitoring_config,
 )
 from tunglam_apriltag.camera.models import ROIRegion
+from tunglam_apriltag.camera.onvif_ptz import OnvifPtzController
 from tunglam_apriltag.detection.partial_tag_matcher import SlotVisibilityEvidence
 from tunglam_apriltag.detection.tag_reference import get_expected_pattern
 from tunglam_apriltag.models import TagDetection
@@ -55,6 +56,7 @@ GUEST_CAPABILITIES = ("public_history.read",)
 OPERATOR_CAPABILITIES = GUEST_CAPABILITIES + (
     "monitor.read",
     "video.read",
+    "camera.ptz",
     "history.full_read",
     "qualification.read",
     "qualification.write",
@@ -280,6 +282,7 @@ class WebUiApplication:
             project_root / "data" / "event-recorder.jsonl",
             config=EventRecorderConfig(enabled=event_recorder_enabled),
         )
+        self.ptz = OnvifPtzController()
         config_result = load_monitoring_config_resilient(self.config_path)
         self._configuration_health = config_result.status()
         config = config_result.config
@@ -1142,6 +1145,66 @@ class WebUiApplication:
     def adaptive_reference_thumbnail(self, reference_id: str, index: int) -> bytes | None:
         """Return one stored adaptive-reference ROI thumbnail."""
         return self.manager.adaptive_reference_thumbnail(reference_id, index)
+
+    def _live_camera_for_ptz(self, camera_id: str) -> CameraConfig:
+        """Resolve one enabled live-monitor camera without exposing its source."""
+        camera = next(
+            (item for item in self.manager.config.cameras if item.camera_id == camera_id),
+            None,
+        )
+        if camera is None:
+            raise LookupError("Camera not found")
+        if not camera.enabled:
+            raise ValueError("Camera is disabled")
+        if not camera.is_live_monitor:
+            raise ValueError("PTZ is available only for live-monitor cameras")
+        return camera
+
+    def camera_ptz_capabilities(
+        self,
+        camera_id: str,
+        *,
+        refresh: bool = False,
+    ) -> dict[str, bool | str | None]:
+        """Return safe ONVIF PTZ capabilities for one live-monitor camera."""
+        camera = self._live_camera_for_ptz(camera_id)
+        return self.ptz.capabilities(camera, refresh=refresh).to_mapping()
+
+    def camera_ptz_move(
+        self,
+        camera_id: str,
+        *,
+        pan: object = 0.0,
+        tilt: object = 0.0,
+        zoom: object = 0.0,
+    ) -> dict[str, bool]:
+        """Issue one bounded ONVIF continuous move."""
+        camera = self._live_camera_for_ptz(camera_id)
+        self.ptz.move(camera, pan=pan, tilt=tilt, zoom=zoom)
+        return {"ok": True}
+
+    def camera_ptz_stop(self, camera_id: str) -> dict[str, bool]:
+        """Stop pan, tilt and zoom immediately."""
+        camera = self._live_camera_for_ptz(camera_id)
+        self.ptz.stop(camera)
+        return {"ok": True}
+
+    def camera_ptz_presets(self, camera_id: str) -> list[dict[str, str]]:
+        """Return presets for one live-monitor PTZ camera."""
+        camera = self._live_camera_for_ptz(camera_id)
+        return self.ptz.presets(camera)
+
+    def camera_ptz_preset(self, camera_id: str, preset_token: object) -> dict[str, bool]:
+        """Move one live-monitor camera to a validated ONVIF preset."""
+        camera = self._live_camera_for_ptz(camera_id)
+        self.ptz.goto_preset(camera, preset_token)
+        return {"ok": True}
+
+    def camera_ptz_home(self, camera_id: str) -> dict[str, bool]:
+        """Return a PTZ camera to its ONVIF home position."""
+        camera = self._live_camera_for_ptz(camera_id)
+        self.ptz.goto_home(camera)
+        return {"ok": True}
 
     def source_jpeg_for(self, camera_id: str) -> bytes | None:
         """Return a one-shot full-source JPEG used by the ROI editor."""
