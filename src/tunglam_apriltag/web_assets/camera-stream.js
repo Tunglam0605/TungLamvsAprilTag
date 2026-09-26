@@ -38,7 +38,7 @@ export class CameraStreams {
     this.ptzPresetRequests = new Map();
     this.ptzActiveCameraId = null;
     this.ptzJoystickState = new Map();
-    this.ptzLastMoveAt = new Map();
+    this.ptzTransportByCamera = new Map();
     this.fullscreenIdleTimers = new WeakMap();
     this.previewQualityControls = [...previewQualityControls];
     const savedQuality = localStorage.getItem(PREVIEW_QUALITY_STORAGE_KEY);
@@ -472,9 +472,9 @@ export class CameraStreams {
     base.append(knob);
     shell.append(base);
 
-    const DEAD_ZONE = 0.12;
-    const MAX_SPEED = 0.72;
-    const SEND_INTERVAL_MS = 90;
+    const DEAD_ZONE = 0.10;
+    const MAX_SPEED = 0.78;
+    const VECTOR_EPSILON = 0.045;
 
     const stop = event => {
       if (event) event.preventDefault();
@@ -527,10 +527,12 @@ export class CameraStreams {
         zoom: 0,
       };
 
-      const now = performance.now();
-      const lastMove = this.ptzLastMoveAt.get(cameraId) || 0;
-      if (now - lastMove >= SEND_INTERVAL_MS) {
-        this.ptzLastMoveAt.set(cameraId, now);
+      const previous = state.lastVelocity;
+      const changedEnough = !previous
+        || Math.abs(previous.pan - velocity.pan) >= VECTOR_EPSILON
+        || Math.abs(previous.tilt - velocity.tilt) >= VECTOR_EPSILON;
+      if (changedEnough) {
+        state.lastVelocity = velocity;
         state.wasMoving = true;
         this.ptzCommand(cameraId, "move", velocity);
       }
@@ -545,6 +547,7 @@ export class CameraStreams {
         active: true,
         pointerId: event.pointerId,
         wasMoving: false,
+        lastVelocity: null,
       });
       base.classList.add("is-active");
       update(event);
@@ -609,23 +612,76 @@ export class CameraStreams {
     button.addEventListener("lostpointercapture", end);
   }
 
+  ptzTransport(cameraId) {
+    let transport = this.ptzTransportByCamera.get(cameraId);
+    if (!transport) {
+      transport = {
+        inFlight: false,
+        pending: null,
+        sequence: 0,
+      };
+      this.ptzTransportByCamera.set(cameraId, transport);
+    }
+    return transport;
+  }
+
   ptzCommand(cameraId, action, payload) {
-    return fetch(`/api/cameras/${encodeURIComponent(cameraId)}/ptz/${action}`, {
+    const transport = this.ptzTransport(cameraId);
+    const command = {
+      action,
+      payload,
+      sequence: ++transport.sequence,
+    };
+
+    // For movement, latest-value-wins. Never allow old joystick vectors to queue.
+    // Stop/home/preset also supersede any stale pending move.
+    transport.pending = command;
+    this.flushPtzTransport(cameraId);
+    return Promise.resolve();
+  }
+
+  flushPtzTransport(cameraId) {
+    const transport = this.ptzTransport(cameraId);
+    if (transport.inFlight || !transport.pending) return;
+
+    const command = transport.pending;
+    transport.pending = null;
+    transport.inFlight = true;
+    const url = "/api/cameras/" + encodeURIComponent(cameraId)
+      + "/ptz/" + encodeURIComponent(command.action);
+
+    fetch(url, {
       method: "POST",
       credentials: "same-origin",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(payload),
-    }).then(response => {
-      if (response.ok) return response;
-      if (response.status === 503 || response.status === 502) {
-        this.ptzCapabilities.set(cameraId, {available: false});
-      }
-      throw new Error(`PTZ ${action} failed: ${response.status}`);
-    }).catch(() => {});
+      body: JSON.stringify(command.payload),
+    })
+      .then(response => {
+        if (response.ok) return;
+        if (response.status === 503 || response.status === 502) {
+          this.ptzCapabilities.set(cameraId, {available: false});
+        }
+        throw new Error("PTZ request failed");
+      })
+      .catch(() => {})
+      .finally(() => {
+        transport.inFlight = false;
+        // If the joystick moved while this request was on the wire, send only
+        // the newest pending value immediately. Intermediate vectors are gone.
+        if (transport.pending) this.flushPtzTransport(cameraId);
+      });
   }
 
   ptzStop(cameraId) {
-    return this.ptzCommand(cameraId, "stop", {});
+    const transport = this.ptzTransport(cameraId);
+    // Stop must win over any movement not yet sent.
+    transport.pending = {
+      action: "stop",
+      payload: {},
+      sequence: ++transport.sequence,
+    };
+    this.flushPtzTransport(cameraId);
+    return Promise.resolve();
   }
 
   ensureFullscreenButton(frame, card) {
