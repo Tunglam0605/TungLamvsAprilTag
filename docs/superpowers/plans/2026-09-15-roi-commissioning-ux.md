@@ -70,4 +70,4 @@
 - [x] Show a scan summary immediately after scanning and focus the first unresolved ROI.
 - [x] Rename the final save affordance so it explains that it saves and applies the draft configuration.
 - [x] Run focused browser-source, Node, and full test suites; run ruff and JavaScript syntax checks.
-- [x] Commit the completed UX change and deploy only after verification.
+- [ ] Commit the completed UX change and deploy only after verification.

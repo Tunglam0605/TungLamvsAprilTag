@@ -2281,6 +2281,55 @@ class TestTagPresenceIndex:
 
 
 class TestWebUi:
+    def test_saving_config_while_all_active_views_are_unavailable_keeps_fault(
+        self, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        """A config save must not revive historical EMPTY/OCCUPIED during an outage."""
+        config_path = tmp_path / "monitoring.toml"
+        pattern = get_expected_pattern("tagStandard41h12", 4)
+        config = _slot_config()
+        config["cameras"][0].update({"enabled": True, "detector_mode": "bit_match"})
+        config["slots"][0]["views"][0].update(
+            {
+                "reference_version": 1,
+                "reference_family": "tagStandard41h12",
+                "reference_tag_id": 4,
+                "reference_expected_bits": pattern.expected_bits,
+                "reference_corners": [[0.1, 0.8], [0.3, 0.8], [0.3, 0.6], [0.1, 0.6]],
+                "reference_source": "scan",
+                "reference_status": "ACTIVE",
+            }
+        )
+        save_monitoring_config(config_path, monitoring_config_from_mapping(config))
+        application = WebUiApplication(config_path, "test-token-is-long-enough")
+        try:
+            # This mirrors the live supervisor: the proven view loses its only camera.
+            application._record_health_transition(  # noqa: SLF001
+                "gate-a", "online", "error", "stream ended", 1.0
+            )
+            assert application.slot("A01")["state"] == "FAULT"
+
+            # The real camera monitor still says error when an administrator saves a change.
+            monkeypatch.setattr(
+                application.manager,
+                "status",
+                lambda: [
+                    {
+                        "id": "gate-a",
+                        "label": "Cổng A",
+                        "enabled": True,
+                        "state": "error",
+                        "geometry_alerts": [],
+                    }
+                ],
+            )
+            application.save_cameras({"slots": config["slots"]})
+
+            assert application.slot("A01")["state"] == "FAULT"
+            assert application.fms_output_status()["states"] == ["FAULT"]
+        finally:
+            application.close()
+
     def test_disconnected_assigned_camera_blocks_missing_votes_from_survivors(
         self, tmp_path: pathlib.Path
     ) -> None:
