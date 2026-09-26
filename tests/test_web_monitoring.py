@@ -1320,6 +1320,34 @@ def test_preview_rate_limiter_preserves_requested_average_rate() -> None:
     assert sum(due) == 10
 
 
+def test_preview_rate_limiter_absorbs_small_fifteen_fps_jitter() -> None:
+    worker = monitoring.CameraWorker(
+        CameraConfig("cam-a", "Camera A", "Kho", "0"),
+        presence_callback=None,
+    )
+    profile = monitoring.PREVIEW_PROFILES["high"]
+    jitter = (0.0, -0.004, 0.003, -0.006, 0.002, -0.003, 0.005, -0.005)
+    due = [
+        worker._preview_frame_is_due(
+            "high",
+            profile,
+            200.0 + index / 15.0 + jitter[index % len(jitter)],
+        )
+        for index in range(30)
+    ]
+    assert sum(due) >= 29
+
+
+def test_preview_rate_limiter_still_rejects_frames_that_are_truly_too_early() -> None:
+    worker = monitoring.CameraWorker(
+        CameraConfig("cam-a", "Camera A", "Kho", "0"),
+        presence_callback=None,
+    )
+    profile = monitoring.PREVIEW_PROFILES["high"]
+    assert worker._preview_frame_is_due("high", profile, 300.0)
+    assert not worker._preview_frame_is_due("high", profile, 300.02)
+
+
 def test_worker_does_not_encode_preview_without_clients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

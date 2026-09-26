@@ -374,7 +374,13 @@ class CameraPreviewMixin:
             return True
         interval = 1.0 / profile.maximum_fps
         deadline = self._preview_next_encode_at[profile_name]
-        if deadline > now:
+        # Camera/decoder timing is never phase-perfect. At 15 FPS, rejecting a
+        # frame that arrives only a few milliseconds before the nominal deadline
+        # creates visible cadence differences between otherwise identical feeds.
+        # Accept a small early window while preserving the long-term deadline
+        # cadence, so jitter is absorbed without turning the limiter into "no cap".
+        jitter_tolerance = min(0.010, interval * 0.20)
+        if deadline > 0.0 and now + jitter_tolerance < deadline:
             return False
         if deadline <= 0.0 or now - deadline >= interval:
             self._preview_next_encode_at[profile_name] = now + interval
