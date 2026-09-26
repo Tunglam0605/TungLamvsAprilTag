@@ -96,6 +96,7 @@ class DemandColorPreviewCapture:
                 maximum_width=maximum_width,
                 prefer_cached_resolution=True,
                 low_latency_start=True,
+                thread_budget=2,
             )
             with self._lock:
                 self._source = source

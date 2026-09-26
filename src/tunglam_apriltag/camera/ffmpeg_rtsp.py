@@ -84,6 +84,7 @@ class FfmpegRtspSource(CameraSource):
         maximum_width: int | None = None,
         prefer_cached_resolution: bool = False,
         low_latency_start: bool = False,
+        thread_budget: int | None = None,
     ) -> None:
         """Store RTSP and output settings; FFmpeg starts lazily in ``open``."""
         self._source = source
@@ -96,6 +97,9 @@ class FfmpegRtspSource(CameraSource):
         self._maximum_width = maximum_width
         self._prefer_cached_resolution = prefer_cached_resolution
         self._low_latency_start = low_latency_start
+        self._thread_budget = (
+            None if thread_budget is None else max(1, min(int(thread_budget), 8))
+        )
         if pixel_format not in {"bgr24", "gray8"}:
             raise ValueError("pixel_format must be 'bgr24' or 'gray8'")
         self._pixel_format = pixel_format
@@ -175,6 +179,18 @@ class FfmpegRtspSource(CameraSource):
             "-loglevel",
             "warning",
         ]
+        if self._thread_budget is not None:
+            # Avoid one FFmpeg process auto-spawning threads for every logical
+            # CPU. With many live cameras, bounded per-stream parallelism gives
+            # much more stable frame cadence than thread oversubscription.
+            command.extend(
+                (
+                    "-threads",
+                    str(self._thread_budget),
+                    "-filter_threads",
+                    str(self._thread_budget),
+                )
+            )
         if decode_backend != _SOFTWARE_DECODE_BACKEND:
             command.extend(("-hwaccel", decode_backend))
         command.extend(

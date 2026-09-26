@@ -579,6 +579,31 @@ class TestCameraSimulated:
         assert command[command.index("-probesize") + 1] == "32"
         assert command[command.index("-max_delay") + 1] == "0"
 
+    def test_ffmpeg_live_thread_budget_bounds_decoder_and_filter_threads(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        command: list[str] = []
+
+        class FakeProcess:
+            stdout = object()
+
+        monkeypatch.setattr(
+            "tunglam_apriltag.camera.ffmpeg_rtsp.subprocess.Popen",
+            lambda args, **_kwargs: (command.extend(args) or FakeProcess()),
+        )
+        camera = FfmpegRtspSource(
+            "rtsp://example.invalid/stream",
+            width=1280,
+            height=720,
+            fps=15,
+            thread_budget=2,
+        )
+        camera._spawn_process("ffmpeg", "software")
+        assert command[command.index("-threads") + 1] == "2"
+        assert command[command.index("-filter_threads") + 1] == "2"
+
+
     def test_ffmpeg_read_returns_immutable_bytes_backed_frame_without_copy(self) -> None:
         class FakeOutput:
             def __init__(self, payload: bytes) -> None:

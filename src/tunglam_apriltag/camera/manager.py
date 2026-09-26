@@ -768,6 +768,7 @@ class CameraWorker(CameraPreviewMixin):
                     source_options["maximum_width"] = 640
                     source_options["prefer_cached_resolution"] = True
                     source_options["low_latency_start"] = True
+                    source_options["thread_budget"] = 1
                 elif self._recognition_pixel_format != "bgr24":
                     source_options["pixel_format"] = self._recognition_pixel_format
                 camera = make_camera_source(self.config.source, **source_options)
@@ -2249,15 +2250,32 @@ class CameraMonitorManager:
                 "last_update_count": max(0, int(update_count)),
             }
 
+    def _effective_preview_profile(self, camera_id: str, profile: object) -> str:
+        """Keep LIVE_MONITOR high/auto streams on the bounded 1280x15 profile."""
+        normalized = normalize_preview_profile(profile)
+        with self._lock:
+            camera = next(
+                (item for item in self._config.cameras if item.camera_id == camera_id),
+                None,
+            )
+        if camera is not None and camera.is_live_monitor and normalized == "high":
+            return "live"
+        return normalized
+
     def snapshot_for(
         self,
         camera_id: str,
         preview_profile: str | None = None,
     ) -> CameraSnapshot | None:
         """Return the latest immutable frame state for a camera stream client."""
+        effective_profile = (
+            self._effective_preview_profile(camera_id, preview_profile)
+            if preview_profile is not None
+            else None
+        )
         with self._lock:
             worker = self._workers.get(camera_id)
-        return worker.snapshot(preview_profile) if worker is not None else None
+        return worker.snapshot(effective_profile) if worker is not None else None
 
     def scan_camera(
         self,
@@ -2360,7 +2378,7 @@ class CameraMonitorManager:
         profile: str = LEGACY_PREVIEW_PROFILE,
     ) -> bool:
         """Update demand-driven JPEG subscribers for one configured camera."""
-        profile = normalize_preview_profile(profile)
+        profile = self._effective_preview_profile(camera_id, profile)
         with self._lock:
             worker = self._workers.get(camera_id)
             current = self._preview_clients.get(camera_id, 0)
