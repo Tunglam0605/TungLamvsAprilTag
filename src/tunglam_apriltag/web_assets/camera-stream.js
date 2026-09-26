@@ -37,6 +37,8 @@ export class CameraStreams {
     this.ptzPresets = new Map();
     this.ptzPresetRequests = new Map();
     this.ptzActiveCameraId = null;
+    this.ptzJoystickState = new Map();
+    this.ptzLastMoveAt = new Map();
     this.fullscreenIdleTimers = new WeakMap();
     this.previewQualityControls = [...previewQualityControls];
     const savedQuality = localStorage.getItem(PREVIEW_QUALITY_STORAGE_KEY);
@@ -47,6 +49,10 @@ export class CameraStreams {
       control.addEventListener("change", () => this.setPreviewQuality(control.value));
     });
     window.addEventListener("resize", () => this.handleViewportQualityChange(), {passive: true});
+    window.addEventListener("blur", () => this.stopAnyActivePtz(), {passive: true});
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) this.stopAnyActivePtz();
+    });
 
     document.addEventListener("fullscreenchange", () => {
       document.querySelectorAll(".camera-card").forEach(c => {
@@ -348,23 +354,7 @@ export class CameraStreams {
     const panel = document.createElement("div");
     panel.className = "camera-ptz-panel";
     panel.setAttribute("aria-label", "Điều khiển PTZ");
-    const movement = [
-      ["↑", {pan: 0, tilt: 0.5, zoom: 0}, "Quay lên"],
-      ["←", {pan: -0.5, tilt: 0, zoom: 0}, "Quay trái"],
-      ["■", null, "Dừng"],
-      ["→", {pan: 0.5, tilt: 0, zoom: 0}, "Quay phải"],
-      ["↓", {pan: 0, tilt: -0.5, zoom: 0}, "Quay xuống"],
-    ];
-    movement.forEach(([label, velocity, title]) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "camera-ptz-button";
-      button.textContent = label;
-      button.title = title;
-      if (velocity) this.bindPtzHold(button, camera.id, velocity);
-      else button.addEventListener("click", () => this.ptzStop(camera.id));
-      panel.append(button);
-    });
+    panel.append(this.createPtzJoystick(camera.id));
 
     if (cached.zoom) {
       const zoomOut = document.createElement("button");
@@ -460,10 +450,150 @@ export class CameraStreams {
     this.ptzCapabilityRequests.set(cameraId, request);
   }
 
+  createPtzJoystick(cameraId) {
+    const shell = document.createElement("div");
+    shell.className = "camera-ptz-joystick-shell";
+    const base = document.createElement("div");
+    base.className = "camera-ptz-joystick";
+    base.setAttribute("role", "application");
+    base.setAttribute("aria-label", "Joystick PTZ kéo để quay camera");
+    base.tabIndex = 0;
+
+    ["↑", "→", "↓", "←"].forEach((label, index) => {
+      const hint = document.createElement("span");
+      hint.className = "camera-ptz-hint camera-ptz-hint-" + index;
+      hint.textContent = label;
+      base.append(hint);
+    });
+
+    const knob = document.createElement("div");
+    knob.className = "camera-ptz-knob";
+    knob.setAttribute("aria-hidden", "true");
+    base.append(knob);
+    shell.append(base);
+
+    const DEAD_ZONE = 0.12;
+    const MAX_SPEED = 0.72;
+    const SEND_INTERVAL_MS = 90;
+
+    const stop = event => {
+      if (event) event.preventDefault();
+      const state = this.ptzJoystickState.get(cameraId);
+      if (!state?.active) return;
+      state.active = false;
+      knob.style.transform = "translate3d(0, 0, 0)";
+      base.classList.remove("is-active");
+      this.ptzJoystickState.delete(cameraId);
+      if (this.ptzActiveCameraId === cameraId) this.ptzActiveCameraId = null;
+      this.ptzStop(cameraId);
+    };
+
+    const update = event => {
+      const state = this.ptzJoystickState.get(cameraId);
+      if (!state?.active || event.pointerId !== state.pointerId) return;
+      event.preventDefault();
+
+      const rect = base.getBoundingClientRect();
+      const radius = Math.max(1, Math.min(rect.width, rect.height) / 2);
+      const knobRadius = knob.offsetWidth / 2;
+      const travel = Math.max(1, radius - knobRadius - 6);
+      let dx = event.clientX - (rect.left + rect.width / 2);
+      let dy = event.clientY - (rect.top + rect.height / 2);
+      const distance = Math.hypot(dx, dy);
+      if (distance > travel) {
+        const scale = travel / distance;
+        dx *= scale;
+        dy *= scale;
+      }
+
+      knob.style.transform = "translate3d(" + dx + "px, " + dy + "px, 0)";
+      const normalizedX = dx / travel;
+      const normalizedY = -dy / travel;
+      const magnitude = Math.min(1, Math.hypot(normalizedX, normalizedY));
+      if (magnitude < DEAD_ZONE) {
+        if (state.wasMoving) {
+          state.wasMoving = false;
+          this.ptzStop(cameraId);
+        }
+        return;
+      }
+
+      const scaledMagnitude = (magnitude - DEAD_ZONE) / (1 - DEAD_ZONE);
+      const speed = Math.min(MAX_SPEED, Math.max(0.12, scaledMagnitude * MAX_SPEED));
+      const vectorLength = Math.max(0.001, Math.hypot(normalizedX, normalizedY));
+      const velocity = {
+        pan: (normalizedX / vectorLength) * speed,
+        tilt: (normalizedY / vectorLength) * speed,
+        zoom: 0,
+      };
+
+      const now = performance.now();
+      const lastMove = this.ptzLastMoveAt.get(cameraId) || 0;
+      if (now - lastMove >= SEND_INTERVAL_MS) {
+        this.ptzLastMoveAt.set(cameraId, now);
+        state.wasMoving = true;
+        this.ptzCommand(cameraId, "move", velocity);
+      }
+    };
+
+    base.addEventListener("pointerdown", event => {
+      event.preventDefault();
+      base.setPointerCapture?.(event.pointerId);
+      this.stopAnyActivePtz(cameraId);
+      this.ptzActiveCameraId = cameraId;
+      this.ptzJoystickState.set(cameraId, {
+        active: true,
+        pointerId: event.pointerId,
+        wasMoving: false,
+      });
+      base.classList.add("is-active");
+      update(event);
+    });
+    base.addEventListener("pointermove", update);
+    base.addEventListener("pointerup", stop);
+    base.addEventListener("pointercancel", stop);
+    base.addEventListener("lostpointercapture", stop);
+
+    base.addEventListener("keydown", event => {
+      const keyboardVelocity = {
+        ArrowLeft: {pan: -0.35, tilt: 0, zoom: 0},
+        ArrowRight: {pan: 0.35, tilt: 0, zoom: 0},
+        ArrowUp: {pan: 0, tilt: 0.35, zoom: 0},
+        ArrowDown: {pan: 0, tilt: -0.35, zoom: 0},
+      }[event.key];
+      if (!keyboardVelocity) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      this.ptzActiveCameraId = cameraId;
+      this.ptzCommand(cameraId, "move", keyboardVelocity);
+    });
+    base.addEventListener("keyup", event => {
+      if (!event.key.startsWith("Arrow")) return;
+      event.preventDefault();
+      if (this.ptzActiveCameraId === cameraId) {
+        this.ptzActiveCameraId = null;
+        this.ptzStop(cameraId);
+      }
+    });
+
+    return shell;
+  }
+
+  stopAnyActivePtz(exceptCameraId = null) {
+    const activeCameraId = this.ptzActiveCameraId;
+    if (!activeCameraId || activeCameraId === exceptCameraId) return;
+    this.ptzActiveCameraId = null;
+    const state = this.ptzJoystickState.get(activeCameraId);
+    if (state) state.active = false;
+    this.ptzJoystickState.delete(activeCameraId);
+    this.ptzStop(activeCameraId);
+  }
+
   bindPtzHold(button, cameraId, velocity) {
     const begin = event => {
       event.preventDefault();
       button.setPointerCapture?.(event.pointerId);
+      this.stopAnyActivePtz(cameraId);
       this.ptzActiveCameraId = cameraId;
       this.ptzCommand(cameraId, "move", velocity);
     };
