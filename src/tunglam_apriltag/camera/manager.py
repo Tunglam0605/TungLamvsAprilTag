@@ -261,10 +261,22 @@ class CameraWorker(CameraPreviewMixin):
         self._initialize_preview_state(config.camera_id, encode_jpeg)
         transport_policy = recognition_transport_policy(config)
         self._capture_fps_limit = capture_fps_limit(config)
+        self._health_capture_fps_limit = 2 if config.is_live_monitor else self._capture_fps_limit
         self._recognition_pixel_format = transport_policy.pixel_format
         self._recognition_transport_reason = transport_policy.reason
         self._color_preview_capture: DemandColorPreviewCapture | None = None
-        if self._recognition_pixel_format == "gray8":
+        if config.is_live_monitor:
+            self._use_external_color_preview()
+            self._color_preview_capture = DemandColorPreviewCapture(
+                config,
+                self._stop_event,
+                self._has_preview_clients,
+                self._external_preview_capture_options,
+                self._offer_external_color_frame,
+                read_timeout_s=self._read_timeout_s,
+                fps_limit=self._capture_fps_limit,
+            )
+        elif self._recognition_pixel_format == "gray8":
             self._use_external_color_preview()
             self._color_preview_capture = DemandColorPreviewCapture(
                 config,
@@ -471,7 +483,10 @@ class CameraWorker(CameraPreviewMixin):
                 ),
                 "preview_clients": preview_clients,
                 "configured_fps": self.config.fps,
-                "capture_fps_limit": self._capture_fps_limit,
+                "capture_fps_limit": self._health_capture_fps_limit,
+                "preview_fps_limit": (
+                    self._capture_fps_limit if self.config.is_live_monitor else None
+                ),
                 "performance_mode": self.config.performance_mode,
                 "decode_backend": self._decode_backend,
                 "decode_fallback_reason": self._decode_fallback_reason,
@@ -738,14 +753,22 @@ class CameraWorker(CameraPreviewMixin):
             while not self._stop_event.is_set():
                 self._frame_health.reset()
                 connection_generation = self._begin_connection()
+                effective_capture_fps = self._health_capture_fps_limit
                 source_options: dict[str, Any] = {
                     "width": self.config.width,
                     "height": self.config.height,
-                    "fps": self._capture_fps_limit,
+                    "fps": effective_capture_fps,
                     "read_timeout_s": self._read_timeout_s,
                     "prefer_native_resolution": self.config.resolution_mode == "auto",
                 }
-                if self._recognition_pixel_format != "bgr24":
+                if self.config.is_live_monitor:
+                    # Live cameras need only a tiny liveness stream here. Their
+                    # color preview is opened independently and only on demand.
+                    source_options["pixel_format"] = "gray8"
+                    source_options["maximum_width"] = 640
+                    source_options["prefer_cached_resolution"] = True
+                    source_options["low_latency_start"] = True
+                elif self._recognition_pixel_format != "bgr24":
                     source_options["pixel_format"] = self._recognition_pixel_format
                 camera = make_camera_source(self.config.source, **source_options)
                 self._camera = camera
@@ -754,7 +777,7 @@ class CameraWorker(CameraPreviewMixin):
                     with camera:
                         self._record_decode_backend(camera)
                         output_fps_capped = bool(getattr(camera, "output_fps_capped", False))
-                        frame_interval_s = 1.0 / self._capture_fps_limit
+                        frame_interval_s = 1.0 / effective_capture_fps
                         early_tolerance_s = min(frame_interval_s * 0.1, 0.01)
                         next_publish_at: float | None = None
                         for frame, captured_at_s in camera:

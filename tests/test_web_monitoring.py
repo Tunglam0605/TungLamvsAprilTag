@@ -1300,7 +1300,28 @@ def test_rtsp_bgr_worker_feeds_preview_from_its_shared_capture() -> None:
         worker.join(timeout=1.0)
 
 
+def test_live_monitor_uses_external_on_demand_preview_capture() -> None:
+    worker = monitoring.CameraWorker(
+        CameraConfig(
+            "live-a",
+            "Live A",
+            "Yard",
+            "rtsp://camera.invalid/live",
+            role="live_monitor",
+            fps=15,
+        ),
+        presence_callback=None,
+    )
+    assert worker._color_preview_capture is not None
+    assert worker._external_color_preview is True
+    assert worker._shared_capture_preview is False
+    assert worker._health_capture_fps_limit == 2
+    assert worker._capture_fps_limit == 15
+
+
 def test_preview_profiles_bound_high_and_original_load_to_fifteen_fps() -> None:
+    assert monitoring.PREVIEW_PROFILES["live"].maximum_width == 1280
+    assert monitoring.PREVIEW_PROFILES["live"].maximum_fps == 15.0
     assert monitoring.PREVIEW_PROFILES["high"].maximum_fps == 15.0
     assert monitoring.PREVIEW_PROFILES["original"].maximum_fps == 15.0
 

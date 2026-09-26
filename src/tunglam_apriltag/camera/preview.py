@@ -26,6 +26,9 @@ class PreviewProfile:
 
 PREVIEW_PROFILES: dict[str, PreviewProfile] = {
     "smooth": PreviewProfile(maximum_width=1280, quality=72, maximum_fps=10.0),
+    # Internal default for LIVE_MONITOR cameras: keep 15 FPS motion while
+    # bounding decode/copy/JPEG cost for multi-camera viewing.
+    "live": PreviewProfile(maximum_width=1280, quality=76, maximum_fps=15.0),
     # Recognition may consume the camera's native 20/25 FPS, while WebUI stays
     # at the smoother and substantially lighter 15 FPS proven by the baseline.
     "high": PreviewProfile(maximum_width=1920, quality=80, maximum_fps=15.0),

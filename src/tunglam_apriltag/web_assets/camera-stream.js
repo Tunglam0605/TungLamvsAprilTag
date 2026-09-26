@@ -70,7 +70,11 @@ export class CameraStreams {
   streamUrl(cameraId) {
     // Revision chỉ thay đổi khi reload thủ công để trình duyệt bỏ kết nối cache cũ.
     const revision = this.revisions.get(cameraId);
-    const query = new URLSearchParams({quality: this.resolvedPreviewQuality});
+    const configured = (this.getConfig()?.cameras || []).find(item => item.id === cameraId);
+    const quality = (
+      this.previewQuality === "auto" && configured?.role === "live_monitor"
+    ) ? "live" : this.resolvedPreviewQuality;
+    const query = new URLSearchParams({quality});
     if (revision) query.set("revision", revision);
     return `/api/cameras/${encodeURIComponent(cameraId)}/stream.mjpg?${query}`;
   }
