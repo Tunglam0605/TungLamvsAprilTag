@@ -53,6 +53,7 @@ const OPERATOR_CAMERA_KEYS = [
   "height",
   "fps",
   "enabled",
+  "role",
 ];
 let lastIdentityRefreshAt = 0;
 let identityRefreshInFlight = false;

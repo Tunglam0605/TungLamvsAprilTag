@@ -3421,6 +3421,7 @@ class TestWebUi:
                 "height",
                 "fps",
                 "enabled",
+                "role",
             }
             assert "webui" not in redacted
             assert "integration" not in redacted

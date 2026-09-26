@@ -497,6 +497,7 @@ class WebUiApplication:
                     "height": camera["height"],
                     "fps": camera["fps"],
                     "enabled": camera["enabled"],
+                    "role": camera["role"],
                 }
                 for camera in mapping["cameras"]
             ],
@@ -542,6 +543,8 @@ class WebUiApplication:
             "label",
             "zone",
             "enabled",
+            "role",
+            "recognition_enabled",
             "draw_detections",
             "state",
             "error",

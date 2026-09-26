@@ -9,6 +9,7 @@ from tunglam_apriltag.camera.models import (
     CAMERA_ROLE_WAREHOUSE_VISION,
 )
 from tunglam_apriltag.camera.transport import capture_fps_limit, recognition_transport_policy
+from tunglam_apriltag.web.application import WebUiApplication
 
 
 def _mapping(role=None):
@@ -68,3 +69,24 @@ def test_live_monitor_uses_bgr_and_configured_fps():
 def test_invalid_camera_role_is_rejected():
     with pytest.raises(ValueError, match="camera.role"):
         monitoring_config_from_mapping(_mapping("unknown"))
+
+
+def test_camera_role_is_visible_in_operator_status_projection():
+    raw = {
+        "cameras": [{
+            "id": "cam-live",
+            "label": "Live",
+            "zone": "yard",
+            "enabled": True,
+            "role": "live_monitor",
+            "recognition_enabled": False,
+            "state": "online",
+            "source": "rtsp://secret.invalid/stream",
+        }],
+        "warehouse": {},
+    }
+    projected = WebUiApplication.project_status(raw, include_diagnostics=False)
+    camera = projected["cameras"][0]
+    assert camera["role"] == "live_monitor"
+    assert camera["recognition_enabled"] is False
+    assert "source" not in camera
