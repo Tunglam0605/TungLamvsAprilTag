@@ -501,6 +501,7 @@ class WebUiApplication:
                     "fps": camera["fps"],
                     "enabled": camera["enabled"],
                     "role": camera["role"],
+                    "ptz_enabled": camera["ptz_enabled"],
                 }
                 for camera in mapping["cameras"]
             ],
@@ -1158,6 +1159,8 @@ class WebUiApplication:
             raise ValueError("Camera is disabled")
         if not camera.is_live_monitor:
             raise ValueError("PTZ is available only for live-monitor cameras")
+        if not camera.ptz_enabled:
+            raise ValueError("PTZ is disabled for this camera")
         return camera
 
     def camera_ptz_capabilities(

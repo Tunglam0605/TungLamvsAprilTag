@@ -1019,10 +1019,18 @@ export class CameraDetail {
   toggleCameraRoleSettings() {
     const role = document.getElementById("cameraRole")?.value || "warehouse_vision";
     const vision = role === "warehouse_vision";
+    const ptzSettings = document.getElementById("cameraPtzSettings");
+    if (ptzSettings) ptzSettings.hidden = vision;
+    const ptzToggle = document.getElementById("cameraPtzEnabled");
+    if (vision && ptzToggle) ptzToggle.checked = false;
     const visionSettings = document.getElementById("cameraVisionSettings");
     if (visionSettings) visionSettings.hidden = !vision;
     const roiSettings = document.getElementById("roiSettings");
-    if (roiSettings) roiSettings.hidden = !vision;
+    if (roiSettings) roiSettings.hidden = !vision || !this.cameraId;
+    this.overlaySetting.hidden = !vision || !this.cameraId;
+    this.debugSetting.hidden = !vision || !this.cameraId;
+    this.debugPanel.hidden = !vision || !this.cameraId || !this.debugEnabled;
+    document.getElementById("cameraOptionsTitle").hidden = !vision;
     if (!vision) {
       this.drawDetections = false;
       this.debugEnabled = false;
@@ -1039,6 +1047,8 @@ export class CameraDetail {
     const roleSelect = document.getElementById("cameraRole");
     roleSelect.value = camera.role || "warehouse_vision";
     roleSelect.onchange = () => this.toggleCameraRoleSettings();
+    document.getElementById("cameraPtzEnabled").checked = Boolean(camera.ptz_enabled);
+    document.getElementById("cameraOnvifPort").value = String(camera.onvif_port || 80);
     this.toggleCameraRoleSettings();
     this.setupModeToggle.checked = camera.resolution_mode !== "manual"
       && camera.performance_mode !== "manual";
@@ -1183,6 +1193,9 @@ export class CameraDetail {
       fps: Number(document.getElementById("cameraFps").value),
       enabled: document.getElementById("cameraEnabled").checked,
       role: document.getElementById("cameraRole").value || "warehouse_vision",
+      ptz_enabled: document.getElementById("cameraRole").value === "live_monitor"
+        && document.getElementById("cameraPtzEnabled").checked,
+      onvif_port: Number(document.getElementById("cameraOnvifPort").value || 80),
       // Retain legacy configuration data without using it as a detection
       // filter. Slot views and ROIs are the authoritative assignment model.
       tag_ids: previous?.tag_ids || [],
@@ -1920,6 +1933,7 @@ export class CameraDetail {
         : this.cameraId ? this.text("saveConfiguration") : this.text("createAndConnect");
     this.updateAssignmentEditor();
     this.renderRoiReview();
+    this.toggleCameraRoleSettings();
   }
 
   isDirty() {

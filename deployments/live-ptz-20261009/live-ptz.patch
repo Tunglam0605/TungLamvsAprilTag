@@ -1,0 +1,1147 @@
+diff --git a/src/tunglam_apriltag/camera/config_persistence.py b/src/tunglam_apriltag/camera/config_persistence.py
+index a9f7dd6..e63e5dd 100644
+--- a/src/tunglam_apriltag/camera/config_persistence.py
++++ b/src/tunglam_apriltag/camera/config_persistence.py
+@@ -15,6 +15,7 @@ from typing import Any
+ import numpy as np
+ 
+ from tunglam_apriltag.camera.models import (
++    CAMERA_ROLE_LIVE_MONITOR,
+     CAMERA_ROLE_WAREHOUSE_VISION,
+     CAMERA_ROLES,
+     CameraConfig,
+@@ -446,6 +447,8 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
+                 "fps": camera.fps,
+                 "enabled": camera.enabled,
+                 "role": camera.role,
++                "ptz_enabled": camera.ptz_enabled,
++                "onvif_port": camera.onvif_port,
+                 "tag_ids": list(camera.tag_ids),
+                 "discovery_mode": camera.discovery_mode,
+                 "family": camera.family,
+@@ -710,6 +713,11 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
+         rois = tuple(_roi_from_mapping(item) for item in rois_raw)
+     else:
+         rois = ()
++    ptz_enabled = _boolean(value.get("ptz_enabled", False), "camera.ptz_enabled")
++    if ptz_enabled and role != CAMERA_ROLE_LIVE_MONITOR:
++        raise ValueError("PTZ is available only for live-monitor cameras")
++    onvif_port = _integer(value.get("onvif_port", 80), "camera.onvif_port", minimum=1, maximum=65535)
++
+     return CameraConfig(
+         camera_id=camera_id,
+         label=label,
+@@ -721,6 +729,8 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
+         fps=fps,
+         enabled=_boolean(value.get("enabled", True), "camera.enabled"),
+         role=role,
++        ptz_enabled=ptz_enabled,
++        onvif_port=onvif_port,
+         tag_ids=tag_ids,
+         discovery_mode=_boolean(value.get("discovery_mode", False), "camera.discovery_mode"),
+         family=_string(value.get("family", DEFAULT_TAG_FAMILY), "camera.family", max_length=64),
+@@ -1102,6 +1112,8 @@ def _toml_text(config: MonitoringConfig) -> str:
+                 f"fps = {camera.fps}",
+                 f"enabled = {'true' if camera.enabled else 'false'}",
+                 f"role = {_toml_string(camera.role)}",
++                f"ptz_enabled = {str(camera.ptz_enabled).lower()}",
++                f"onvif_port = {camera.onvif_port}",
+                 f"tag_ids = [{', '.join(str(tag_id) for tag_id in camera.tag_ids)}]",
+                 f"discovery_mode = {'true' if camera.discovery_mode else 'false'}",
+                 f"family = {_toml_string(camera.family)}",
+diff --git a/src/tunglam_apriltag/camera/models.py b/src/tunglam_apriltag/camera/models.py
+index 871d3e4..e2a6fb9 100644
+--- a/src/tunglam_apriltag/camera/models.py
++++ b/src/tunglam_apriltag/camera/models.py
+@@ -122,6 +122,8 @@ class CameraConfig:
+     fps: int = 15
+     enabled: bool = True
+     role: str = CAMERA_ROLE_WAREHOUSE_VISION
++    ptz_enabled: bool = False
++    onvif_port: int = 80
+     tag_ids: tuple[int, ...] = ()
+     discovery_mode: bool = False
+     family: str = DEFAULT_TAG_FAMILY
+diff --git a/src/tunglam_apriltag/camera/onvif_ptz.py b/src/tunglam_apriltag/camera/onvif_ptz.py
+index 6bc67ad..ba87359 100644
+--- a/src/tunglam_apriltag/camera/onvif_ptz.py
++++ b/src/tunglam_apriltag/camera/onvif_ptz.py
+@@ -11,13 +11,14 @@ from __future__ import annotations
+ import base64
+ import dataclasses
+ import hashlib
++import math
+ import os
+ import threading
+ import time
+-from datetime import UTC, datetime
++from datetime import datetime, timezone
+ from html import escape
+ from urllib.error import HTTPError, URLError
+-from urllib.parse import urlsplit, urlunsplit
++from urllib.parse import unquote, urlsplit, urlunsplit
+ from urllib.request import (
+     HTTPBasicAuthHandler,
+     HTTPDigestAuthHandler,
+@@ -92,6 +93,7 @@ class _PtzSession:
+ @dataclasses.dataclass(frozen=True)
+ class _CachedSession:
+     expires_at: float
++    identity: tuple[str, int]
+     session: _PtzSession | None
+     capabilities: PtzCapabilities
+ 
+@@ -114,13 +116,15 @@ class OnvifPtzController:
+         """Return fail-closed PTZ support for one live-monitor camera."""
+         if not camera.is_live_monitor:
+             return PtzCapabilities(False, reason="camera_not_live_monitor")
++        if not camera.ptz_enabled:
++            return PtzCapabilities(False, reason="ptz_disabled")
+         if not camera.enabled:
+             return PtzCapabilities(False, reason="camera_disabled")
+ 
+         now = time.monotonic()
+         with self._lock:
+             cached = self._cache.get(camera.camera_id)
+-            if not refresh and cached is not None and cached.expires_at > now:
++            if not refresh and cached is not None and cached.expires_at > now and cached.identity == (camera.source, camera.onvif_port):
+                 return cached.capabilities
+ 
+         try:
+@@ -140,6 +144,7 @@ class OnvifPtzController:
+         with self._lock:
+             self._cache[camera.camera_id] = _CachedSession(
+                 expires_at=now + self._cache_ttl_s,
++                identity=(camera.source, camera.onvif_port),
+                 session=session,
+                 capabilities=caps,
+             )
+@@ -282,22 +287,28 @@ class OnvifPtzController:
+     def _require_session(self, camera: CameraConfig) -> _PtzSession:
+         if not camera.is_live_monitor:
+             raise ValueError("PTZ is allowed only for live-monitor cameras")
++        if not camera.enabled or not camera.ptz_enabled:
++            raise ValueError("PTZ is disabled for this camera")
+         now = time.monotonic()
+         with self._lock:
+             cached = self._cache.get(camera.camera_id)
+-            if cached is not None and cached.expires_at > now and cached.session is not None:
++            if cached is not None and cached.expires_at > now and cached.identity == (camera.source, camera.onvif_port) and cached.session is not None:
+                 return cached.session
+         caps = self.capabilities(camera, refresh=True)
+         with self._lock:
+             cached = self._cache.get(camera.camera_id)
+-            session = cached.session if cached is not None else None
++            session = (
++                cached.session
++                if cached is not None and cached.identity == (camera.source, camera.onvif_port)
++                else None
++            )
+         if not caps.available or session is None:
+             raise OnvifUnavailableError("PTZ is unavailable")
+         return session
+ 
+     def _discover(self, camera: CameraConfig) -> _PtzSession:
+         host, username, password = _camera_identity(camera)
+-        device_xaddr = f"http://{_host_for_url(host)}:{DEFAULT_ONVIF_PORT}/onvif/device_service"
++        device_xaddr = f"http://{_host_for_url(host)}:{camera.onvif_port}/onvif/device_service"
+         capabilities_xml = self._soap(
+             device_xaddr,
+             ACTION_GET_CAPABILITIES,
+@@ -474,7 +485,7 @@ def _camera_identity(camera: CameraConfig) -> tuple[str, str, str]:
+         raise OnvifUnavailableError("Camera source has no usable RTSP host")
+     if parsed.username is None or parsed.password is None:
+         raise OnvifAuthenticationError("RTSP source does not contain ONVIF credentials")
+-    return parsed.hostname, parsed.username, parsed.password
++    return parsed.hostname, unquote(parsed.username), unquote(parsed.password)
+ 
+ 
+ def _host_for_url(host: str) -> str:
+@@ -497,7 +508,7 @@ def _pin_xaddr(value: str, expected_host: str) -> str:
+ 
+ def _soap_envelope(body: str, username: str, password: str) -> bytes:
+     nonce = os.urandom(16)
+-    created = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
++    created = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+     digest = base64.b64encode(
+         hashlib.sha1(nonce + created.encode("utf-8") + password.encode("utf-8")).digest()
+     ).decode("ascii")
+@@ -528,7 +539,7 @@ def _velocity(value: float) -> float:
+         numeric = float(value)
+     except (TypeError, ValueError):
+         raise ValueError("PTZ velocity must be numeric") from None
+-    if numeric < -1.0 or numeric > 1.0:
++    if isinstance(value, bool) or not math.isfinite(numeric) or numeric < -1.0 or numeric > 1.0:
+         raise ValueError("PTZ velocity must be between -1.0 and 1.0")
+     return numeric
+ 
+diff --git a/src/tunglam_apriltag/web/application.py b/src/tunglam_apriltag/web/application.py
+index 870bf7d..3e6b52d 100644
+--- a/src/tunglam_apriltag/web/application.py
++++ b/src/tunglam_apriltag/web/application.py
+@@ -501,6 +501,7 @@ class WebUiApplication:
+                     "fps": camera["fps"],
+                     "enabled": camera["enabled"],
+                     "role": camera["role"],
++                    "ptz_enabled": camera["ptz_enabled"],
+                 }
+                 for camera in mapping["cameras"]
+             ],
+@@ -1158,6 +1159,8 @@ class WebUiApplication:
+             raise ValueError("Camera is disabled")
+         if not camera.is_live_monitor:
+             raise ValueError("PTZ is available only for live-monitor cameras")
++        if not camera.ptz_enabled:
++            raise ValueError("PTZ is disabled for this camera")
+         return camera
+ 
+     def camera_ptz_capabilities(
+diff --git a/src/tunglam_apriltag/web/assets.py b/src/tunglam_apriltag/web/assets.py
+index 3063841..7f82ce1 100644
+--- a/src/tunglam_apriltag/web/assets.py
++++ b/src/tunglam_apriltag/web/assets.py
+@@ -15,6 +15,8 @@ WEB_ASSETS = {
+     "camera-directory.js": "text/javascript; charset=utf-8",
+     "camera-detail.js": "text/javascript; charset=utf-8",
+     "detection-overlay.js": "text/javascript; charset=utf-8",
++    "ptz-controls.js": "text/javascript; charset=utf-8",
++    "ptz-motion.js": "text/javascript; charset=utf-8",
+     "camera-stream.js": "text/javascript; charset=utf-8",
+     "camera-access.js": "text/javascript; charset=utf-8",
+     "apriltag-families.png": "image/png",
+diff --git a/src/tunglam_apriltag/web/http.py b/src/tunglam_apriltag/web/http.py
+index 734c73c..2bd3bc0 100644
+--- a/src/tunglam_apriltag/web/http.py
++++ b/src/tunglam_apriltag/web/http.py
+@@ -13,7 +13,7 @@ from socketserver import TCPServer
+ from typing import Any
+ from urllib.parse import parse_qs, unquote, urlparse
+ 
+-from tunglam_apriltag.camera.onvif_ptz import OnvifAuthenticationError, OnvifUnavailableError
++from tunglam_apriltag.camera.onvif_ptz import OnvifAuthenticationError, OnvifError, OnvifUnavailableError
+ from tunglam_apriltag.web.application import WebUiApplication
+ from tunglam_apriltag.web.assets import get_asset
+ from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE, PUBLIC_HISTORY_PAGE
+@@ -947,6 +947,8 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
+                     HTTPStatus.SERVICE_UNAVAILABLE,
+                     {"error": "PTZ service unavailable", "code": "ptz_unavailable"},
+                 )
++            except OnvifError:
++                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": "Camera rejected PTZ command", "code": "ptz_protocol_error"})
+             except ValueError as exc:
+                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+             except Exception:
+diff --git a/src/tunglam_apriltag/web_assets/app.css b/src/tunglam_apriltag/web_assets/app.css
+index aa46719..bb5855b 100644
+--- a/src/tunglam_apriltag/web_assets/app.css
++++ b/src/tunglam_apriltag/web_assets/app.css
+@@ -2272,3 +2272,20 @@ body.camera-wall-expanded { overflow: hidden; }
+   .warehouse-board:hover,
+   .warehouse-monitor:hover,
+ }
++
++/* Live camera joystick: persistent corner toggle, large hold-to-move targets. */
++.camera-ptz { position: absolute; left: 12px; bottom: 12px; z-index: 8; max-width: calc(100% - 24px); }
++.camera-ptz-toggle { width: 44px; min-height: 44px; flex-shrink: 0; padding: 8px 4px; border: 1px solid var(--accent, #34d399); border-radius: 10px; color: #ecfdf5; background: #111827eb; cursor: pointer; }
++.camera-ptz-panel { width: 208px; max-width: 100%; max-height: 230px; overflow-y: auto; padding: 12px; border: 1px solid #64748b; border-radius: 16px; background: #111827f2; color: #f8fafc; box-shadow: 0 8px 24px #0006; }
++.camera-ptz { display: flex; gap: 8px; align-items: flex-end; }
++.camera-ptz-panel[hidden] { display: none; }
++.camera-ptz-joystick { display: grid; grid-template-columns: repeat(3, 48px); gap: 8px; justify-content: center; }
++.camera-ptz-joystick button { width: 48px; height: 48px; border-radius: 50%; border: 1px solid #64748b; background: #1e293b; color: #f8fafc; font-size: 24px; cursor: pointer; touch-action: none; user-select: none; }
++.camera-ptz-joystick button:hover:not(:disabled), .camera-ptz-joystick button.is-pressed { background: #047857; border-color: #34d399; }
++.camera-ptz-joystick button:disabled { opacity: .45; cursor: not-allowed; }
++.camera-ptz button:focus-visible { outline: 3px solid #34d399; outline-offset: 3px; }
++.camera-ptz-stop { font-size: 16px !important; }
++.camera-ptz-joystick svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
++.camera-ptz-stop svg { fill: currentColor; stroke: none; }
++.camera-ptz-status { margin: 10px 0 0; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
++@media (max-width: 600px) { .camera-ptz { left: 8px; bottom: 8px; } .camera-ptz-panel { width: 192px; padding: 8px; } }
+diff --git a/src/tunglam_apriltag/web_assets/app.html b/src/tunglam_apriltag/web_assets/app.html
+index c9840b1..ecc72da 100644
+--- a/src/tunglam_apriltag/web_assets/app.html
++++ b/src/tunglam_apriltag/web_assets/app.html
+@@ -366,6 +366,18 @@
+                 </div>
+               </section>
+ 
++              <section id="cameraPtzSettings" class="camera-editor-section" hidden>
++                <label class="switch-row" for="cameraPtzEnabled">
++                  <input id="cameraPtzEnabled" type="checkbox">
++                  <span><strong data-i18n="ptzEnable">Cho phép điều khiển hướng quay (PTZ)</strong></span>
++                </label>
++                <p class="field-hint" data-i18n="ptzSetupHint">Hiện joystick khi xem Live. Camera cần hỗ trợ ONVIF; dùng tài khoản trong nguồn RTSP.</p>
++                <div class="field">
++                  <label for="cameraOnvifPort" data-i18n="ptzPort">Cổng ONVIF</label>
++                  <input id="cameraOnvifPort" type="number" min="1" max="65535" step="1" value="80">
++                </div>
++              </section>
++
+               <section id="cameraVisionSettings" class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">
+                 <h4 id="cameraPerformanceTitle" data-i18n="cameraPerformanceTitle">Nguồn hình ảnh và tối ưu xử lý</h4>
+                 <div class="field-grid two-columns">
+diff --git a/src/tunglam_apriltag/web_assets/app.js b/src/tunglam_apriltag/web_assets/app.js
+index 51be853..9db5031 100644
+--- a/src/tunglam_apriltag/web_assets/app.js
++++ b/src/tunglam_apriltag/web_assets/app.js
+@@ -40,6 +40,7 @@ const OPERATOR_CAPABILITIES = [
+   "public_history.read",
+   "monitor.read",
+   "video.read",
++  "camera.ptz",
+   "history.full_read",
+   "qualification.read",
+   "qualification.write",
+@@ -54,6 +55,7 @@ const OPERATOR_CAMERA_KEYS = [
+   "fps",
+   "enabled",
+   "role",
++  "ptz_enabled",
+ ];
+ let lastIdentityRefreshAt = 0;
+ let identityRefreshInFlight = false;
+diff --git a/src/tunglam_apriltag/web_assets/camera-detail.js b/src/tunglam_apriltag/web_assets/camera-detail.js
+index afa2124..586451f 100644
+--- a/src/tunglam_apriltag/web_assets/camera-detail.js
++++ b/src/tunglam_apriltag/web_assets/camera-detail.js
+@@ -1019,10 +1019,18 @@ export class CameraDetail {
+   toggleCameraRoleSettings() {
+     const role = document.getElementById("cameraRole")?.value || "warehouse_vision";
+     const vision = role === "warehouse_vision";
++    const ptzSettings = document.getElementById("cameraPtzSettings");
++    if (ptzSettings) ptzSettings.hidden = vision;
++    const ptzToggle = document.getElementById("cameraPtzEnabled");
++    if (vision && ptzToggle) ptzToggle.checked = false;
+     const visionSettings = document.getElementById("cameraVisionSettings");
+     if (visionSettings) visionSettings.hidden = !vision;
+     const roiSettings = document.getElementById("roiSettings");
+-    if (roiSettings) roiSettings.hidden = !vision;
++    if (roiSettings) roiSettings.hidden = !vision || !this.cameraId;
++    this.overlaySetting.hidden = !vision || !this.cameraId;
++    this.debugSetting.hidden = !vision || !this.cameraId;
++    this.debugPanel.hidden = !vision || !this.cameraId || !this.debugEnabled;
++    document.getElementById("cameraOptionsTitle").hidden = !vision;
+     if (!vision) {
+       this.drawDetections = false;
+       this.debugEnabled = false;
+@@ -1039,6 +1047,8 @@ export class CameraDetail {
+     const roleSelect = document.getElementById("cameraRole");
+     roleSelect.value = camera.role || "warehouse_vision";
+     roleSelect.onchange = () => this.toggleCameraRoleSettings();
++    document.getElementById("cameraPtzEnabled").checked = Boolean(camera.ptz_enabled);
++    document.getElementById("cameraOnvifPort").value = String(camera.onvif_port || 80);
+     this.toggleCameraRoleSettings();
+     this.setupModeToggle.checked = camera.resolution_mode !== "manual"
+       && camera.performance_mode !== "manual";
+@@ -1183,6 +1193,9 @@ export class CameraDetail {
+       fps: Number(document.getElementById("cameraFps").value),
+       enabled: document.getElementById("cameraEnabled").checked,
+       role: document.getElementById("cameraRole").value || "warehouse_vision",
++      ptz_enabled: document.getElementById("cameraRole").value === "live_monitor"
++        && document.getElementById("cameraPtzEnabled").checked,
++      onvif_port: Number(document.getElementById("cameraOnvifPort").value || 80),
+       // Retain legacy configuration data without using it as a detection
+       // filter. Slot views and ROIs are the authoritative assignment model.
+       tag_ids: previous?.tag_ids || [],
+@@ -1920,6 +1933,7 @@ export class CameraDetail {
+         : this.cameraId ? this.text("saveConfiguration") : this.text("createAndConnect");
+     this.updateAssignmentEditor();
+     this.renderRoiReview();
++    this.toggleCameraRoleSettings();
+   }
+ 
+   isDirty() {
+diff --git a/src/tunglam_apriltag/web_assets/camera-stream.js b/src/tunglam_apriltag/web_assets/camera-stream.js
+index 7d98587..4a5d61d 100644
+--- a/src/tunglam_apriltag/web_assets/camera-stream.js
++++ b/src/tunglam_apriltag/web_assets/camera-stream.js
+@@ -1,3 +1,4 @@
++import {PtzControls} from "./ptz-controls.js";
+ import {renderDetectionOverlay} from "./detection-overlay.js";
+ 
+ /**
+@@ -28,6 +29,12 @@ export class CameraStreams {
+     this.text = text;
+     this.onOpenCamera = onOpenCamera;
+     this.canConfigure = canConfigure;
++    this.ptzByCard = new WeakMap();
++    this.ptzControls = new Set();
++    const stopPtz = () => this.ptzControls.forEach(control => control.close());
++    window.addEventListener("blur", stopPtz);
++    window.addEventListener("pagehide", stopPtz);
++    document.addEventListener("visibilitychange", () => { if (document.hidden) stopPtz(); });
+     this.activeByHost = new WeakMap();
+     this.activeOwnerByCameraId = new Map();
+     this.revisions = new Map();
+@@ -106,6 +113,7 @@ export class CameraStreams {
+     const signature = `${detail}|${cameras.map(camera => camera.id).join("|")}`;
+     if (host.dataset.cameraSignature !== signature) {
+       host.dataset.cameraSignature = signature;
++      this.disposePtz(host);
+       host.replaceChildren(...cameras.map(camera => this.createCard(camera, detail, host)));
+     }
+     cameras.forEach(camera => {
+@@ -133,7 +141,33 @@ export class CameraStreams {
+     this.disconnect(host);
+   }
+ 
++  disposePtz(host) {
++    host.querySelectorAll(".camera-card").forEach(card => this.removePtz(card));
++  }
++
++  removePtz(card) {
++    const control = this.ptzByCard.get(card);
++    if (!control) return;
++    control.dispose();
++    this.ptzControls.delete(control);
++    this.ptzByCard.delete(card);
++  }
++
++  updatePtz(card, configured, active, camera) {
++    const eligible = active && configured.role === "live_monitor"
++      && configured.ptz_enabled && camera.state === "online";
++    if (!eligible) { this.removePtz(card); return; }
++    let control = this.ptzByCard.get(card);
++    if (!control) {
++      control = new PtzControls(card.querySelector(".camera-frame"), camera.id, this.text);
++      this.ptzByCard.set(card, control);
++      this.ptzControls.add(control);
++    }
++    control.applyLanguage();
++  }
++
+   disconnect(host) {
++    this.disposePtz(host);
+     host.querySelectorAll("img.preview").forEach(image => image.removeAttribute("src"));
+     host.replaceChildren();
+     delete host.dataset.cameraSignature;
+@@ -271,7 +305,9 @@ export class CameraStreams {
+ 
+     const active = this.isActive(host, camera.id);
+     card.classList.toggle("live-active", active);
++    if (!active) this.removePtz(card);
+     this.updateFrame(host, card, camera, active);
++    this.updatePtz(card, configured, active, camera);
+     this.updateActions(host, card, camera, active);
+   }
+ 
+diff --git a/src/tunglam_apriltag/web_assets/i18n.js b/src/tunglam_apriltag/web_assets/i18n.js
+index 5b094d7..6eea666 100644
+--- a/src/tunglam_apriltag/web_assets/i18n.js
++++ b/src/tunglam_apriltag/web_assets/i18n.js
+@@ -5,6 +5,24 @@
+  */
+ const translations = {
+   vi: {
++    ptzEnable: "Cho phép điều khiển hướng quay (PTZ)",
++    ptzSetupHint: "Hiện joystick khi xem Live. Camera cần hỗ trợ ONVIF; dùng tài khoản trong nguồn RTSP.",
++    ptzPort: "Cổng ONVIF",
++    ptzControl: "Điều hướng",
++    ptzChecking: "Đang kiểm tra điều khiển camera…",
++    ptzHoldHint: "Giữ hướng để quay; thả tay để dừng.",
++    ptzUnavailable: "Không kết nối được PTZ hoặc camera chưa hỗ trợ quay. Kiểm tra ONVIF, tài khoản và cổng.",
++    ptzCommandFailed: "Lệnh điều khiển thất bại. Đã yêu cầu dừng; hãy kiểm tra kết nối camera.",
++    ptzUp: "Quay lên",
++    ptzDown: "Quay xuống",
++    ptzLeft: "Quay trái",
++    ptzRight: "Quay phải",
++    ptzUpLeft: "Quay lên trái",
++    ptzUpRight: "Quay lên phải",
++    ptzDownLeft: "Quay xuống trái",
++    ptzDownRight: "Quay xuống phải",
++    ptzStop: "Dừng quay",
++
+     qualificationTitle: "Live qualification labeling",
+     qualificationSafety: "Qualification evidence only; never changes warehouse state, MQTT, or configuration.",
+     qualificationCamera: "Camera", qualificationSlot: "Slot", qualificationTruth: "Ground truth",
+@@ -485,6 +503,24 @@ const translations = {
+     newCameraTitle: "Thêm camera",
+   },
+   en: {
++    ptzEnable: "Allow pan/tilt control (PTZ)",
++    ptzSetupHint: "Show a joystick in Live view. Requires ONVIF; uses credentials from the RTSP source.",
++    ptzPort: "ONVIF port",
++    ptzControl: "Steer camera",
++    ptzChecking: "Checking camera control?",
++    ptzHoldHint: "Hold a direction to move; release to stop.",
++    ptzUnavailable: "PTZ is unavailable or pan/tilt is unsupported. Check ONVIF, credentials and port.",
++    ptzCommandFailed: "Control command failed. Stop requested; check the camera connection.",
++    ptzUp: "Tilt up",
++    ptzDown: "Tilt down",
++    ptzLeft: "Pan left",
++    ptzRight: "Pan right",
++    ptzUpLeft: "Up left",
++    ptzUpRight: "Up right",
++    ptzDownLeft: "Down left",
++    ptzDownRight: "Down right",
++    ptzStop: "Stop camera",
++
+     qualificationTitle: "Live qualification labeling",
+     qualificationSafety: "Qualification evidence only; never changes warehouse state, MQTT, or configuration.",
+     qualificationCamera: "Camera", qualificationSlot: "Slot", qualificationTruth: "Ground truth",
+diff --git a/src/tunglam_apriltag/web_assets/ptz-controls.js b/src/tunglam_apriltag/web_assets/ptz-controls.js
+new file mode 100644
+index 0000000..5bb8c9c
+--- /dev/null
++++ b/src/tunglam_apriltag/web_assets/ptz-controls.js
+@@ -0,0 +1,161 @@
++import {api} from "./api.js";
++import {PtzMotion} from "./ptz-motion.js";
++
++const DIRECTIONS = [
++  [-1, 1, "↖", "ptzUpLeft"], [0, 1, "↑", "ptzUp"], [1, 1, "↗", "ptzUpRight"],
++  [-1, 0, "←", "ptzLeft"], [0, 0, "■", "ptzStop"], [1, 0, "→", "ptzRight"],
++  [-1, -1, "↙", "ptzDownLeft"], [0, -1, "↓", "ptzDown"], [1, -1, "↘", "ptzDownRight"],
++];
++const ARROWS = {ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0]};
++
++/** Camera-local UI; CameraStreams owns lifecycle and page-level stop events. */
++export class PtzControls {
++  constructor(frame, cameraId, text, request = api) {
++    this.text = text;
++    this.request = request;
++    this.base = `/api/cameras/${encodeURIComponent(cameraId)}/ptz`;
++    this.disposed = false;
++    this.capabilities = null;
++    this.pointerId = null;
++    this.root = document.createElement("div");
++    this.root.className = "camera-ptz";
++    this.root.addEventListener("dblclick", event => event.stopPropagation());
++    this.toggle = document.createElement("button");
++    this.toggle.type = "button";
++    this.toggle.className = "camera-ptz-toggle";
++    this.toggle.setAttribute("aria-expanded", "false");
++    this.panel = document.createElement("div");
++    this.panel.className = "camera-ptz-panel";
++    this.panel.hidden = true;
++    this.panel.id = `ptz-${cameraId}-${Math.random().toString(36).slice(2, 8)}`;
++    this.toggle.setAttribute("aria-controls", this.panel.id);
++    this.status = document.createElement("p");
++    this.status.className = "camera-ptz-status";
++    this.status.setAttribute("role", "status");
++    this.status.setAttribute("aria-live", "polite");
++    this.pad = document.createElement("div");
++    this.pad.className = "camera-ptz-joystick";
++    this.pad.setAttribute("role", "group");
++    this.buttons = DIRECTIONS.map(([pan, tilt, _glyph, label]) => {
++      const button = document.createElement("button");
++      button.type = "button";
++      const angle = Math.atan2(pan, tilt) * 180 / Math.PI;
++      button.innerHTML = pan || tilt
++        ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path transform="rotate(${angle} 12 12)" d="M12 20V4M5 11l7-7 7 7"/></svg>`
++        : '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12"/></svg>';
++      button.dataset.ptzLabel = label;
++      button.disabled = true;
++      if (!pan && !tilt) {
++        button.className = "camera-ptz-stop";
++        button.addEventListener("click", () => this.stop());
++      } else {
++        button.addEventListener("pointerdown", event => {
++          if (event.button !== 0 || this.pointerId !== null) return;
++          event.preventDefault();
++          event.stopPropagation();
++          this.pointerId = event.pointerId;
++          button.setPointerCapture(event.pointerId);
++          this.begin(button, pan, tilt);
++        });
++        ["pointerup", "pointercancel", "lostpointercapture"].forEach(name => {
++          button.addEventListener(name, event => {
++            if (this.pointerId === event.pointerId) this.stop();
++          });
++        });
++        button.addEventListener("keydown", event => {
++          const direction = ARROWS[event.key] || ([" ", "Enter"].includes(event.key) ? [pan, tilt] : null);
++          if (!direction || event.repeat) return;
++          event.preventDefault();
++          this.begin(button, ...direction);
++        });
++        button.addEventListener("keyup", event => {
++          if (ARROWS[event.key] || [" ", "Enter"].includes(event.key)) {
++            event.preventDefault();
++            this.stop();
++          }
++        });
++        button.addEventListener("blur", () => this.stop());
++      }
++      this.pad.append(button);
++      return button;
++    });
++    this.panel.append(this.pad, this.status);
++    this.root.append(this.toggle, this.panel);
++    frame.append(this.root);
++    this.motion = new PtzMotion(
++      (action, vector) => this.request(`${this.base}/${action}`, {
++        method: "POST", body: JSON.stringify(vector || {}), keepalive: action === "stop",
++      }),
++      () => {
++        this.clearPressed();
++        if (!this.disposed) this.status.textContent = this.text("ptzCommandFailed");
++      },
++    );
++    this.toggle.addEventListener("click", () => this.togglePanel());
++    this.root.addEventListener("keydown", event => {
++      if (event.key === "Escape") {
++        event.preventDefault();
++        event.stopPropagation();
++        this.close();
++        this.toggle.focus();
++      }
++    });
++    this.applyLanguage();
++  }
++
++  applyLanguage() {
++    this.toggle.textContent = "PTZ";
++    this.toggle.setAttribute("aria-label", this.text("ptzControl"));
++    this.toggle.title = this.text("ptzControl");
++    this.pad.setAttribute("aria-label", this.text("ptzControl"));
++    this.buttons.forEach(button => {
++      button.setAttribute("aria-label", this.text(button.dataset.ptzLabel));
++      button.title = this.text(button.dataset.ptzLabel);
++    });
++  }
++
++  begin(button, pan, tilt) {
++    if (this.disposed || this.panel.hidden || !this.capabilities?.pan_tilt) return;
++    button.classList.add("is-pressed");
++    this.motion.start({pan: pan * 0.35, tilt: tilt * 0.35, zoom: 0});
++  }
++
++  clearPressed() {
++    this.pointerId = null;
++    this.buttons.forEach(button => button.classList.remove("is-pressed"));
++  }
++
++  stop() {
++    this.clearPressed();
++    return this.motion.stop();
++  }
++
++  close() {
++    this.stop();
++    this.panel.hidden = true;
++    this.toggle.setAttribute("aria-expanded", "false");
++  }
++
++  async togglePanel() {
++    if (!this.panel.hidden) { this.close(); return; }
++    this.panel.hidden = false;
++    this.toggle.setAttribute("aria-expanded", "true");
++    this.buttons.forEach(button => { button.disabled = true; });
++    this.status.textContent = this.text("ptzChecking");
++    try {
++      const capabilities = await this.request(`${this.base}/capabilities`);
++      if (this.disposed || this.panel.hidden) return;
++      this.capabilities = capabilities;
++      this.buttons.forEach(button => { button.disabled = !capabilities.pan_tilt; });
++      this.status.textContent = this.text(capabilities.pan_tilt ? "ptzHoldHint" : "ptzUnavailable");
++    } catch (_) {
++      if (!this.disposed && !this.panel.hidden) this.status.textContent = this.text("ptzUnavailable");
++    }
++  }
++
++  dispose() {
++    this.disposed = true;
++    this.close();
++    this.root.remove();
++  }
++}
+diff --git a/src/tunglam_apriltag/web_assets/ptz-motion.js b/src/tunglam_apriltag/web_assets/ptz-motion.js
+new file mode 100644
+index 0000000..06ced56
+--- /dev/null
++++ b/src/tunglam_apriltag/web_assets/ptz-motion.js
+@@ -0,0 +1,53 @@
++/** Serialize camera commands so Stop cannot overtake an in-flight Move. */
++export class PtzMotion {
++  constructor(send, onError = () => {}, renewalMs = 500) {
++    this.send = send;
++    this.onError = onError;
++    this.renewalMs = renewalMs;
++    this.intent = null;
++    this.timer = null;
++    this.queue = Promise.resolve();
++  }
++
++  get active() { return this.intent !== null; }
++
++  start(vector) {
++    if (this.active) return;
++    const intent = {...vector};
++    this.intent = intent;
++    this.tick(intent);
++  }
++
++  tick(intent) {
++    this.queue = this.queue.catch(() => {}).then(async () => {
++      if (this.intent !== intent) return;
++      try {
++        await this.send("move", intent);
++      } catch (error) {
++        if (this.intent === intent) {
++          this.intent = null;
++          this.onError(error);
++        }
++        // Even an HTTP failure may have reached the camera. Stop best effort.
++        try { await this.send("stop"); } catch (_) { /* camera timeout remains */ }
++        return;
++      }
++      if (this.intent === intent) {
++        this.timer = setTimeout(() => this.tick(intent), this.renewalMs);
++      }
++    });
++  }
++
++  stop() {
++    clearTimeout(this.timer);
++    this.timer = null;
++    const hadIntent = this.active;
++    this.intent = null;
++    if (hadIntent) {
++      this.queue = this.queue.catch(() => {}).then(async () => {
++        try { await this.send("stop"); } catch (error) { this.onError(error); }
++      });
++    }
++    return this.queue;
++  }
++}
+diff --git a/tests/js/camera-live-settings.test.mjs b/tests/js/camera-live-settings.test.mjs
+new file mode 100644
+index 0000000..ff06f43
+--- /dev/null
++++ b/tests/js/camera-live-settings.test.mjs
+@@ -0,0 +1,86 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {readFile} from 'node:fs/promises';
++
++const source = (await readFile(new URL('../../src/tunglam_apriltag/web_assets/camera-detail.js', import.meta.url), 'utf8'))
++  .replace(/^import[\s\S]*?from\s+"[^"]+";\r?\n/gm, '');
++const {CameraDetail} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
++class Element extends EventTarget {
++  constructor() {
++    super(); this.hidden = false; this.checked = false; this.value = ''; this.dataset = {};
++    const values = new Set();
++    this.classList = {
++      add: value => values.add(value), remove: value => values.delete(value),
++      toggle: (value, enabled) => enabled ? values.add(value) : values.delete(value),
++    };
++  }
++  setAttribute() {}
++  replaceChildren() {}
++}
++let elements;
++globalThis.document = {getElementById: id => {
++  if (!elements.has(id)) elements.set(id, new Element());
++  return elements.get(id);
++}};
++globalThis.ResizeObserver = class { observe() {} };
++const camera = (id, role) => ({id, role, label: id, source: 'rtsp://example/stream',
++  zone: 'test', resolution_mode: 'auto', performance_mode: 'auto', width: 3840,
++  height: 2160, fps: 15, enabled: true, ptz_enabled: role === 'live_monitor',
++  draw_detections: true, debug_enabled: true});
++function detail() {
++  elements = new Map();
++  const controller = new CameraDetail({
++    getConfig: () => ({cameras: [camera('live', 'live_monitor'), camera('vision', 'warehouse_vision')], slots: []}),
++    getStatus: () => ({cameras: []}), text: key => key,
++    streams: {suspend() {}},
++  });
++  // Isolate settings lifecycle from image rendering, timers and ROI list rendering.
++  controller.renderPreview = () => {};
++  controller.renderDebug = () => {};
++  controller.scheduleDebugRefresh = () => {};
++  controller.updateAssignmentEditor = () => {};
++  controller.renderRoiReview = () => {};
++  controller.assignmentsForRois = rois => rois.map(() => '');
++  return controller;
++}
++
++function assertLiveOnly(controller) {
++  for (const id of ['roiSettings', 'detectionOverlaySetting', 'debugSetting', 'cameraDebugPanel', 'cameraVisionSettings']) {
++    assert.equal(document.getElementById(id).hidden, true, `${id} must be hidden for Live`);
++  }
++  assert.equal(document.getElementById('cameraPtzSettings').hidden, false);
++  assert.equal(controller.previewPanel.hidden, false);
++}
++
++test('opening Live camera hides recognition settings after initialization and language refresh', () => {
++  const controller = detail();
++  controller.open('live');
++  assertLiveOnly(controller);
++  controller.applyLanguage();
++  assertLiveOnly(controller);
++});
++
++test('switching camera role hides and restores the appropriate settings', () => {
++  const controller = detail();
++  controller.open('vision');
++  assert.equal(controller.roiSettings.hidden, false);
++  const role = document.getElementById('cameraRole');
++  role.value = 'live_monitor';
++  role.onchange();
++  assertLiveOnly(controller);
++  role.value = 'warehouse_vision';
++  role.onchange();
++  assert.equal(controller.roiSettings.hidden, false);
++  assert.equal(controller.overlaySetting.hidden, false);
++  assert.equal(controller.debugSetting.hidden, false);
++  assert.equal(document.getElementById('cameraVisionSettings').hidden, false);
++  assert.equal(document.getElementById('cameraPtzSettings').hidden, true);
++});
++
++test('opening a new camera keeps ROI and diagnostic sections hidden', () => {
++  const controller = detail();
++  controller.open(null);
++  assert.equal(controller.roiSettings.hidden, true);
++  assert.equal(controller.overlaySetting.hidden, true);
++  assert.equal(controller.debugSetting.hidden, true);
++});
+diff --git a/tests/js/ptz-controls.test.mjs b/tests/js/ptz-controls.test.mjs
+new file mode 100644
+index 0000000..2895636
+--- /dev/null
++++ b/tests/js/ptz-controls.test.mjs
+@@ -0,0 +1,156 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {readFile} from 'node:fs/promises';
++import {runInNewContext} from 'node:vm';
++
++const asset = name => new URL(`../../src/tunglam_apriltag/web_assets/${name}`, import.meta.url);
++const dataModule = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
++const motion = dataModule(await readFile(asset('ptz-motion.js'), 'utf8'));
++const source = (await readFile(asset('ptz-controls.js'), 'utf8'))
++  .replace('import {api} from "./api.js";', 'const api = () => { throw new Error("unexpected real HTTP"); };')
++  .replace('"./ptz-motion.js"', JSON.stringify(motion));
++const {PtzControls} = await import(dataModule(source));
++
++class Element extends EventTarget {
++  constructor() {
++    super(); this.children = []; this.dataset = {}; this.attributes = {};
++    this.hidden = false; this.disabled = false;
++    const values = new Set();
++    this.classList = {add: v => values.add(v), remove: v => values.delete(v), contains: v => values.has(v)};
++  }
++  append(...elements) { this.children.push(...elements); }
++  setAttribute(name, value) { this.attributes[name] = value; }
++  setPointerCapture() {}
++  remove() { this.removed = true; }
++  focus() {}
++}
++globalThis.document = Object.assign(new EventTarget(), {
++  createElement: () => new Element(), querySelectorAll: () => [], hidden: false,
++});
++globalThis.window = Object.assign(new EventTarget(), {
++  matchMedia: () => ({matches: false}), clearTimeout, setTimeout,
++});
++globalThis.localStorage = {getItem: () => null};
++const streamSource = (await readFile(asset('camera-stream.js'), 'utf8'))
++  .replace('"./ptz-controls.js"', JSON.stringify(dataModule(source)))
++  .replace('import {renderDetectionOverlay} from "./detection-overlay.js";', 'const renderDetectionOverlay = () => {};');
++const {CameraStreams} = await import(dataModule(streamSource));
++const event = (name, values = {}) => Object.assign(new Event(name, {cancelable: true}), values);
++const flush = () => new Promise(resolve => setImmediate(resolve));
++
++test('joystick probes first, then release and disposal both stop actual command flow', async () => {
++  const calls = [];
++  const control = new PtzControls(new Element(), 'crane', key => key, async (url, options) => {
++    calls.push([url.split('/').at(-1), options?.body]);
++    return {available: true, pan_tilt: true};
++  });
++  assert.ok(control.buttons.every(button => button.disabled));
++  await control.togglePanel();
++  assert.equal(control.panel.hidden, false);
++  assert.ok(control.buttons.every(button => !button.disabled));
++  const right = control.buttons[5];
++  right.dispatchEvent(event('pointerdown', {button: 0, pointerId: 7}));
++  await flush();
++  right.dispatchEvent(event('pointerup', {pointerId: 7}));
++  await control.motion.queue;
++  assert.deepEqual(calls.slice(1), [['move', '{"pan":0.35,"tilt":0,"zoom":0}'], ['stop', '{}']]);
++  right.dispatchEvent(event('pointerdown', {button: 0, pointerId: 8}));
++  await flush();
++  control.dispose();
++  await control.motion.queue;
++  assert.equal(calls.at(-1)[0], 'stop');
++  assert.equal(control.root.removed, true);
++});
++
++test('late capability result cannot reopen disposed controls', async () => {
++  let resolveProbe;
++  const control = new PtzControls(new Element(), 'crane', key => key,
++    () => new Promise(resolve => { resolveProbe = resolve; }));
++  const pending = control.togglePanel();
++  control.dispose();
++  resolveProbe({available: true, pan_tilt: true});
++  await pending;
++  assert.equal(control.panel.hidden, true);
++  assert.ok(control.buttons.every(button => button.disabled));
++});
++
++test('keyboard release and focus loss end steering', async () => {
++  const calls = [];
++  const control = new PtzControls(new Element(), 'crane', key => key, async url => {
++    calls.push(url.split('/').at(-1)); return {available: true, pan_tilt: true};
++  });
++  await control.togglePanel();
++  const button = control.buttons[1];
++  button.dispatchEvent(event('keydown', {key: 'ArrowUp', repeat: false}));
++  await flush();
++  button.dispatchEvent(event('keyup', {key: 'ArrowUp'}));
++  await control.motion.queue;
++  button.dispatchEvent(event('keydown', {key: 'Enter', repeat: false}));
++  await flush();
++  button.dispatchEvent(event('blur'));
++  await control.motion.queue;
++  assert.deepEqual(calls, ['capabilities', 'move', 'stop', 'move', 'stop']);
++  control.dispose();
++});
++
++test('stream owner stops PTZ on window blur, hidden document and route disconnect', async () => {
++  const calls = [];
++  const control = new PtzControls(new Element(), 'crane', key => key, async url => {
++    calls.push(url.split('/').at(-1)); return {available: true, pan_tilt: true};
++  });
++  const streams = new CameraStreams({getConfig: () => ({cameras: []}), text: key => key});
++  const card = new Element();
++  streams.ptzByCard.set(card, control);
++  streams.ptzControls.add(control);
++  async function move() {
++    await control.togglePanel();
++    control.buttons[5].dispatchEvent(event('pointerdown', {button: 0, pointerId: 1}));
++    await flush();
++  }
++  await move();
++  window.dispatchEvent(event('blur'));
++  await control.motion.queue;
++  assert.equal(calls.at(-1), 'stop');
++  await move();
++  document.hidden = true;
++  document.dispatchEvent(event('visibilitychange'));
++  await control.motion.queue;
++  document.hidden = false;
++  assert.equal(calls.at(-1), 'stop');
++  await move();
++  const host = {
++    dataset: {cameraSignature: 'crane'},
++    querySelectorAll: selector => selector === '.camera-card' ? [card] : [],
++    replaceChildren() { this.disconnected = true; },
++  };
++  streams.disconnect(host);
++  await control.motion.queue;
++  assert.equal(calls.at(-1), 'stop');
++  assert.equal(streams.ptzControls.size, 0);
++  assert.equal(host.disconnected, true);
++});
++
++test('operator config projection retains PTZ opt-in and produces a live joystick without exposing credentials', async () => {
++  const app = await readFile(asset('app.js'), 'utf8');
++  const keysStart = app.indexOf('const OPERATOR_CAMERA_KEYS =');
++  const keys = app.slice(keysStart, app.indexOf('];', keysStart) + 2);
++  const helpers = app.slice(app.indexOf('function cloneJsonValue('), app.indexOf('function setConfig('));
++  const context = {};
++  runInNewContext(`${keys}\n${helpers}\nglobalThis.project = projectOperatorConfig;`, context);
++  const config = context.project({cameras: [{id: 'crane', label: 'Crane',
++    role: 'live_monitor', enabled: true, ptz_enabled: true,
++    source: 'rtsp://alice:private@camera/stream', onvif_port: 80, debug_enabled: true}]});
++  const configured = config.cameras[0];
++  assert.equal(configured.source, undefined);
++  assert.equal(configured.onvif_port, undefined);
++  assert.equal(configured.debug_enabled, undefined);
++  const streams = new CameraStreams({getConfig: () => config, text: key => key});
++  const frame = new Element();
++  const card = {querySelector: () => frame};
++  streams.updatePtz(card, configured, true, {id: 'crane', state: 'online'});
++  assert.equal(streams.ptzControls.size, 1, 'operator Live view must contain a joystick');
++  streams.removePtz(card);
++  const disabled = context.project({cameras: [{id: 'fixed', role: 'live_monitor', ptz_enabled: false}]}).cameras[0];
++  streams.updatePtz(card, disabled, true, {id: 'fixed', state: 'online'});
++  assert.equal(streams.ptzControls.size, 0);
++});
+diff --git a/tests/js/ptz-motion.test.mjs b/tests/js/ptz-motion.test.mjs
+new file mode 100644
+index 0000000..0ef6409
+--- /dev/null
++++ b/tests/js/ptz-motion.test.mjs
+@@ -0,0 +1,65 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {readFile} from 'node:fs/promises';
++
++// Import as an ES module independent of the host package.json mode.
++const path = new URL('../../src/tunglam_apriltag/web_assets/ptz-motion.js', import.meta.url);
++const source = await readFile(path, 'utf8');
++const {PtzMotion} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
++
++test('release waits for the in-flight move then stops, with no renewal', async () => {
++  const calls = [];
++  let finishMove;
++  const motion = new PtzMotion(async (action, vector) => {
++    calls.push({action, vector});
++    if (action === 'move') await new Promise(resolve => { finishMove = resolve; });
++  });
++  motion.start({pan: 0.4, tilt: 0});
++  await new Promise(resolve => setImmediate(resolve));
++  const stopped = motion.stop();
++  assert.deepEqual(calls.map(c => c.action), ['move']);
++  finishMove();
++  await stopped;
++  assert.deepEqual(calls.map(c => c.action), ['move', 'stop']);
++  assert.equal(motion.active, false);
++});
++
++test('movement failure clears intent, reports error and attempts stop', async () => {
++  const calls = [];
++  const errors = [];
++  const motion = new PtzMotion(async action => {
++    calls.push(action);
++    if (action === 'move') throw new Error('camera unreachable');
++  }, error => errors.push(error.message));
++  motion.start({pan: -0.4, tilt: 0});
++  await new Promise(resolve => setTimeout(resolve, 30));
++  assert.equal(motion.active, false);
++  assert.deepEqual(calls, ['move', 'stop']);
++  assert.deepEqual(errors, ['camera unreachable']);
++});
++
++test('renewal follows acknowledgement and stops after release', async () => {
++  const calls = [];
++  const motion = new PtzMotion(async action => { calls.push(action); }, () => {}, 10);
++  motion.start({pan: 0, tilt: 0.4});
++  await new Promise(resolve => setTimeout(resolve, 35));
++  await motion.stop();
++  const count = calls.length;
++  await new Promise(resolve => setTimeout(resolve, 30));
++  assert.ok(calls.filter(a => a === 'move').length >= 2);
++  assert.equal(calls.at(-1), 'stop');
++  assert.equal(calls.length, count);
++});
++
++test('a second direction is queued behind the previous stop', async () => {
++  const calls = [];
++  const motion = new PtzMotion(async (action, vector) => { calls.push([action, vector?.pan]); });
++  motion.start({pan: -0.4, tilt: 0});
++  await new Promise(resolve => setImmediate(resolve));
++  const stopped = motion.stop();
++  motion.start({pan: 0.4, tilt: 0});
++  await stopped;
++  await new Promise(resolve => setImmediate(resolve));
++  await motion.stop();
++  assert.deepEqual(calls, [['move', -0.4], ['stop', undefined], ['move', 0.4], ['stop', undefined]]);
++});
+diff --git a/tests/test_onvif_ptz.py b/tests/test_onvif_ptz.py
+index 354163d..6a3456f 100644
+--- a/tests/test_onvif_ptz.py
++++ b/tests/test_onvif_ptz.py
+@@ -23,6 +23,7 @@ def _camera(*, role: str = "live_monitor") -> CameraConfig:
+         zone="yard",
+         source="rtsp://alice:secret-pass@10.20.30.40:554/stream1",
+         role=role,
++        ptz_enabled=True,
+     )
+ 
+ 
+diff --git a/tests/test_ptz_controls.py b/tests/test_ptz_controls.py
+new file mode 100644
+index 0000000..c72fd45
+--- /dev/null
++++ b/tests/test_ptz_controls.py
+@@ -0,0 +1,86 @@
++"""Opt-in, persistence and safe velocity contracts for live PTZ controls."""
++from types import SimpleNamespace
++
++import pytest
++
++from tunglam_apriltag.camera.config_persistence import (
++    MonitoringConfig, monitoring_config_from_mapping, monitoring_config_to_mapping,
++    load_monitoring_config, save_monitoring_config,
++)
++from tunglam_apriltag.camera.models import CameraConfig
++from tunglam_apriltag.camera.onvif_ptz import (
++    OnvifPtzController, OnvifUnavailableError, PtzCapabilities, _CachedSession, _velocity,
++)
++from tunglam_apriltag.web.application import WebUiApplication
++
++
++def camera(**kwargs):
++    return CameraConfig(camera_id="crane", label="Crane", zone="yard",
++                        source="rtsp://alice:secret@10.20.30.40/stream", role="live_monitor",
++                        **kwargs)
++
++
++def test_ptz_is_opt_in_and_capabilities_do_not_contact_disabled_camera():
++    c = camera()
++    assert c.ptz_enabled is False
++    assert OnvifPtzController().capabilities(c).to_mapping() == {
++        "available": False, "pan_tilt": False, "zoom": False, "home": False,
++        "presets": False, "reason": "ptz_disabled",
++    }
++
++
++def test_ptz_configuration_survives_json_and_toml_round_trip(tmp_path):
++    cfg = MonitoringConfig(cameras=(camera(ptz_enabled=True, onvif_port=8899),))
++    mapped = monitoring_config_to_mapping(cfg)
++    restored = monitoring_config_from_mapping(mapped).cameras[0]
++    assert restored.ptz_enabled is True
++    assert restored.onvif_port == 8899
++    path = tmp_path / "monitoring.toml"
++    save_monitoring_config(path, cfg)
++    assert load_monitoring_config(path).cameras[0] == restored
++
++
++def test_ptz_cannot_be_enabled_on_warehouse_camera():
++    mapped = monitoring_config_to_mapping(MonitoringConfig(cameras=(camera(),)))
++    mapped["cameras"][0].update(role="warehouse_vision", ptz_enabled=True)
++    with pytest.raises(ValueError, match="live.monitor"):
++        monitoring_config_from_mapping(mapped)
++
++
++@pytest.mark.parametrize("port", [0, 65536, True, "abc"])
++def test_invalid_onvif_ports_are_rejected(port):
++    mapped = monitoring_config_to_mapping(MonitoringConfig(cameras=(camera(),)))
++    mapped["cameras"][0]["onvif_port"] = port
++    with pytest.raises(ValueError, match="onvif_port"):
++        monitoring_config_from_mapping(mapped)
++
++
++def test_move_api_rejects_camera_without_ptz_opt_in():
++    app = WebUiApplication.__new__(WebUiApplication)
++    app.manager = SimpleNamespace(config=MonitoringConfig(cameras=(camera(),)))
++    with pytest.raises(ValueError, match="PTZ.*disabled"):
++        app._live_camera_for_ptz("crane")
++
++
++@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), True])
++def test_velocity_rejects_nonfinite_and_boolean_values(value):
++    with pytest.raises(ValueError):
++        _velocity(value)
++
++
++def test_overlapping_discovery_cannot_use_session_from_another_configuration(monkeypatch):
++    controller = OnvifPtzController()
++    c = camera(ptz_enabled=True)
++    caps = PtzCapabilities(True, pan_tilt=True)
++    wrong_session = SimpleNamespace(host="10.20.30.99")
++
++    def concurrent_refresh(_camera, *, refresh=False):
++        controller._cache[c.camera_id] = _CachedSession(
++            expires_at=float("inf"), identity=("rtsp://other-host/stream", 80),
++            session=wrong_session, capabilities=caps,
++        )
++        return caps
++
++    monkeypatch.setattr(controller, "capabilities", concurrent_refresh)
++    with pytest.raises(OnvifUnavailableError):
++        controller._require_session(c)
+diff --git a/tests/test_web_monitoring.py b/tests/test_web_monitoring.py
+index e1e255c..00df62e 100644
+--- a/tests/test_web_monitoring.py
++++ b/tests/test_web_monitoring.py
+@@ -3471,6 +3471,7 @@ class TestWebUi:
+                 "fps",
+                 "enabled",
+                 "role",
++                "ptz_enabled",
+             }
+             assert "webui" not in redacted
+             assert "integration" not in redacted

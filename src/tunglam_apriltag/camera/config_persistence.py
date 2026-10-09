@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from tunglam_apriltag.camera.models import (
+    CAMERA_ROLE_LIVE_MONITOR,
     CAMERA_ROLE_WAREHOUSE_VISION,
     CAMERA_ROLES,
     CameraConfig,
@@ -446,6 +447,8 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 "fps": camera.fps,
                 "enabled": camera.enabled,
                 "role": camera.role,
+                "ptz_enabled": camera.ptz_enabled,
+                "onvif_port": camera.onvif_port,
                 "tag_ids": list(camera.tag_ids),
                 "discovery_mode": camera.discovery_mode,
                 "family": camera.family,
@@ -710,6 +713,11 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         rois = tuple(_roi_from_mapping(item) for item in rois_raw)
     else:
         rois = ()
+    ptz_enabled = _boolean(value.get("ptz_enabled", False), "camera.ptz_enabled")
+    if ptz_enabled and role != CAMERA_ROLE_LIVE_MONITOR:
+        raise ValueError("PTZ is available only for live-monitor cameras")
+    onvif_port = _integer(value.get("onvif_port", 80), "camera.onvif_port", minimum=1, maximum=65535)
+
     return CameraConfig(
         camera_id=camera_id,
         label=label,
@@ -721,6 +729,8 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         fps=fps,
         enabled=_boolean(value.get("enabled", True), "camera.enabled"),
         role=role,
+        ptz_enabled=ptz_enabled,
+        onvif_port=onvif_port,
         tag_ids=tag_ids,
         discovery_mode=_boolean(value.get("discovery_mode", False), "camera.discovery_mode"),
         family=_string(value.get("family", DEFAULT_TAG_FAMILY), "camera.family", max_length=64),
@@ -1102,6 +1112,8 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"fps = {camera.fps}",
                 f"enabled = {'true' if camera.enabled else 'false'}",
                 f"role = {_toml_string(camera.role)}",
+                f"ptz_enabled = {str(camera.ptz_enabled).lower()}",
+                f"onvif_port = {camera.onvif_port}",
                 f"tag_ids = [{', '.join(str(tag_id) for tag_id in camera.tag_ids)}]",
                 f"discovery_mode = {'true' if camera.discovery_mode else 'false'}",
                 f"family = {_toml_string(camera.family)}",

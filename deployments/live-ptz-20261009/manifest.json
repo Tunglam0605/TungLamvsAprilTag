@@ -1,0 +1,76 @@
+{
+  "target": "deployed live_monitor/ONVIF source on 192.168.1.160",
+  "date": "2026-10-09",
+  "files": [
+    {
+      "path": "src/tunglam_apriltag/camera/config_persistence.py",
+      "before_sha256": "abef1b8ec7e1818aac01295a5f2ec2f2b5f38460707eee3f5d8b42317b0410ce",
+      "after_sha256": "04c8aff53a170ca56ab61096e4ad6c2167e067a6c7bfee3eca2d7b231df4007a"
+    },
+    {
+      "path": "src/tunglam_apriltag/camera/models.py",
+      "before_sha256": "9564896ffcea7497cee3e8a893efb9ad92c8027cde308673ee1925e44d401012",
+      "after_sha256": "f23a64a0c5acb0e94559ade3efaec8708e8e4a7e27c19d7d0f8702b675a99d70"
+    },
+    {
+      "path": "src/tunglam_apriltag/camera/onvif_ptz.py",
+      "before_sha256": "6f656bd6d315325336ab887347905d6e0daf1f732b7ca137a538485d4fc08b1f",
+      "after_sha256": "8858deb71a84816bce75d5d2c6b44d0b6d0066f22cc2c2b211599373f16d5fbe"
+    },
+    {
+      "path": "src/tunglam_apriltag/web/application.py",
+      "before_sha256": "c37dfd81e8f956b76fca1ae46427979cd33c77309301db4ba3ef8050ab6f1897",
+      "after_sha256": "8d7f6113902c713f9838c93c76f7005decb02f4991b555c8c24f900e09f27b1b"
+    },
+    {
+      "path": "src/tunglam_apriltag/web/assets.py",
+      "before_sha256": "cddad2ac646378119a582be0ad0cd0f13d367c74605b325a9c0caa221fabad60",
+      "after_sha256": "600756caf05357f74a58357cfc9199904b8c3605491c409f89ef5d29428ac0c9"
+    },
+    {
+      "path": "src/tunglam_apriltag/web/http.py",
+      "before_sha256": "8e00ffbb4cbcda4867388bc4d2cf24a0adc4f1f44c8e4bb07e5023bdff51e97f",
+      "after_sha256": "5e99fcfffbb45534291e8cc6dba67f038345e0c64518d4e679cf9e95554f3b9a"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/app.css",
+      "before_sha256": "2c4ef0e764e713276377e8f44e136c389984628642869802ccce70d7fb79be97",
+      "after_sha256": "9361e9b9a4abbc7fa88ea624f668d48ea16efdac25f3425593847bdf21b2bebe"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/app.html",
+      "before_sha256": "7607c4f80e5298038c55ccf9da2f7fdd07d245a7474ef862f643b380188ea876",
+      "after_sha256": "5bda64400d8da3a9d5607a361e511a795cd51175e99cdd98f15ae89b8638940f"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/camera-detail.js",
+      "before_sha256": "05e0ab8ec1e9d9b3a3eac849fbd215a7ff243dda6135b4de1e5ffcfee5caec11",
+      "after_sha256": "f8b0ab6a8faa7b767f696c7137023c8e824a831ba8574443de137bdccb6f6da8"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/camera-stream.js",
+      "before_sha256": "5514bc5d1ed4353079e3bafc8972f0bd0a8d7c9dc5d8649061205a20e4d153d0",
+      "after_sha256": "3f563304975117616ba4bc4205b7404b98f7169a2d65bffc188c84c5824be4ff"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/i18n.js",
+      "before_sha256": "f1599bb5a1fcfe66dcb3094c0baa9bcc49f9222edcb00066a31ea346729cf941",
+      "after_sha256": "cac37cc4b8147902c4a6d9ec7bb2ae5aa62574a0cb53af5963e29a0ab6ce302a"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/ptz-controls.js",
+      "before_sha256": null,
+      "after_sha256": "5276b50962ffb2a8987e71077834f06516c94236ec83d5628a01efdc1d95d101"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/ptz-motion.js",
+      "before_sha256": null,
+      "after_sha256": "6381064e6b9f989e94266dd5370fdfb02f194fa83e032fcbf2d18dcc1c8e7f3b"
+    },
+    {
+      "path": "src/tunglam_apriltag/web_assets/app.js",
+      "before_sha256": "e4b907691b5783a9662224af5b5171bd17167bfd54e27aa335847876a650c392",
+      "after_sha256": "9a75a58bd5f4977c3bc59d1afa714a4c05e132428a0abec77b8a4523611626c6"
+    }
+  ]
+}

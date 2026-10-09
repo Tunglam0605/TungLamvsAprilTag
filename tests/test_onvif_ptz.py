@@ -23,6 +23,7 @@ def _camera(*, role: str = "live_monitor") -> CameraConfig:
         zone="yard",
         source="rtsp://alice:secret-pass@10.20.30.40:554/stream1",
         role=role,
+        ptz_enabled=True,
     )
 
 

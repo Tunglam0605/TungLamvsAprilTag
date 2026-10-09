@@ -122,6 +122,8 @@ class CameraConfig:
     fps: int = 15
     enabled: bool = True
     role: str = CAMERA_ROLE_WAREHOUSE_VISION
+    ptz_enabled: bool = False
+    onvif_port: int = 80
     tag_ids: tuple[int, ...] = ()
     discovery_mode: bool = False
     family: str = DEFAULT_TAG_FAMILY

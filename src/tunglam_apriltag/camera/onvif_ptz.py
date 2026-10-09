@@ -11,13 +11,14 @@ from __future__ import annotations
 import base64
 import dataclasses
 import hashlib
+import math
 import os
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from html import escape
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 from urllib.request import (
     HTTPBasicAuthHandler,
     HTTPDigestAuthHandler,
@@ -92,6 +93,7 @@ class _PtzSession:
 @dataclasses.dataclass(frozen=True)
 class _CachedSession:
     expires_at: float
+    identity: tuple[str, int]
     session: _PtzSession | None
     capabilities: PtzCapabilities
 
@@ -114,13 +116,15 @@ class OnvifPtzController:
         """Return fail-closed PTZ support for one live-monitor camera."""
         if not camera.is_live_monitor:
             return PtzCapabilities(False, reason="camera_not_live_monitor")
+        if not camera.ptz_enabled:
+            return PtzCapabilities(False, reason="ptz_disabled")
         if not camera.enabled:
             return PtzCapabilities(False, reason="camera_disabled")
 
         now = time.monotonic()
         with self._lock:
             cached = self._cache.get(camera.camera_id)
-            if not refresh and cached is not None and cached.expires_at > now:
+            if not refresh and cached is not None and cached.expires_at > now and cached.identity == (camera.source, camera.onvif_port):
                 return cached.capabilities
 
         try:
@@ -140,6 +144,7 @@ class OnvifPtzController:
         with self._lock:
             self._cache[camera.camera_id] = _CachedSession(
                 expires_at=now + self._cache_ttl_s,
+                identity=(camera.source, camera.onvif_port),
                 session=session,
                 capabilities=caps,
             )
@@ -282,22 +287,28 @@ class OnvifPtzController:
     def _require_session(self, camera: CameraConfig) -> _PtzSession:
         if not camera.is_live_monitor:
             raise ValueError("PTZ is allowed only for live-monitor cameras")
+        if not camera.enabled or not camera.ptz_enabled:
+            raise ValueError("PTZ is disabled for this camera")
         now = time.monotonic()
         with self._lock:
             cached = self._cache.get(camera.camera_id)
-            if cached is not None and cached.expires_at > now and cached.session is not None:
+            if cached is not None and cached.expires_at > now and cached.identity == (camera.source, camera.onvif_port) and cached.session is not None:
                 return cached.session
         caps = self.capabilities(camera, refresh=True)
         with self._lock:
             cached = self._cache.get(camera.camera_id)
-            session = cached.session if cached is not None else None
+            session = (
+                cached.session
+                if cached is not None and cached.identity == (camera.source, camera.onvif_port)
+                else None
+            )
         if not caps.available or session is None:
             raise OnvifUnavailableError("PTZ is unavailable")
         return session
 
     def _discover(self, camera: CameraConfig) -> _PtzSession:
         host, username, password = _camera_identity(camera)
-        device_xaddr = f"http://{_host_for_url(host)}:{DEFAULT_ONVIF_PORT}/onvif/device_service"
+        device_xaddr = f"http://{_host_for_url(host)}:{camera.onvif_port}/onvif/device_service"
         capabilities_xml = self._soap(
             device_xaddr,
             ACTION_GET_CAPABILITIES,
@@ -474,7 +485,7 @@ def _camera_identity(camera: CameraConfig) -> tuple[str, str, str]:
         raise OnvifUnavailableError("Camera source has no usable RTSP host")
     if parsed.username is None or parsed.password is None:
         raise OnvifAuthenticationError("RTSP source does not contain ONVIF credentials")
-    return parsed.hostname, parsed.username, parsed.password
+    return parsed.hostname, unquote(parsed.username), unquote(parsed.password)
 
 
 def _host_for_url(host: str) -> str:
@@ -497,7 +508,7 @@ def _pin_xaddr(value: str, expected_host: str) -> str:
 
 def _soap_envelope(body: str, username: str, password: str) -> bytes:
     nonce = os.urandom(16)
-    created = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    created = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     digest = base64.b64encode(
         hashlib.sha1(nonce + created.encode("utf-8") + password.encode("utf-8")).digest()
     ).decode("ascii")
@@ -528,7 +539,7 @@ def _velocity(value: float) -> float:
         numeric = float(value)
     except (TypeError, ValueError):
         raise ValueError("PTZ velocity must be numeric") from None
-    if numeric < -1.0 or numeric > 1.0:
+    if isinstance(value, bool) or not math.isfinite(numeric) or numeric < -1.0 or numeric > 1.0:
         raise ValueError("PTZ velocity must be between -1.0 and 1.0")
     return numeric
 

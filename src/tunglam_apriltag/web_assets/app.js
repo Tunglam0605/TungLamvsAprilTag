@@ -40,6 +40,7 @@ const OPERATOR_CAPABILITIES = [
   "public_history.read",
   "monitor.read",
   "video.read",
+  "camera.ptz",
   "history.full_read",
   "qualification.read",
   "qualification.write",
@@ -54,6 +55,7 @@ const OPERATOR_CAMERA_KEYS = [
   "fps",
   "enabled",
   "role",
+  "ptz_enabled",
 ];
 let lastIdentityRefreshAt = 0;
 let identityRefreshInFlight = false;

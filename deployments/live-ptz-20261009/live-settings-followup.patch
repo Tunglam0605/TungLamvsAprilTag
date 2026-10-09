@@ -1,0 +1,25 @@
+diff --git a/src/tunglam_apriltag/web_assets/camera-detail.js b/src/tunglam_apriltag/web_assets/camera-detail.js
+index 8481263..586451f 100644
+--- a/src/tunglam_apriltag/web_assets/camera-detail.js
++++ b/src/tunglam_apriltag/web_assets/camera-detail.js
+@@ -1026,7 +1026,11 @@ export class CameraDetail {
+     const visionSettings = document.getElementById("cameraVisionSettings");
+     if (visionSettings) visionSettings.hidden = !vision;
+     const roiSettings = document.getElementById("roiSettings");
+-    if (roiSettings) roiSettings.hidden = !vision;
++    if (roiSettings) roiSettings.hidden = !vision || !this.cameraId;
++    this.overlaySetting.hidden = !vision || !this.cameraId;
++    this.debugSetting.hidden = !vision || !this.cameraId;
++    this.debugPanel.hidden = !vision || !this.cameraId || !this.debugEnabled;
++    document.getElementById("cameraOptionsTitle").hidden = !vision;
+     if (!vision) {
+       this.drawDetections = false;
+       this.debugEnabled = false;
+@@ -1929,6 +1933,7 @@ export class CameraDetail {
+         : this.cameraId ? this.text("saveConfiguration") : this.text("createAndConnect");
+     this.updateAssignmentEditor();
+     this.renderRoiReview();
++    this.toggleCameraRoleSettings();
+   }
+ 
+   isDirty() {

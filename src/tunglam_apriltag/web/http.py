@@ -13,7 +13,7 @@ from socketserver import TCPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from tunglam_apriltag.camera.onvif_ptz import OnvifAuthenticationError, OnvifUnavailableError
+from tunglam_apriltag.camera.onvif_ptz import OnvifAuthenticationError, OnvifError, OnvifUnavailableError
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.assets import get_asset
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE, PUBLIC_HISTORY_PAGE
@@ -947,6 +947,8 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.SERVICE_UNAVAILABLE,
                     {"error": "PTZ service unavailable", "code": "ptz_unavailable"},
                 )
+            except OnvifError:
+                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": "Camera rejected PTZ command", "code": "ptz_protocol_error"})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception:

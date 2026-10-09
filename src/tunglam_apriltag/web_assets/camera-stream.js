@@ -1,3 +1,4 @@
+import {PtzControls} from "./ptz-controls.js";
 import {renderDetectionOverlay} from "./detection-overlay.js";
 
 /**
@@ -28,6 +29,12 @@ export class CameraStreams {
     this.text = text;
     this.onOpenCamera = onOpenCamera;
     this.canConfigure = canConfigure;
+    this.ptzByCard = new WeakMap();
+    this.ptzControls = new Set();
+    const stopPtz = () => this.ptzControls.forEach(control => control.close());
+    window.addEventListener("blur", stopPtz);
+    window.addEventListener("pagehide", stopPtz);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stopPtz(); });
     this.activeByHost = new WeakMap();
     this.activeOwnerByCameraId = new Map();
     this.revisions = new Map();
@@ -106,6 +113,7 @@ export class CameraStreams {
     const signature = `${detail}|${cameras.map(camera => camera.id).join("|")}`;
     if (host.dataset.cameraSignature !== signature) {
       host.dataset.cameraSignature = signature;
+      this.disposePtz(host);
       host.replaceChildren(...cameras.map(camera => this.createCard(camera, detail, host)));
     }
     cameras.forEach(camera => {
@@ -133,7 +141,33 @@ export class CameraStreams {
     this.disconnect(host);
   }
 
+  disposePtz(host) {
+    host.querySelectorAll(".camera-card").forEach(card => this.removePtz(card));
+  }
+
+  removePtz(card) {
+    const control = this.ptzByCard.get(card);
+    if (!control) return;
+    control.dispose();
+    this.ptzControls.delete(control);
+    this.ptzByCard.delete(card);
+  }
+
+  updatePtz(card, configured, active, camera) {
+    const eligible = active && configured.role === "live_monitor"
+      && configured.ptz_enabled && camera.state === "online";
+    if (!eligible) { this.removePtz(card); return; }
+    let control = this.ptzByCard.get(card);
+    if (!control) {
+      control = new PtzControls(card.querySelector(".camera-frame"), camera.id, this.text);
+      this.ptzByCard.set(card, control);
+      this.ptzControls.add(control);
+    }
+    control.applyLanguage();
+  }
+
   disconnect(host) {
+    this.disposePtz(host);
     host.querySelectorAll("img.preview").forEach(image => image.removeAttribute("src"));
     host.replaceChildren();
     delete host.dataset.cameraSignature;
@@ -271,7 +305,9 @@ export class CameraStreams {
 
     const active = this.isActive(host, camera.id);
     card.classList.toggle("live-active", active);
+    if (!active) this.removePtz(card);
     this.updateFrame(host, card, camera, active);
+    this.updatePtz(card, configured, active, camera);
     this.updateActions(host, card, camera, active);
   }
 

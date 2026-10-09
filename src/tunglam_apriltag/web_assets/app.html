@@ -366,6 +366,18 @@
                 </div>
               </section>
 
+              <section id="cameraPtzSettings" class="camera-editor-section" hidden>
+                <label class="switch-row" for="cameraPtzEnabled">
+                  <input id="cameraPtzEnabled" type="checkbox">
+                  <span><strong data-i18n="ptzEnable">Cho phép điều khiển hướng quay (PTZ)</strong></span>
+                </label>
+                <p class="field-hint" data-i18n="ptzSetupHint">Hiện joystick khi xem Live. Camera cần hỗ trợ ONVIF; dùng tài khoản trong nguồn RTSP.</p>
+                <div class="field">
+                  <label for="cameraOnvifPort" data-i18n="ptzPort">Cổng ONVIF</label>
+                  <input id="cameraOnvifPort" type="number" min="1" max="65535" step="1" value="80">
+                </div>
+              </section>
+
               <section id="cameraVisionSettings" class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">
                 <h4 id="cameraPerformanceTitle" data-i18n="cameraPerformanceTitle">Nguồn hình ảnh và tối ưu xử lý</h4>
                 <div class="field-grid two-columns">
