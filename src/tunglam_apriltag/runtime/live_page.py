@@ -72,9 +72,24 @@ function createCamera(camera) {
     const ctr=document.createElement('div');ctr.className='ptz-controls';
     const zin=document.createElement('button');zin.textContent='Zoom +';
     const zout=document.createElement('button');zout.textContent='Zoom −';
-    const stop=()=>api('/api/cameras/'+encodeURIComponent(camera.id)+'/ptz/stop',{}).catch(()=>{});
     let holding=false,last=0;
-    const move=async(x,y,z=0)=>{if(!running)return;await api('/api/cameras/'+encodeURIComponent(camera.id)+'/ptz/move',{pan:x,tilt:y,zoom:z}).catch(e=>notice(e.message));};
+    // Latest-wins backpressure: never queue dozens of overlapping ONVIF calls.
+    // STOP replaces pending motion and is sent after the in-flight command.
+    let pending=null,busy=false;
+    async function pump(){
+      if(busy)return;
+      busy=true;
+      try{
+        while(pending){
+          const command=pending;pending=null;
+          const endpoint=command.stop?'stop':'move';
+          await api('/api/cameras/'+encodeURIComponent(camera.id)+'/ptz/'+endpoint,
+            command.stop?{}:command).catch(e=>notice(e.message));
+        }
+      }finally{busy=false;if(pending)pump();}
+    }
+    const move=(x,y,z=0)=>{if(!running)return;pending={pan:x,tilt:y,zoom:z};pump();};
+    const stop=()=>{pending={stop:true};pump();};
     joy.addEventListener('pointerdown',e=>{holding=true;joy.setPointerCapture(e.pointerId);update(e);});
     function update(e){if(!holding)return;const r=joy.getBoundingClientRect(),dx=(e.clientX-r.left-r.width/2)/(r.width/2),dy=(r.height/2-(e.clientY-r.top))/(r.height/2),mag=Math.max(1,Math.hypot(dx,dy)),x=dx/mag,y=dy/mag;
       stick.style.transform='translate('+(x*39)+'px,'+(-y*39)+'px)';const now=performance.now();if(now-last>110){last=now;move(Math.round(x*100)/100,Math.round(y*100)/100);}}
