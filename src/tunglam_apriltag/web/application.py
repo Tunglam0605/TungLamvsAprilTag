@@ -37,6 +37,7 @@ from tunglam_apriltag.output import (
     output_config_to_mapping,
 )
 from tunglam_apriltag.qualification.commissioning import LiveQualificationCommissioning
+from tunglam_apriltag.runtime.role_scope import validate_camera_ownership
 from tunglam_apriltag.warehouse.observations import SlotObservation
 from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
@@ -230,9 +231,11 @@ class WebUiApplication:
         qualification_enabled: bool = False,
         qualification_dataset_dir: Path | str | None = None,
         event_recorder_enabled: bool = False,
+        allowed_camera_role: str | None = None,
     ) -> None:
         """Compose security, camera, warehouse and MQTT services."""
         self.config_path = Path(config_path).resolve()
+        self._allowed_camera_role = allowed_camera_role
         # Uptime includes dependency/configuration startup and must not jump
         # when the system clock changes.
         self._started_at = time.monotonic()
@@ -286,6 +289,8 @@ class WebUiApplication:
         config_result = load_monitoring_config_resilient(self.config_path)
         self._configuration_health = config_result.status()
         config = config_result.config
+        if self._allowed_camera_role is not None:
+            validate_camera_ownership(config, self._allowed_camera_role)
         self.presence = TagPresenceIndex(config.presence_timeout_s, _configured_tag_ids(config))
         registry = _slot_registry(config)
         self._warehouse_runtime_lock = threading.RLock()
@@ -342,7 +347,7 @@ class WebUiApplication:
             enabled=qualification_enabled,
             capture_callback=self._record_qualification_capture,
         )
-        self._lifecycle_lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
         self._config_save_lock = threading.RLock()
         self._status_subscribers: set[queue.Queue[dict[str, Any]]] = set()
         self._status_subscribers_lock = threading.Lock()
@@ -379,14 +384,20 @@ class WebUiApplication:
             if self._closed:
                 return
             self._closed = True
+            self.suspend()
+        self.event_recorder.close()
+
+    def suspend(self) -> None:
+        """Release RTSP, MQTT and reference workers without closing the WebUI."""
+        with self._lifecycle_lock:
             self._reference_rescan_stop.set()
             rescan_thread = self._reference_rescan_thread
             self._reference_rescan_thread = None
-        if rescan_thread is not None and rescan_thread.ident is not None:
-            rescan_thread.join(timeout=15.0)
-        self._output_publisher.close()
-        self.manager.close()
-        self.event_recorder.close()
+            if rescan_thread is not None and rescan_thread.ident is not None:
+                rescan_thread.join(timeout=15.0)
+            self._output_publisher.close()
+            self.manager.close()
+            self._running = False
 
     @property
     def slot_registry(self) -> SlotRegistry:
@@ -850,6 +861,8 @@ class WebUiApplication:
                 for camera in candidate.cameras
             ),
         )
+        if self._allowed_camera_role is not None:
+            validate_camera_ownership(candidate, self._allowed_camera_role)
         new_registry = _slot_registry(candidate)
         with self._warehouse_runtime_lock:
             current_slot_states = {
@@ -892,7 +905,7 @@ class WebUiApplication:
         if candidate.cameras == current.cameras and not bit_match_slots_changed:
             self.manager.update_config(candidate)
         else:
-            self.manager.replace_config(candidate)
+            self.manager.replace_config(candidate, restart_workers=self._running)
         # A configuration save replaces the in-memory FSMs.  Camera health is
         # edge-triggered by the supervisor, so an already-failed camera will
         # not necessarily emit another callback after that replacement.
@@ -2458,3 +2471,4 @@ def _slots_for_warehouse_layout(slots: Any, warehouse: Any) -> Any:
                 }
             )
     return reconciled
+
