@@ -12,11 +12,25 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from tunglam_apriltag.runtime.live_monitor import LiveMonitorService
-from tunglam_apriltag.runtime.live_page import LIVE_PAGE, LIVE_SCRIPT, LIVE_STYLE
+from tunglam_apriltag.runtime.live_page import LIVE_PAGE
+from tunglam_apriltag.web.assets import WEB_ASSETS_DIR
 from tunglam_apriltag.web.security import SessionStore
 
 LOGGER = logging.getLogger(__name__)
 _DISCONNECTED = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, TimeoutError)
+
+# Live may load only the shared viewer dependencies, never the whole Warehouse application.
+_LIVE_ASSETS = {
+    "app.css": "text/css; charset=utf-8",
+    "live-monitor.css": "text/css; charset=utf-8",
+    "live-monitor.js": "text/javascript; charset=utf-8",
+    "camera-stream.js": "text/javascript; charset=utf-8",
+    "ptz-controls.js": "text/javascript; charset=utf-8",
+    "ptz-motion.js": "text/javascript; charset=utf-8",
+    "detection-overlay.js": "text/javascript; charset=utf-8",
+    "api.js": "text/javascript; charset=utf-8",
+    "company-logo.png": "image/png",
+}
 
 
 class LiveMonitorHTTPServer(ThreadingHTTPServer):
@@ -121,12 +135,12 @@ def make_live_handler(
             path = urlparse(self.path).path
             if path == "/":
                 return self._send(HTTPStatus.OK, LIVE_PAGE.encode(), "text/html; charset=utf-8")
-            if path == "/static/live.js":
-                return self._send(
-                    HTTPStatus.OK, LIVE_SCRIPT.encode(), "text/javascript; charset=utf-8"
-                )
-            if path == "/static/live.css":
-                return self._send(HTTPStatus.OK, LIVE_STYLE.encode(), "text/css; charset=utf-8")
+            if path.startswith("/assets/"):
+                asset_name = path.removeprefix("/assets/")
+                mime = _LIVE_ASSETS.get(asset_name)
+                if mime is None:
+                    return self._json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return self._send(HTTPStatus.OK, (WEB_ASSETS_DIR / asset_name).read_bytes(), mime)
             if not self._authed():
                 return
             if path == "/api/status":

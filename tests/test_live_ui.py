@@ -1,0 +1,141 @@
+"""HTTP acceptance checks for the isolated Warehouse-styled Live UI."""
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from html.parser import HTMLParser
+
+from tunglam_apriltag.runtime.live_web import make_live_handler
+
+
+class FakeLiveService:
+    def status(self):
+        return {
+            "engine": {"state": "RUNNING", "error_code": None},
+            "cameras": [
+                {"id": "camera-xuong-3", "label": "Xưởng 3", "zone": "xưởng", "state": "online", "fps": 14.0, "has_frame": True},
+                {"id": "camera-xuong-4", "label": "Xưởng 4", "zone": "xưởng", "state": "online", "fps": 10.0, "has_frame": True},
+                {"id": "camera-xuong-5", "label": "Xưởng 5", "zone": "xưởng", "state": "offline", "fps": 0.0, "has_frame": False},
+            ],
+        }
+
+    def cameras(self):
+        return [
+            {"id": "camera-xuong-3", "label": "Xưởng 3", "ptz_enabled": True},
+            {"id": "camera-xuong-4", "label": "Xưởng 4", "ptz_enabled": True},
+            {"id": "camera-xuong-5", "label": "Xưởng 5", "ptz_enabled": True},
+        ]
+
+    def ptz_capabilities(self, camera_id):
+        return {
+            "available": camera_id != "camera-xuong-5",
+            "pan_tilt": camera_id != "camera-xuong-5",
+            "zoom": camera_id == "camera-xuong-3",
+            "home": False,
+            "presets": False,
+            "reason": "onvif_unavailable" if camera_id == "camera-xuong-5" else None,
+        }
+
+
+@contextmanager
+def live_server():
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_live_handler(FakeLiveService(), "test-operator-code", "test-admin-code"),
+    )
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=2)
+
+
+def request(port, method, path, payload=None, cookie=None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    headers = {}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    if cookie:
+        headers["Cookie"] = cookie
+    connection.request(method, path, json.dumps(payload).encode() if payload is not None else None, headers)
+    response = connection.getresponse()
+    response_headers = response.getheaders()
+    headers_out = dict(response_headers)
+    headers_out["Set-Cookie"] = "; ".join(value for key, value in response_headers if key.lower() == "set-cookie")
+    result = (response.status, headers_out, response.read())
+    connection.close()
+    return result
+
+
+class Elements(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.classes = set()
+        self.styles = []
+        self.scripts = []
+        self.images = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        self.classes.update(values.get("class", "").split())
+        if tag == "link" and values.get("rel") == "stylesheet":
+            self.styles.append(values.get("href"))
+        if tag == "script":
+            self.scripts.append((values.get("src"), values.get("type")))
+        if tag == "img":
+            self.images.append(values.get("src"))
+
+
+def test_live_entrypoint_uses_warehouse_shell_and_camera_grid():
+    with live_server() as port:
+        status, headers, body = request(port, "GET", "/")
+    assert status == 200
+    assert headers["Content-Type"].startswith("text/html")
+    page = Elements()
+    page.feed(body.decode())
+    assert {"app-shell", "sidebar", "workspace", "camera-grid"} <= page.classes
+    assert "/assets/app.css" in page.styles
+    assert ("/assets/live-monitor.js", "module") in page.scripts
+    assert "/assets/company-logo.png" in page.images
+
+
+def test_warehouse_shared_assets_served_only_from_explicit_allowlist():
+    with live_server() as port:
+        for path, mime in [
+            ("/assets/app.css", "text/css"),
+            ("/assets/camera-stream.js", "javascript"),
+            ("/assets/ptz-controls.js", "javascript"),
+            ("/assets/ptz-motion.js", "javascript"),
+            ("/assets/live-monitor.js", "javascript"),
+            ("/assets/company-logo.png", "image/png"),
+        ]:
+            status, headers, body = request(port, "GET", path)
+            assert status == 200, path
+            assert mime in headers["Content-Type"], path
+            assert body, path
+        status, _, _ = request(port, "GET", "/assets/../config/live.toml")
+        assert status in {400, 404}
+
+
+def test_live_api_stays_separately_authenticated_and_capability_driven():
+    with live_server() as port:
+        status, _, _ = request(port, "GET", "/api/status")
+        assert status == 401
+        status, headers, _ = request(port, "POST", "/api/auth/login", {"token": "test-operator-code"})
+        assert status == 200
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        assert cookie.startswith("live_monitor_session=")
+        status, _, body = request(port, "GET", "/api/cameras", cookie=cookie)
+        assert status == 200
+        assert len(json.loads(body)["cameras"]) == 3
+        status, _, body = request(port, "GET", "/api/cameras/camera-xuong-4/ptz/capabilities", cookie=cookie)
+        assert status == 200
+        assert json.loads(body)["zoom"] is False
+        status, _, _ = request(port, "POST", "/api/engine", {"enabled": False}, cookie=cookie)
+        assert status == 403

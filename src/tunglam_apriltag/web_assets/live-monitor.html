@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AUBOT Vision · Live Monitor</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/live-monitor.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Chuyển đến nội dung</a>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="AUBOT Vision">
+      <div class="brand-block">
+        <img class="brand-logo" src="/assets/company-logo.png" alt="AUBOT">
+        <strong>AUBOT Vision</strong>
+        <span>Hệ thống giám sát trực tiếp</span>
+      </div>
+      <nav class="navigation" aria-label="Ứng dụng">
+        <span class="navigation-group-label">GIÁM SÁT</span>
+        <button type="button" class="is-active" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="14" height="12" rx="2"/><path d="m17 10 4-2v8l-4-2"/></svg>
+          <span>Camera trực tiếp</span>
+        </button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="footer-tools">
+          <button id="theme-button" class="icon-button" type="button" aria-label="Đổi giao diện sáng/tối" title="Đổi giao diện sáng/tối">◐</button>
+        </div>
+        <button id="logout" type="button" class="logout-button" hidden>Đăng xuất</button>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <img class="mobile-brand-logo" src="/assets/company-logo.png" alt="AUBOT">
+        <div class="topbar-heading">
+          <h1>Trung tâm giám sát Live</h1>
+          <p>Camera RTSP thời gian thực · điều khiển PTZ · độc lập nhận diện kho</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="connection-pill connecting" id="connection-pill" role="status">Đang kết nối</span>
+          <button id="logout-mobile" class="button secondary" type="button" hidden>Đăng xuất</button>
+        </div>
+      </header>
+      <main id="main" class="main-content" tabindex="-1">
+        <section id="signin" class="panel live-login">
+          <div class="section-heading"><div><h2>Đăng nhập giám sát</h2><p>Dùng mã truy cập Live Monitor được cấp cho hệ thống</p></div></div>
+          <form id="login-form" class="live-login-form">
+            <label for="token">Mã truy cập</label>
+            <input id="token" type="password" required autocomplete="current-password">
+            <button class="button primary" type="submit">Đăng nhập</button>
+          </form>
+          <p id="login-error" class="live-error" role="alert"></p>
+        </section>
+        <section id="dashboard" hidden>
+          <div class="metrics live-metrics" aria-label="Trạng thái camera">
+            <article class="metric"><strong id="metric-cameras">0</strong><span>Camera giám sát</span></article>
+            <article class="metric"><strong id="metric-online">0</strong><span>Camera đang kết nối</span></article>
+            <article class="metric"><strong id="metric-ptz">0</strong><span>Camera có PTZ</span></article>
+          </div>
+          <div class="live-toolbar">
+            <div class="section-heading">
+              <div><h2>Camera trực tiếp</h2><p id="engine-label">Đang tải trạng thái engine…</p></div>
+            </div>
+            <div class="live-toolbar-actions">
+              <div class="segmented-control camera-layout-control" role="group" aria-label="Bố cục camera">
+                <button type="button" data-live-layout="grid" aria-pressed="true" title="Xem lưới">▦</button>
+                <button type="button" data-live-layout="single" aria-pressed="false" title="Xem một camera">▣</button>
+              </div>
+              <button id="engine-toggle" class="button secondary" type="button" hidden>Đổi trạng thái engine</button>
+            </div>
+          </div>
+          <p id="notice" role="status" class="live-notice" aria-live="polite"></p>
+          <div id="overviewGrid" class="camera-grid" aria-label="Danh sách camera trực tiếp"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <script type="module" src="/assets/live-monitor.js"></script>
+</body>
+</html>

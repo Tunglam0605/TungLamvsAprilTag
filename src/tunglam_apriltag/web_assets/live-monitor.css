@@ -1,0 +1,27 @@
+/* Live-specific layout; all brand, camera, PTZ and fullscreen components use Warehouse app.css. */
+.live-login { max-width: 510px; margin: clamp(40px, 12vh, 110px) auto; padding: 26px; }
+.live-login-form { display: grid; gap: 12px; margin-top: 18px; }
+.live-login-form label { font-weight: 700; color: var(--text); }
+.live-login-form input { width: 100%; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-soft); color: var(--text); }
+.live-login-form button { justify-self: start; }
+.live-error { min-height: 22px; color: var(--danger); }
+.live-metrics { margin-bottom: 28px; }
+.live-toolbar { display: flex; gap: 16px; align-items: end; justify-content: space-between; margin: 0 0 14px; }
+.live-toolbar .section-heading { margin: 0; }
+.live-toolbar-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.live-notice { min-height: 22px; margin: 5px 0 12px; color: var(--muted); }
+.live-notice.is-error { color: var(--danger); }
+.camera-grid { margin-bottom: 36px; }
+#connection-pill { white-space: nowrap; }
+.sidebar-footer { margin-top: auto; }
+@media(max-width: 900px) {
+  .live-toolbar { flex-direction: column; align-items: stretch; }
+  .live-toolbar-actions { justify-content: space-between; }
+}
+@media(max-width: 600px) {
+  .live-login { margin-top: 28px; }
+  .live-metrics { grid-template-columns: repeat(3, 1fr); }
+  .live-metrics .metric { padding: 10px; }
+  .live-metrics .metric strong { font-size: 24px; }
+  .topbar-actions { gap: 8px; }
+}
