@@ -1,0 +1,28 @@
+[camera]
+source = ""
+index = 0
+width = 640
+height = 480
+fps = 30
+
+[apriltag]
+family = "tagStandard41h12"
+threads = 4
+quad_decimate = 1.0
+refine_edges = true
+minimum_decision_margin = 35.0
+
+[pose]
+enabled = false
+tag_size_m = 0.100
+calibration_path = ""
+
+[tracking]
+lost_timeout_s = 0.25
+maximum_pose_jump_m = 0.30
+
+[display]
+enabled = true
+show_fps = true
+show_latency = true
+show_steps = true

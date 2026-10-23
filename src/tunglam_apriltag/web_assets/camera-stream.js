@@ -24,11 +24,13 @@ export class CameraStreams {
     onOpenCamera,
     canConfigure = () => false,
     previewQualityControls = [],
+    ptzRequest = undefined,
   }) {
     this.getConfig = getConfig;
     this.text = text;
     this.onOpenCamera = onOpenCamera;
     this.canConfigure = canConfigure;
+    this.ptzRequest = ptzRequest;
     this.ptzByCard = new WeakMap();
     this.ptzControls = new Set();
     const stopPtz = () => this.ptzControls.forEach(control => control.close());
@@ -159,7 +161,7 @@ export class CameraStreams {
     if (!eligible) { this.removePtz(card); return; }
     let control = this.ptzByCard.get(card);
     if (!control) {
-      control = new PtzControls(card.querySelector(".camera-frame"), camera.id, this.text);
+      control = new PtzControls(card.querySelector(".camera-frame"), camera.id, this.text, this.ptzRequest);
       this.ptzByCard.set(card, control);
       this.ptzControls.add(control);
     }

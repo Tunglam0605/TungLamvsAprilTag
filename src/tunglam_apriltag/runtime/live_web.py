@@ -24,12 +24,15 @@ _LIVE_ASSETS = {
     "app.css": "text/css; charset=utf-8",
     "live-monitor.css": "text/css; charset=utf-8",
     "live-monitor.js": "text/javascript; charset=utf-8",
+    "live-adapter.js": "text/javascript; charset=utf-8",
+    "i18n.js": "text/javascript; charset=utf-8",
     "camera-stream.js": "text/javascript; charset=utf-8",
     "ptz-controls.js": "text/javascript; charset=utf-8",
     "ptz-motion.js": "text/javascript; charset=utf-8",
     "detection-overlay.js": "text/javascript; charset=utf-8",
     "api.js": "text/javascript; charset=utf-8",
     "company-logo.png": "image/png",
+    "company-logo-light.jpg": "image/jpeg",
 }
 
 

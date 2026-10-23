@@ -113,7 +113,10 @@ def test_warehouse_shared_assets_served_only_from_explicit_allowlist():
             ("/assets/ptz-controls.js", "javascript"),
             ("/assets/ptz-motion.js", "javascript"),
             ("/assets/live-monitor.js", "javascript"),
+            ("/assets/live-adapter.js", "javascript"),
+            ("/assets/i18n.js", "javascript"),
             ("/assets/company-logo.png", "image/png"),
+            ("/assets/company-logo-light.jpg", "image/jpeg"),
         ]:
             status, headers, body = request(port, "GET", path)
             assert status == 200, path

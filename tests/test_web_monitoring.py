@@ -3471,6 +3471,7 @@ class TestWebUi:
                 "fps",
                 "enabled",
                 "role",
+                "ptz_enabled",
             }
             assert "webui" not in redacted
             assert "integration" not in redacted
