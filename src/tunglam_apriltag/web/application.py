@@ -390,6 +390,8 @@ class WebUiApplication:
     def suspend(self) -> None:
         """Release RTSP, MQTT and reference workers without closing the WebUI."""
         with self._lifecycle_lock:
+            # Invalidate public occupancy immediately, before I/O teardown.
+            self._running = False
             self._reference_rescan_stop.set()
             rescan_thread = self._reference_rescan_thread
             self._reference_rescan_thread = None
@@ -397,7 +399,6 @@ class WebUiApplication:
                 rescan_thread.join(timeout=15.0)
             self._output_publisher.close()
             self.manager.close()
-            self._running = False
 
     @property
     def slot_registry(self) -> SlotRegistry:
@@ -1542,6 +1543,7 @@ class WebUiApplication:
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
         """Render stable slot states and their durations in row-major order."""
+        offline = self._allowed_camera_role == "warehouse_vision" and not self._running
         misaligned_slots = _misaligned_slot_ids(cameras)
         pending_slots = self._pending_commissioning_slot_ids()
         warehouse = self.manager.config.warehouse
@@ -1577,7 +1579,9 @@ class WebUiApplication:
                 slot_state = state_by_position.get((row, column))
                 slot_id = slot_id_by_position.get((row, column), "")
                 state_name = (
-                    "MISALIGNED"
+                    "UNKNOWN"
+                    if offline
+                    else "MISALIGNED"
                     if slot_id in misaligned_slots
                     else "PENDING_VERIFICATION"
                     if slot_id in pending_slots
@@ -2216,6 +2220,19 @@ class WebUiApplication:
         pending = slot_id in self._pending_commissioning_slot_ids()
         configured_cameras = list(dict.fromkeys(view.camera_id for view in slot.views))
         camera_views = self._slot_camera_views(slot, runtime, cameras)
+        if self._allowed_camera_role == "warehouse_vision" and not self._running:
+            return {
+                "slot_id": slot_id,
+                "state": "UNKNOWN",
+                "occupancy_state": "UNKNOWN",
+                "confidence": 0.0,
+                "reason": "engine_stopped",
+                "changed_at": None,
+                "last_observation_at": None,
+                "cameras": configured_cameras,
+                "source_cameras": [],
+                "camera_views": camera_views,
+            }
         if state is None:
             return {
                 "slot_id": slot_id,
