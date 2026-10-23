@@ -83,3 +83,14 @@ def test_live_service_does_not_subscribe_when_stopped() -> None:
     assert service.add_preview_client("live", -1)
     service.stop()
     manager.add_preview_client.assert_any_call("live", 1, "high")
+
+
+def test_engine_stop_brakes_any_camera_with_outstanding_ptz_move() -> None:
+    manager = Mock()
+    ptz = Mock()
+    service = LiveMonitorService(_config(), manager_factory=lambda _: manager, ptz=ptz)
+    service.start()
+    service.ptz_move("live", pan=0.3, tilt=0.1, zoom=0)
+    service.stop()
+    ptz.stop.assert_called_once()
+    manager.close.assert_called_once()
