@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +13,8 @@ from tunglam_apriltag.camera.models import CameraConfig
 from tunglam_apriltag.camera.onvif_ptz import OnvifPtzController
 from tunglam_apriltag.runtime.engine import EngineController
 from tunglam_apriltag.runtime.role_scope import scope_monitoring_config
+
+LOGGER = logging.getLogger(__name__)
 
 
 class LiveMonitorService:
@@ -26,7 +30,22 @@ class LiveMonitorService:
         self.config = scope_monitoring_config(config, "live_monitor")
         self.manager = manager_factory(self.config)
         self.ptz = ptz if ptz is not None else OnvifPtzController()
-        self.engine = EngineController(self.manager.start, self.manager.close)
+        self._ptz_lock = threading.RLock()
+        self._ptz_moving: set[str] = set()
+        self.engine = EngineController(self.manager.start, self._stop_workers)
+
+    def _stop_workers(self) -> None:
+        # Serialize a final STOP after outstanding ONVIF moves so an engine
+        # switch cannot leave a moving camera waiting for its PT2S timeout.
+        with self._ptz_lock:
+            moving = tuple(self._ptz_moving)
+            self._ptz_moving.clear()
+            for camera_id in moving:
+                try:
+                    self.ptz.stop(self._camera(camera_id))
+                except Exception:
+                    LOGGER.warning("PTZ stop failed during live engine shutdown: %s", camera_id)
+        self.manager.close()
 
     def start(self) -> dict[str, Any]:
         return self.engine.start()
@@ -80,10 +99,16 @@ class LiveMonitorService:
         return self.ptz.capabilities(self._running_camera(camera_id)).to_mapping()
 
     def ptz_move(self, camera_id: str, *, pan: float, tilt: float, zoom: float) -> None:
-        self.ptz.move(self._running_camera(camera_id), pan=pan, tilt=tilt, zoom=zoom)
+        with self._ptz_lock:
+            self.ptz.move(
+                self._running_camera(camera_id), pan=pan, tilt=tilt, zoom=zoom
+            )
+            self._ptz_moving.add(camera_id)
 
     def ptz_stop(self, camera_id: str) -> None:
-        self.ptz.stop(self._running_camera(camera_id))
+        with self._ptz_lock:
+            self.ptz.stop(self._running_camera(camera_id))
+            self._ptz_moving.discard(camera_id)
 
     def close(self) -> None:
         if self.engine.status()["state"] != "STOPPED":
