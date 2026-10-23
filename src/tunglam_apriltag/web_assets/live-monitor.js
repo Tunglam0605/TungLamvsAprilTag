@@ -115,7 +115,9 @@ async function refresh() {
     if (state.running) {
       cameras.forEach((camera, index) => {
         if (previousStateById.get(camera.id) !== "online" && camera.state === "online") {
-          if (streams.isActive(cameraHost, camera.id)) streams.reload(cameraHost, camera.id);
+          if (streams.isActive(cameraHost, camera.id)) {
+            if (wasRunning && !changed) streams.reload(cameraHost, camera.id);
+          }
           else if (shouldAutoPlayLive(camera, state.layout, index, state.selected)) {
             streams.setActive(cameraHost, camera.id, true);
           }
