@@ -35,7 +35,15 @@ class LiveMonitorService:
         return self.engine.stop()
 
     def status(self) -> dict[str, Any]:
-        return {"engine": self.engine.status(), "cameras": self.manager.status()}
+        safe_fields = {
+            "id", "label", "zone", "enabled", "role", "state", "error",
+            "fps", "last_frame_at", "reconnect_count", "has_frame",
+        }
+        cameras = [
+            {key: value for key, value in camera.items() if key in safe_fields}
+            for camera in self.manager.status()
+        ]
+        return {"engine": self.engine.status(), "cameras": cameras}
 
     def cameras(self) -> list[dict[str, Any]]:
         return [
