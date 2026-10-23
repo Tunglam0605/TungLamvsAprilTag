@@ -15,11 +15,18 @@ def _config() -> MonitoringConfig:
     return MonitoringConfig(
         cameras=(
             CameraConfig(
-                camera_id="live", label="Live Cam", zone="A", source="rtsp://safe",
-                role="live_monitor", ptz_enabled=True,
+                camera_id="live",
+                label="Live Cam",
+                zone="A",
+                source="rtsp://safe",
+                role="live_monitor",
+                ptz_enabled=True,
             ),
             CameraConfig(
-                camera_id="warehouse", label="Warehouse Cam", zone="B", source="rtsp://safe",
+                camera_id="warehouse",
+                label="Warehouse Cam",
+                zone="B",
+                source="rtsp://safe",
                 role="warehouse_vision",
             ),
         )
