@@ -63,6 +63,14 @@ function createCamera(camera) {
   const name=document.createElement('h3');name.textContent=camera.label;article.append(name);
   const video=document.createElement('div');video.className='video';
   const img=document.createElement('img');img.alt='Live '+camera.label;img.dataset.id=camera.id;
+  img.addEventListener('error',()=>{
+    if(!running)return;
+    setTimeout(()=>{
+      if(running && img.isConnected){
+        img.src='/api/cameras/'+encodeURIComponent(img.dataset.id)+'/stream.mjpg?t='+Date.now();
+      }
+    },2000);
+  });
   video.append(img);article.append(video);
   const detail=document.createElement('small');detail.textContent='ID: '+camera.id;article.append(detail);
   if(camera.ptz_enabled){
