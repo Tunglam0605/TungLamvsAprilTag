@@ -13,7 +13,12 @@ from socketserver import TCPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from tunglam_apriltag.camera.onvif_ptz import OnvifAuthenticationError, OnvifError, OnvifUnavailableError
+from tunglam_apriltag.camera.onvif_ptz import (
+    OnvifAuthenticationError,
+    OnvifError,
+    OnvifUnavailableError,
+)
+from tunglam_apriltag.runtime.engine import EngineController
 from tunglam_apriltag.web.application import WebUiApplication
 from tunglam_apriltag.web.assets import get_asset
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE, PUBLIC_HISTORY_PAGE
@@ -48,8 +53,10 @@ class WebUiThreadingHTTPServer(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
-    """Create an HTTP handler bound to one application instance."""
+def make_handler(
+    application: WebUiApplication, *, engine: EngineController | None = None
+) -> type[BaseHTTPRequestHandler]:
+    """Create a handler; independent runtime controls are opt-in for split apps."""
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "TungLamAprilTagWebUI/1"
@@ -495,6 +502,10 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         ),
                     )
                 return
+            if path == "/api/engine" and engine is not None:
+                if self._require_authorized():
+                    self._send_json(HTTPStatus.OK, engine.status())
+                return
             if path == "/api/qualification/status":
                 if self._require_authorized():
                     self._send_json(HTTPStatus.OK, application.qualification_status())
@@ -834,6 +845,18 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                         cookies=(application.camera_cookie_header(session_id),),
                     )
                     return
+                if path == "/api/engine" and engine is not None:
+                    if not self._require_camera_authorized():
+                        return
+                    if type(payload.get("enabled")) is not bool:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "enabled must be boolean"},
+                        )
+                        return
+                    result = engine.start() if payload["enabled"] else engine.stop()
+                    self._send_json(HTTPStatus.OK, result)
+                    return
                 if path == "/api/auth/admin/lock":
                     if not self._require_camera_authorized():
                         return
@@ -948,7 +971,10 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                     {"error": "PTZ service unavailable", "code": "ptz_unavailable"},
                 )
             except OnvifError:
-                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": "Camera rejected PTZ command", "code": "ptz_protocol_error"})
+                self._send_json(
+                    HTTPStatus.BAD_GATEWAY,
+                    {"error": "Camera rejected PTZ command", "code": "ptz_protocol_error"},
+                )
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception:
@@ -959,3 +985,4 @@ def make_handler(application: WebUiApplication) -> type[BaseHTTPRequestHandler]:
                 )
 
     return Handler
+
