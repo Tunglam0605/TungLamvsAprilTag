@@ -1,0 +1,21 @@
+[Unit]
+Description=AUBOT Warehouse Vision (AprilTag, slots, MQTT, port 8081)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aubot
+Group=aubot
+WorkingDirectory=/opt/tunglam-apriltag-split
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/tunglam-apriltag/split.env
+ExecStart=/opt/tunglam-apriltag-split/.venv/bin/python -m tunglam_apriltag.runtime.warehouse_main --config config/warehouse.toml --port 8081
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=25
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

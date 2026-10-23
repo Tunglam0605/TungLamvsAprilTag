@@ -1718,8 +1718,10 @@ class CameraMonitorManager:
                 self._supervisor_thread.start()
         self._apply_performance_plan()
 
-    def replace_config(self, config: MonitoringConfig) -> None:
-        """Apply camera changes without interrupting unchanged workers."""
+    def replace_config(
+        self, config: MonitoringConfig, *, restart_workers: bool = True
+    ) -> None:
+        """Apply changes; optionally retain the explicitly stopped engine state."""
         with self._lock:
             enabled_cameras = {
                 camera.camera_id: camera for camera in config.cameras if camera.enabled
@@ -1775,7 +1777,8 @@ class CameraMonitorManager:
             worker.stop()
         for worker in workers_to_stop:
             worker.join()
-        self.start()
+        if restart_workers:
+            self.start()
 
     def update_config(self, config: MonitoringConfig) -> None:
         """Persist non-camera settings without interrupting live detection."""
@@ -2403,3 +2406,4 @@ class CameraMonitorManager:
         if worker is not None:
             self._update_worker_preview_clients(worker, delta, profile)
         return True
+

@@ -60,6 +60,12 @@
           <p id="pageDescription" data-i18n="description">Luồng trực tiếp, AprilTag và trạng thái thiết bị.</p>
         </div>
         <div class="topbar-actions">
+          <div id="warehouseEngineControl" class="connection" hidden>
+            <span id="warehouseEngineState" class="connection-pill connecting">Engine: ...</span>
+            <button id="warehouseEngineToggle" class="button secondary" type="button" hidden>
+              Bật xử lý kho
+            </button>
+          </div>
           <div class="connection">
             <span id="connectionState" class="connection-pill connecting">Đang kết nối</span>
           </div>
@@ -527,6 +533,8 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/assets/runtime-toggle.js"></script>
   <script type="module" src="/assets/app.js"></script>
 </body>
 </html>
+
