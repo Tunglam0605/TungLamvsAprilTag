@@ -12,6 +12,15 @@ from tunglam_apriltag.runtime.live_web import make_live_handler
 
 
 class FakeLiveService:
+    def __init__(self):
+        self.ptz_commands = []
+
+    def ptz_move(self, camera_id, *, pan, tilt, zoom):
+        self.ptz_commands.append(("move", camera_id, pan, tilt, zoom))
+
+    def ptz_stop(self, camera_id):
+        self.ptz_commands.append(("stop", camera_id))
+
     def status(self):
         return {
             "engine": {"state": "RUNNING", "error_code": None},
@@ -41,10 +50,10 @@ class FakeLiveService:
 
 
 @contextmanager
-def live_server():
+def live_server(service=None):
     server = ThreadingHTTPServer(
         ("127.0.0.1", 0),
-        make_live_handler(FakeLiveService(), "test-operator-code", "test-admin-code"),
+        make_live_handler(service or FakeLiveService(), "test-operator-code", "test-admin-code"),
     )
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -142,3 +151,29 @@ def test_live_api_stays_separately_authenticated_and_capability_driven():
         assert json.loads(body)["zoom"] is False
         status, _, _ = request(port, "POST", "/api/engine", {"enabled": False}, cookie=cookie)
         assert status == 403
+
+
+def test_ptz_move_and_stop_route_through_authenticated_live_service():
+    service = FakeLiveService()
+    with live_server(service) as port:
+        status, _, _ = request(
+            port, "POST", "/api/cameras/camera-xuong-3/ptz/move",
+            {"pan": 0.2, "tilt": 0, "zoom": 0},
+        )
+        assert status == 401
+        status, headers, _ = request(port, "POST", "/api/auth/login", {"token": "test-operator-code"})
+        assert status == 200
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, _, _ = request(
+            port, "POST", "/api/cameras/camera-xuong-3/ptz/move",
+            {"pan": 0.2, "tilt": -0.3, "zoom": 0}, cookie,
+        )
+        assert status == 200
+        status, _, _ = request(
+            port, "POST", "/api/cameras/camera-xuong-3/ptz/stop", {}, cookie,
+        )
+        assert status == 200
+    assert service.ptz_commands == [
+        ("move", "camera-xuong-3", 0.2, -0.3, 0),
+        ("stop", "camera-xuong-3"),
+    ]
