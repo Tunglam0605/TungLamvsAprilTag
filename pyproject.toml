@@ -34,6 +34,9 @@ fast-jpeg = [
 [project.scripts]
 tunglam-apriltag = "tunglam_apriltag.__main__:main"
 tunglam-apriltag-webui = "tunglam_apriltag.webui:main"
+tunglam-live-monitor = "tunglam_apriltag.runtime.live_main:main"
+tunglam-warehouse-vision = "tunglam_apriltag.runtime.warehouse_main:main"
+tunglam-split-config = "tunglam_apriltag.runtime.split_config:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -61,3 +64,4 @@ select = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
