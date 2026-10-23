@@ -1,0 +1,67 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tunglam-apriltag"
+version = "0.9.2rc1"
+description = "PC-based multi-camera AprilTag warehouse monitoring"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.24,<2",
+    "opencv-python>=4.8,<5",
+    "pupil-apriltags>=1.0",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "ruff>=0.1.0",
+]
+build = [
+    "pyinstaller>=6.0",
+]
+fast-jpeg = [
+    # PyTurboJPEG 2.x requires the TurboJPEG 3 API. Ubuntu deployments in this
+    # project currently use libturbojpeg 2.1.x, so keep the compatible wrapper.
+    "PyTurboJPEG>=1.8.2,<2",
+]
+
+[project.scripts]
+tunglam-apriltag = "tunglam_apriltag.__main__:main"
+tunglam-apriltag-webui = "tunglam_apriltag.webui:main"
+tunglam-live-monitor = "tunglam_apriltag.runtime.live_main:main"
+tunglam-warehouse-vision = "tunglam_apriltag.runtime.warehouse_main:main"
+tunglam-split-config = "tunglam_apriltag.runtime.split_config:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tunglam_apriltag = ["web_assets/*"]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # isort
+    "N",   # pep8-naming
+    "W",   # pycodestyle warnings
+    "UP",  # pyupgrade
+]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+

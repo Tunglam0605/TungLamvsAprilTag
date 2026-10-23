@@ -1,0 +1,15 @@
+# Production runtime dependency lock for TungLamvsAprilTag 0.9.0 Pilot.
+#
+# These exact versions match the Ubuntu pilot validated on 2026-08-21.
+# Install this file first, then install the project without resolving dependencies:
+#   python -m pip install --requirement requirements-production.lock
+#   python -m pip install --no-deps .
+#
+# System packages such as FFmpeg, the C++ compiler and libturbojpeg are managed
+# by Ubuntu and are documented separately in README.md.
+
+numpy==1.26.4
+opencv-python==4.11.0.86
+pupil-apriltags==1.0.4.post11
+PyTurboJPEG==1.8.2
+tomli==2.4.1 ; python_version < "3.11"

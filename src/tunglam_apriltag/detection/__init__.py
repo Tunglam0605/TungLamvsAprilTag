@@ -1,0 +1,2 @@
+"""AprilTag detection adapters."""
+

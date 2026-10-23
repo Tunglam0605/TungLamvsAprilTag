@@ -1,0 +1,97 @@
+"""Warehouse slot observations and occupancy-state evaluation."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Iterable
+from datetime import datetime, timezone
+from typing import Any
+
+from tunglam_apriltag.models import TagDetection
+
+
+class TagPresenceIndex:
+    """Expose one camera-agnostic presence state for each configured tag ID."""
+
+    def __init__(self, timeout_s: float, tag_ids: Iterable[int] = ()) -> None:
+        """Create a thread-safe last-seen index for configured tag IDs."""
+        self._timeout_s = timeout_s
+        self._known_ids = set(tag_ids)
+        self._seen_at: dict[int, float] = {}
+        self._lock = threading.Lock()
+
+    def configure(self, timeout_s: float, tag_ids: Iterable[int]) -> None:
+        """Replace the authoritative tag set and remove stale removed IDs."""
+        with self._lock:
+            self._timeout_s = timeout_s
+            # A warehouse edit is authoritative: IDs removed from its grid
+            # must no longer leak into the aggregate output as stale cells.
+            self._known_ids = set(tag_ids)
+            self._seen_at = {
+                tag_id: seen_at for tag_id, seen_at in self._seen_at.items()
+                if tag_id in self._known_ids
+            }
+
+    def observe(self, detection: TagDetection) -> None:
+        """Record the wall-clock sighting time for a configured tag."""
+        with self._lock:
+            if detection.tag_id in self._known_ids:
+                self._seen_at[detection.tag_id] = time.time()
+
+    def warehouse_snapshot(
+        self,
+        warehouse: Any,
+        cameras: Iterable[Any],
+        camera_states: dict[str, str],
+    ) -> dict[str, object]:
+        """Return a camera-agnostic occupancy matrix with no tag IDs.
+
+        A visible tag marks its physical cell as ``EMPTY``.  Once a tag has
+        been seen at least once, a timeout while a relevant camera remains
+        online marks the cell ``OCCUPIED``.  Startup/no-assignment is
+        ``UNKNOWN`` and loss or staleness of every relevant camera is ``FAULT``.
+        """
+        now = time.time()
+        if not warehouse.configured:
+            return {"generated_at": _utc(now), "rows": 0, "columns": 0, "matrix": []}
+        configured_cameras = tuple(cameras)
+        with self._lock:
+            seen_at = dict(self._seen_at)
+            timeout_s = self._timeout_s
+        matrix: list[list[str]] = []
+        tag_ids = iter(warehouse.tag_ids())
+        for _row in range(warehouse.rows):
+            states: list[str] = []
+            for _column in range(warehouse.columns):
+                tag_id = next(tag_ids)
+                relevant = [
+                    camera for camera in configured_cameras
+                    if camera.enabled and camera.accepts(tag_id)
+                ]
+                if not relevant:
+                    states.append("UNKNOWN")
+                    continue
+                if not any(camera_states.get(camera.camera_id) == "online" for camera in relevant):
+                    states.append("FAULT")
+                    continue
+                last_seen = seen_at.get(tag_id)
+                if last_seen is None:
+                    states.append("UNKNOWN")
+                elif now - last_seen <= timeout_s:
+                    states.append("EMPTY")
+                else:
+                    states.append("OCCUPIED")
+            matrix.append(states)
+        return {
+            "generated_at": _utc(now),
+            "rows": warehouse.rows,
+            "columns": warehouse.columns,
+            "matrix": matrix,
+        }
+
+
+def _utc(timestamp: float) -> str:
+    """Format a POSIX timestamp as an ISO-8601 UTC string."""
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+

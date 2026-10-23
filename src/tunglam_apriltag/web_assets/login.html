@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AUBOT Vision</title>
+  <link rel="stylesheet" href="/assets/login.css">
+</head>
+<body>
+  <main class="login-card" aria-labelledby="loginTitle">
+    <button id="loginLanguage" class="language-button" type="button" aria-label="Switch to English">EN</button>
+    <img class="login-logo" src="/assets/company-logo.png" alt="AUBOT">
+    <h1 id="loginTitle">AUBOT Vision</h1>
+    <p data-i18n="description">Dùng mã Vận hành hoặc Quản trị để mở đúng quyền được cấp.</p>
+    <form id="loginForm">
+      <label for="token" data-i18n="token">Mã truy cập</label>
+      <input id="token" type="password" autocomplete="current-password" required>
+      <button id="loginSubmit" type="submit" data-i18n="signIn">Đăng nhập</button>
+      <p id="loginError" class="login-error" role="alert" aria-live="polite"></p>
+    </form>
+  </main>
+  <script type="module" src="/assets/login.js"></script>
+</body>
+</html>
+

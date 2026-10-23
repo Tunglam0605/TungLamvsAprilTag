@@ -1,0 +1,35 @@
+[Unit]
+Description=AUBOT Live Monitor (3 RTSP/PTZ cameras, port 8080)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=aubot
+Group=aubot
+SupplementaryGroups=video render
+WorkingDirectory=/home/aubot/TungLamvsAprilTag-split-current
+EnvironmentFile=/etc/tunglam-apriltag/webui.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/home/aubot/TungLamvsAprilTag-split-current/src
+ExecStart=/home/aubot/TungLamvsAprilTag-split-current/.venv/bin/python -m tunglam_apriltag.runtime.live_main --config /home/aubot/TungLamvsAprilTag-split-current/config/live.toml --bind 0.0.0.0 --port 8080 --auto-start
+Restart=always
+RestartSec=3s
+KillSignal=SIGTERM
+KillMode=control-group
+TimeoutStopSec=30s
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tunglam-live-monitor
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
+
+[Install]
+WantedBy=multi-user.target

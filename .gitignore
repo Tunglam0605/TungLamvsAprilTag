@@ -1,0 +1,74 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS & Office
+.DS_Store
+Thumbs.db
+~$*.docx
+~$*.pptx
+~$*.xlsx
+
+# Config overrides
+config/*.local.toml
+config/monitoring.toml
+config/*rtsp*.toml
+config/*.last-known-good
+config/*.backup.*
+config/*.corrupt
+/pi_rtsp_display.toml
+!config/default.toml
+!config/camera.example.toml
+!config/tags.local.example.toml
+!config/monitoring.example.toml
+
+# Test artifacts
+.coverage
+tests/fixtures/*.jpg
+tests/fixtures/*.png
+!tests/fixtures/.gitkeep
+
+# Optional local AprilTag print-image repository
+img/apriltag-imgs/
+
+# Logs
+*.log
+logs/
+
+# Warehouse observation history
+data/*.db
+data/*.db-shm
+data/*.db-wal
+
+# Calibration files (user-specific)
+calibration/*.toml
+!calibration/
+*.yaml
+!docs/calibration.md
+
+# Environment
+.env
+
+# Local native build toolchain and compiled extension artifacts
+.tools/
+.worktrees/
+src/tunglam_apriltag/detection/_native_detector*.pyd
+src/tunglam_apriltag/detection/_native_detector*.pdb
+src/tunglam_apriltag/detection/_native_detector*.so
+src/tunglam_apriltag/detection/native_detector.lib

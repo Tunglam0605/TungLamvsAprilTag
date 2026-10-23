@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AUBOT Vision</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">Chuyển đến nội dung</a>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-block">
+        <img id="brandLogo" class="brand-logo" data-brand-logo src="/assets/company-logo.png" alt="AUBOT">
+        <strong>AUBOT Vision</strong>
+        <span data-i18n="subtitle">Giám sát kho đa camera</span>
+      </div>
+
+      <nav id="mainNavigation" class="navigation" aria-label="Điều hướng chính">
+        <span class="navigation-group-label" data-nav-group="monitoring" data-i18n="navigationMonitoring">GIÁM SÁT</span>
+        <button type="button" data-route="overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
+          <span data-i18n="overview">Tổng quan</span>
+        </button>
+        <button type="button" data-route="warehouse">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V7l9-4 9 4v14"/><path d="m3 7 9 4 9-4M7 9v12m5-10v10m5-12v12"/></svg>
+          <span data-i18n="warehouseNavigation">Trạng thái &amp; lịch sử kho</span>
+        </button>
+        <span class="navigation-group-label" data-nav-group="system" data-i18n="navigationSystem" hidden>THIẾT LẬP HỆ THỐNG</span>
+        <button type="button" data-route="warehouse-settings" data-required-capability="warehouse.write" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V7l9-4 9 4v14"/><path d="m3 7 9 4 9-4M8 21v-7h8v7"/><path d="M18 3v4M16 5h4"/></svg>
+          <span data-i18n="warehouseSettingsNavigation">Thiết lập kho</span>
+        </button>
+        <button type="button" data-route="cameras" data-required-capability="camera.configure" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="14" height="12" rx="2"/><path d="m17 10 4-2v8l-4-2"/></svg>
+          <span data-i18n="cameras">Camera &amp; ROI</span>
+        </button>
+        <button type="button" data-route="integration" data-required-capability="integration.write" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8m-6-3 3 3-3 3"/><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2"/></svg>
+          <span data-i18n="integration">MQTT</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="footer-tools">
+          <button id="languageButton" class="icon-button text-button" data-language-button type="button" aria-label="Switch to English">EN</button>
+          <button id="themeButton" class="icon-button" data-theme-button type="button" aria-label="Bật giao diện sáng">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          </button>
+        </div>
+        <button id="logoutButton" class="logout-button" data-logout-button type="button" data-i18n="logout">Đăng xuất</button>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <img class="mobile-brand-logo" data-brand-logo src="/assets/company-logo.png" alt="AUBOT">
+        <div class="topbar-heading">
+          <h1 id="pageTitle" data-i18n="title">Trung tâm giám sát kho</h1>
+          <p id="pageDescription" data-i18n="description">Luồng trực tiếp, AprilTag và trạng thái thiết bị.</p>
+        </div>
+        <div class="topbar-actions">
+          <div id="warehouseEngineControl" class="connection" hidden>
+            <span id="warehouseEngineState" class="connection-pill connecting">Engine: ...</span>
+            <button id="warehouseEngineToggle" class="button secondary" type="button" hidden>
+              Bật xử lý kho
+            </button>
+          </div>
+          <div class="connection">
+            <span id="connectionState" class="connection-pill connecting">Đang kết nối</span>
+          </div>
+          <div id="accountControl" class="account-control">
+            <button id="accountMenuButton" class="account-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.2c0 4.5 3 7.7 7.5 9.8 4.5-2.1 7.5-5.3 7.5-9.8V6L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span id="accountRoleLabel" data-i18n="roleOperator">Vận hành</span>
+              <svg class="account-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+            </button>
+            <div id="accountMenu" class="account-menu" hidden>
+              <div class="account-menu-heading">
+                <span data-i18n="currentAccess">Quyền hiện tại</span>
+                <strong id="accountMenuRole" data-i18n="roleOperatorLong">Vận hành · Giám sát</strong>
+              </div>
+              <button id="accountElevateButton" class="account-menu-action" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                <span data-i18n="openAdminAccess">Mở quyền quản trị</span>
+              </button>
+              <button id="accountLockButton" class="account-menu-action" type="button" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/></svg>
+                <span data-i18n="lockAdminAccess">Khóa quyền quản trị</span>
+              </button>
+              <button class="account-menu-action danger-text" data-logout-button type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h5M14 8l4 4-4 4m4-4H9"/></svg>
+                <span data-i18n="logout">Đăng xuất</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="mobile-account-tools">
+          <button class="icon-button text-button" data-language-button type="button" aria-label="Switch to English">EN</button>
+          <button class="icon-button" data-theme-button type="button" aria-label="Bật giao diện sáng">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          </button>
+          <button class="button secondary" data-logout-button type="button" data-i18n="logout">Đăng xuất</button>
+        </div>
+      </header>
+
+      <main id="main" class="main-content" tabindex="-1">
+        <section id="view-overview" class="view" data-view="overview">
+          <div class="metrics" aria-label="Tổng quan hệ thống">
+            <article class="metric"><strong id="metricCameras">0</strong><span data-i18n="configured">Camera được cấu hình</span></article>
+            <article class="metric"><strong id="metricOnline">0</strong><span data-i18n="online">Camera trực tuyến</span></article>
+            <article class="metric"><strong id="metricEmptySlots">0</strong><span data-i18n="emptySlots">Ô đang trống</span></article>
+          </div>
+
+          <div class="segmented-control" id="overviewMode" aria-label="Chế độ tổng quan">
+            <button type="button" data-overview-mode="cameras" aria-pressed="true" data-i18n="overviewCamera">Quan sát camera</button>
+            <button type="button" data-overview-mode="warehouse" aria-pressed="false" data-i18n="overviewWarehouse">Lưới tổng quan kho</button>
+          </div>
+
+          <div id="overviewCameraPanel">
+            <div class="section-heading">
+              <div><h2 data-i18n="live">Camera giám sát</h2><p data-i18n="liveHint">Chỉ mở hình ảnh khi cần xem; tác vụ nhận diện vẫn chạy nền.</p></div>
+              <div class="camera-view-actions">
+                <label class="preview-quality-control" for="overviewPreviewQuality">
+                  <span data-i18n="previewQuality">Chất lượng xem</span>
+                  <select id="overviewPreviewQuality" data-preview-quality-select data-i18n-title="previewQualityHint">
+                    <option value="auto" data-i18n="previewQualityAuto">Tự động</option>
+                    <option value="smooth" data-i18n="previewQualitySmooth">Mượt</option>
+                    <option value="high" data-i18n="previewQualityHigh">Chất lượng cao</option>
+                    <option value="original" data-i18n="previewQualityOriginal">Gốc</option>
+                  </select>
+                </label>
+                <div id="cameraLayoutControl" class="segmented-control camera-layout-control" role="group" data-i18n-aria-label="cameraDisplayMode">
+                  <button class="icon-button" type="button" data-camera-layout="single" aria-pressed="false" data-i18n-aria-label="singleCameraView" data-i18n-title="singleCameraView">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8m-8 4h8m-8 4h5"/></svg>
+                  </button>
+                  <button class="icon-button" type="button" data-camera-layout="grid" aria-pressed="true" data-i18n-aria-label="multiCameraView" data-i18n-title="multiCameraView">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg>
+                  </button>
+                </div>
+                <div id="overviewCarouselNav" class="camera-carousel-nav" hidden>
+                  <button class="icon-button" type="button" data-carousel-step="-1" data-i18n-aria-label="previousCamera" data-i18n-title="previousCamera">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+                  </button>
+                  <span id="overviewCarouselPosition" class="camera-carousel-position" aria-live="polite"></span>
+                  <button class="icon-button" type="button" data-carousel-step="1" data-i18n-aria-label="nextCamera" data-i18n-title="nextCamera">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
+                  </button>
+                </div>
+                <button id="overviewFullscreen" class="icon-button" type="button" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path data-wide-expand d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>
+                    <path data-wide-collapse hidden d="M8 8H5V5m14 3h-3V5M5 19v-3h3m8 3v-3h3"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div id="overviewGrid" class="camera-grid"></div>
+          </div>
+
+          <article id="overviewWarehousePanel" class="panel warehouse-monitor" hidden>
+            <div class="section-heading">
+              <div><h2 data-i18n="overviewWarehouse">Lưới tổng quan kho</h2><p data-i18n="warehouseMonitorHint">Trạng thái vị trí được tổng hợp từ tất cả camera.</p></div>
+            </div>
+            <div id="overviewWarehouseGrid" class="table-scroll"></div>
+          </article>
+        </section>
+
+        <section id="view-camera-access" class="view camera-access-view" data-view="camera-access" hidden>
+          <article class="panel camera-access-card" aria-labelledby="cameraAccessTitle">
+            <div class="camera-access-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2"/></svg>
+            </div>
+            <h2 id="cameraAccessTitle" data-i18n="cameraAccessTitle">Mở quyền quản trị hệ thống</h2>
+            <p data-i18n="cameraAccessHint">Nhập mã quản trị để cấu hình camera, kho và MQTT.</p>
+            <form id="cameraAccessForm">
+              <div class="field">
+                <label for="cameraAccessToken" data-i18n="cameraAccessToken">Mã quản trị hệ thống</label>
+                <input id="cameraAccessToken" type="password" autocomplete="current-password" required>
+              </div>
+              <button id="cameraAccessSubmit" class="button primary full-width" type="submit" data-i18n="cameraAccessSignIn">Mở quyền quản trị</button>
+              <button id="adminAccessCancel" class="button secondary full-width admin-access-cancel" type="button" data-i18n="continueMonitoring">Tiếp tục giám sát</button>
+              <p id="cameraAccessNotice" class="form-notice" role="alert" aria-live="polite"></p>
+            </form>
+          </article>
+        </section>
+
+        <section id="view-cameras" class="view" data-view="cameras" hidden>
+          <div class="section-heading">
+            <div><h2 data-i18n="cameraManager">Quản lý camera</h2><p data-i18n="cameraHint">Kết nối, theo dõi trạng thái và thiết lập riêng từng camera.</p></div>
+            <button id="addCameraButton" class="button primary" type="button" data-i18n="addCamera">Thêm camera</button>
+          </div>
+          <div id="cameraDirectory" class="directory-grid"></div>
+        </section>
+
+        <section id="view-warehouse" class="view" data-view="warehouse" hidden>
+          <div class="section-heading">
+            <div><h2><span data-i18n="warehousePageTitle">Trạng thái và lịch sử kho</span><span id="warehouseDisplayName"></span></h2><p id="warehousePageHint" data-i18n="warehouseOperatorHint">Chọn từng ô để xem trạng thái, lịch sử và ảnh bằng chứng.</p></div>
+          </div>
+          <aside id="warehouseReadOnlyNotice" class="permission-note" hidden aria-hidden="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.2c0 4.5 3 7.7 7.5 9.8 4.5-2.1 7.5-5.3 7.5-9.8V6L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span data-i18n="warehouseReadOnlyNotice">Chế độ Vận hành: có thể xem lịch sử và bằng chứng; cấu hình kho chỉ dành cho Quản trị.</span>
+          </aside>
+          <div class="warehouse-layout">
+            <form id="warehouseForm" class="panel editor warehouse-settings" data-required-capability="warehouse.write" hidden>
+              <div class="warehouse-settings-heading">
+                <h3 data-i18n="warehouseSetup">Thiết lập ma trận</h3>
+              </div>
+              <div class="warehouse-identity-fields">
+                <div class="field"><label for="warehouseName" data-i18n="warehouseName">Tên kho</label><input id="warehouseName" maxlength="120" required></div>
+                <div class="field"><label for="warehouseFamily" data-i18n="warehouseFamily">Loại AprilTag</label><select id="warehouseFamily" required></select></div>
+              </div>
+              <section class="warehouse-family-summary" aria-live="polite" aria-labelledby="warehouseFamilyTitle">
+                <span id="warehouseFamilyTitle" class="field-label" data-i18n="warehouseFamilySelected">Family đã chọn</span>
+                <div class="warehouse-tag-sample"><img id="warehouseFamilySample" alt=""></div>
+                <div class="warehouse-family-copy">
+                  <strong id="warehouseFamilyName"></strong>
+                  <p id="warehouseFamilyCapacity"></p>
+                  <p id="warehouseFamilyLimit" class="field-hint"></p>
+                </div>
+                <figure class="warehouse-family-reference">
+                  <img src="/assets/apriltag-families.png" loading="lazy" data-i18n-alt="warehouseFamilyReferenceAlt" alt="Mẫu các family AprilTag">
+                </figure>
+              </section>
+              <div class="warehouse-setup-fields">
+                <div class="field"><label for="warehouseRows" data-i18n="warehouseRows">Số hàng</label><input id="warehouseRows" type="number" min="1" max="1000" aria-describedby="warehouseGridConstraint" required></div>
+                <div class="field"><label for="warehouseColumns" data-i18n="warehouseColumns">Số cột</label><input id="warehouseColumns" type="number" min="1" max="1000" aria-describedby="warehouseGridConstraint" required></div>
+                <div class="field"><label for="warehouseStart" data-i18n="warehouseStart">Mã bắt đầu</label><input id="warehouseStart" type="number" min="0" max="2147483647" required></div>
+                <p id="warehouseGridConstraint" class="field-hint warehouse-grid-constraint" aria-live="polite"></p>
+              </div>
+              <div class="warehouse-settings-actions">
+                <button id="warehouseGenerate" class="button secondary" type="button" data-i18n="warehouseGenerate">Tạo lại lưới</button>
+                <button id="warehouseSave" class="button primary" type="submit" data-i18n="warehouseSave">Lưu cấu hình kho</button>
+              </div>
+              <p id="warehouseNotice" class="form-notice" role="alert"></p>
+            </form>
+            <article class="panel warehouse-board">
+              <div class="section-heading compact">
+                <div><h3 id="warehouseGridTitle" data-i18n="warehouseStatusGridTitle">Trạng thái từng vị trí</h3><p id="warehouseGridHint" data-i18n="warehouseStatusGridHint">Chọn một ô để xem lịch sử và ảnh bằng chứng bên dưới.</p></div>
+                <span id="warehouseCount" class="count-chip">0</span>
+              </div>
+              <div id="warehouseGrid" class="table-scroll"></div>
+            </article>
+            <article id="adaptiveReferencePanel" class="panel adaptive-reference-panel" hidden aria-labelledby="adaptiveReferenceTitle">
+              <div class="section-heading compact">
+                <div>
+                  <h3 id="adaptiveReferenceTitle" data-i18n="adaptiveReferenceTitle">Mẫu thích nghi</h3>
+                  <p data-i18n="adaptiveReferenceHint">Các thumbnail ROI chỉ được lưu từ frame đọc mã mạnh, dùng để đối chiếu khi cần kiểm tra.</p>
+                </div>
+              </div>
+              <div id="adaptiveReferenceList" class="adaptive-reference-list" aria-live="polite"></div>
+            </article>
+            <article id="slotHistoryPanel" class="panel slot-history-panel" aria-labelledby="slotHistoryTitle">
+              <div class="section-heading compact slot-history-heading">
+                <div class="slot-history-heading-main">
+                  <div class="slot-history-title-row">
+                    <h3 id="slotHistoryTitle" data-i18n="slotHistoryTitle">Lịch sử từng ô kho</h3>
+                    <span id="slotHistoryCurrentBadge" class="slot-history-badge" hidden></span>
+                  </div>
+                  <p data-i18n="slotHistoryHint">Chỉ ghi các lần chuyển Trống/Có hàng đã được xác nhận, kèm ảnh tại thời điểm thay đổi.</p>
+                </div>
+                <div class="slot-history-heading-actions">
+                  <div class="slot-history-date-filter">
+                    <label for="slotHistoryDate">
+                      <span data-i18n="slotHistoryDate">Ngày</span>
+                      <input id="slotHistoryDate" type="date" data-i18n-aria-label="slotHistoryDate">
+                    </label>
+                    <button id="slotHistoryClearDate" class="button secondary" type="button" data-i18n="slotHistoryClearDate" disabled>Xóa lọc</button>
+                  </div>
+                  <span id="slotHistoryStorage" class="slot-history-storage" aria-live="polite"></span>
+                  <button id="slotHistoryRefresh" class="button secondary" type="button" data-i18n="refresh">Làm mới</button>
+                </div>
+              </div>
+              <select id="slotHistorySlot" hidden aria-hidden="true"></select>
+              <select id="slotHistoryState" hidden aria-hidden="true">
+                <option value="" selected data-i18n="slotHistoryAll">Tất cả</option>
+              </select>
+              <div id="slotHistoryList" class="slot-history-list" aria-live="polite"></div>
+              <div class="slot-history-actions">
+                <button id="slotHistoryMore" class="button secondary" type="button" data-i18n="slotHistoryMore" hidden>Xem thêm</button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section id="view-integration" class="view" data-view="integration" hidden>
+          <div class="section-heading">
+            <div><h2 data-i18n="integrationTitle">MQTT publishing</h2><p data-i18n="integrationHint">Publish warehouse status to FMS through one MQTT broker.</p></div>
+            <span id="integrationStatus" class="status-chip" aria-live="polite"></span>
+          </div>
+          <form id="integrationForm" class="panel editor integration-form">
+            <div class="integration-form-grid">
+              <div class="integration-form-heading">
+                <h3 data-i18n="integrationChannel">MQTT channel</h3>
+                <p data-i18n="integrationChannelHint">Always publishes both full JSON and a 2-bit state string; external systems cannot control cameras.</p>
+              </div>
+              <label class="switch-row integration-enable-row" for="integrationEnabled">
+                <input id="integrationEnabled" type="checkbox">
+                <span><strong data-i18n="integrationEnabled">Enable MQTT publishing</strong></span>
+              </label>
+              <div class="field-grid integration-core-fields">
+                <div class="field"><label for="integrationInterval" data-i18n="integrationInterval">Change check interval (seconds)</label><input id="integrationInterval" type="number" min="0.2" max="3600" step="0.1" required></div>
+                <div class="field"><label for="integrationHeartbeat" data-i18n="integrationHeartbeat">Heartbeat interval (seconds)</label><input id="integrationHeartbeat" type="number" min="1" max="3600" step="1" required></div>
+              </div>
+            </div>
+
+            <section id="integrationMqttPanel" class="integration-channel-panel" aria-labelledby="integrationMqttTitle">
+              <div class="section-heading compact"><div><h3 id="integrationMqttTitle" data-i18n="integrationMqttTitle">MQTT</h3><p data-i18n="integrationMqttHint">Both topics are built from the company, site, and stable warehouse identifiers.</p></div></div>
+              <div class="field-grid two-columns">
+                <div class="field"><label for="integrationMqttHost" data-i18n="integrationMqttHost">Broker host</label><input id="integrationMqttHost" maxlength="255" placeholder="mqtt.example.com"></div>
+                <div class="field"><label for="integrationMqttPort" data-i18n="integrationMqttPort">Port</label><input id="integrationMqttPort" type="number" min="1" max="65535" step="1"></div>
+                <div class="field"><label for="integrationCompanyId" data-i18n="integrationCompanyId">Company ID</label><input id="integrationCompanyId" maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" placeholder="aubot"></div>
+                <div class="field"><label for="integrationSiteId" data-i18n="integrationSiteId">Site ID</label><input id="integrationSiteId" maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" placeholder="ha-noi"></div>
+                <div class="field"><label for="integrationWarehouseId" data-i18n="integrationWarehouseId">Warehouse ID</label><input id="integrationWarehouseId" aria-describedby="integrationWarehouseIdHint" maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" placeholder="kho-vp"><p id="integrationWarehouseIdHint" class="field-hint" data-i18n="integrationWarehouseIdHint">Stable system ID; changing the warehouse display name does not change this value.</p></div>
+                <div class="field"><label for="integrationWarehouseName" data-i18n="integrationWarehouseName">Warehouse name</label><output id="integrationWarehouseName" class="mqtt-topic-preview">Kho chính</output></div>
+                <div class="field field-span-two"><label for="integrationMqttJsonTopic" data-i18n="integrationMqttJsonTopic">JSON status topic</label><output id="integrationMqttJsonTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/status/json</output></div>
+                <div class="field field-span-two"><label for="integrationMqttBitsTopic" data-i18n="integrationMqttBitsTopic">2-bit status topic</label><output id="integrationMqttBitsTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/status/bits</output></div>
+                <div class="field field-span-two"><label for="integrationMqttAlertsTopic" data-i18n="integrationMqttAlertsTopic">Alert topic</label><output id="integrationMqttAlertsTopic" class="mqtt-topic-preview">warehouse/vision/aubot/ha-noi/kho-vp/alerts/json</output></div>
+                <div class="field"><label for="integrationMqttUsername" data-i18n="integrationMqttUsername">Username</label><input id="integrationMqttUsername" maxlength="256" autocomplete="username"></div>
+                <div class="field"><label for="integrationMqttPassword" data-i18n="integrationMqttPassword">Password</label><input id="integrationMqttPassword" type="password" maxlength="512" autocomplete="new-password" placeholder="Write-only password"></div>
+                <div class="field"><label for="integrationMqttQos" data-i18n="integrationMqttQos">QoS</label><select id="integrationMqttQos"><option value="0" data-i18n="integrationMqttQos0">0 - Fast, no acknowledgement</option><option value="1" data-i18n="integrationMqttQos1">1 - Acknowledged delivery</option></select></div>
+                <div class="field"><label for="integrationMqttClientId" data-i18n="integrationMqttClientId">Client ID (optional)</label><input id="integrationMqttClientId" maxlength="128"></div>
+                <label class="switch-row integration-inline-toggle" for="integrationMqttTls"><input id="integrationMqttTls" type="checkbox"><span><strong data-i18n="integrationMqttTls">Use TLS</strong></span></label>
+                <label class="switch-row integration-inline-toggle" for="integrationMqttRetain"><input id="integrationMqttRetain" type="checkbox"><span><strong data-i18n="integrationMqttRetain">Keep latest status</strong></span></label>
+              </div>
+            </section>
+
+            <div class="integration-form-actions">
+              <p id="integrationNotice" class="form-notice" role="alert" aria-live="polite"></p>
+              <button id="integrationSave" class="button primary" type="submit" data-i18n="integrationSave">Save MQTT configuration</button>
+            </div>
+          </form>
+        </section>
+
+        <section id="view-camera" class="view" data-view="camera" hidden>
+          <h2 id="detailTitle" class="detail-title"></h2>
+
+          <div id="cameraDetailLayout" class="camera-detail-layout">
+            <article id="detailPreviewPanel" class="panel detail-preview-panel">
+              <div class="detail-preview-toolbar">
+                <label class="preview-quality-control" for="detailPreviewQuality">
+                  <span data-i18n="previewQuality">Chất lượng xem</span>
+                  <select id="detailPreviewQuality" data-preview-quality-select data-i18n-title="previewQualityHint">
+                    <option value="auto" data-i18n="previewQualityAuto">Tự động</option>
+                    <option value="smooth" data-i18n="previewQualitySmooth">Mượt</option>
+                    <option value="high" data-i18n="previewQualityHigh">Chất lượng cao</option>
+                    <option value="original" data-i18n="previewQualityOriginal">Gốc</option>
+                  </select>
+                </label>
+                <small data-i18n="previewQualityHint">Chỉ thay đổi hình ảnh xem trên WebUI, không ảnh hưởng nhận diện.</small>
+              </div>
+              <div id="detailPreview"></div>
+            </article>
+
+            <form id="cameraForm" class="panel editor camera-editor">
+              <h3 data-i18n="cameraSettings">Thiết lập camera</h3>
+              <input id="cameraId" type="hidden">
+              <section class="camera-editor-section camera-connection" aria-labelledby="cameraConnectionTitle">
+                <h4 id="cameraConnectionTitle">Thông tin kết nối</h4>
+                <div class="field-grid two-columns">
+                  <div class="field"><label for="cameraLabel" data-i18n="label">Tên hiển thị</label><input id="cameraLabel" maxlength="80" required></div>
+                  <div class="field"><label for="cameraZone" data-i18n="zone">Khu vực kho</label><input id="cameraZone" maxlength="80" required></div>
+                </div>
+                <div class="field"><label for="cameraSource" data-i18n="source">Nguồn RTSP</label><input id="cameraSource" maxlength="2048" required></div>
+                <div class="field">
+                  <label for="cameraRole">Vai trò camera</label>
+                  <select id="cameraRole">
+                    <option value="warehouse_vision">Nhận diện kho</option>
+                    <option value="live_monitor">Giám sát Live · không nhận diện</option>
+                  </select>
+                  <p class="field-hint">Camera Live chỉ phục vụ xem trực tiếp; không quét ROI, AprilTag, trạng thái kho hay MQTT.</p>
+                </div>
+              </section>
+
+              <section id="cameraPtzSettings" class="camera-editor-section" hidden>
+                <label class="switch-row" for="cameraPtzEnabled">
+                  <input id="cameraPtzEnabled" type="checkbox">
+                  <span><strong data-i18n="ptzEnable">Cho phép điều khiển hướng quay (PTZ)</strong></span>
+                </label>
+                <p class="field-hint" data-i18n="ptzSetupHint">Hiện joystick khi xem Live. Camera cần hỗ trợ ONVIF; dùng tài khoản trong nguồn RTSP.</p>
+                <div class="field">
+                  <label for="cameraOnvifPort" data-i18n="ptzPort">Cổng ONVIF</label>
+                  <input id="cameraOnvifPort" type="number" min="1" max="65535" step="1" value="80">
+                </div>
+              </section>
+
+              <section id="cameraVisionSettings" class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">
+                <h4 id="cameraPerformanceTitle" data-i18n="cameraPerformanceTitle">Nguồn hình ảnh và tối ưu xử lý</h4>
+                <div class="field-grid two-columns">
+                  <div class="field">
+                    <label for="cameraDetectorMode">Chế độ nhận diện runtime</label>
+                    <select id="cameraDetectorMode">
+                      <option value="apriltag">AprilTag chuẩn</option>
+                      <option value="bit_match">So khớp bit theo ROI đã scan</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cameraBitMatchMinimumBits" data-i18n="bitMatchMinimumBits">Số bit khớp tối thiểu</label>
+                    <input id="cameraBitMatchMinimumBits" type="number" min="1" max="64" step="1" value="18" required>
+                  </div>
+                </div>
+                <label class="switch-row setup-mode-row" for="cameraAutomaticSetup">
+                  <input id="cameraAutomaticSetup" type="checkbox" checked aria-controls="cameraManualSettings" aria-expanded="false">
+                  <span><strong data-i18n="automaticSetup">Tự động tối ưu hiệu năng</strong></span>
+                </label>
+                <div id="cameraManualSettings" class="camera-manual-settings" hidden>
+                  <p class="manual-settings-intro" data-i18n="manualSetupHint">Tắt tự động để tự chọn từng thông số. Chỉ nên dùng khi cần cố định cấu hình.</p>
+                  <div class="field-grid two-columns">
+                    <div class="field"><label for="cameraProfile" data-i18n="cameraProfile">Chất lượng hình ảnh</label>
+                      <select id="cameraProfile" required>
+                        <option value="960x540">960 × 540</option>
+                        <option value="1280x720">1280 × 720</option>
+                        <option value="1920x1080">1920 × 1080</option>
+                        <option value="2304x1296">3M · 2304 × 1296</option>
+                        <option value="2688x1520">4M · 2688 × 1520</option>
+                        <option value="3840x2160">8M · 3840 × 2160</option>
+                      </select>
+                    </div>
+                    <div class="field"><label for="cameraFps" data-i18n="processingFps">FPS xử lý</label>
+                      <select id="cameraFps" required><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option></select>
+                    </div>
+                  </div>
+                  <div class="field-grid two-columns">
+                    <div class="field"><label for="cameraDetectorThreads" data-i18n="detectorThreads">Luồng CPU detector</label><input id="cameraDetectorThreads" type="number" min="1" max="32" step="1" required></div>
+                    <div class="field"><label for="cameraQuadDecimate" data-i18n="detectorDecimate">Mức giảm tải detector</label>
+                      <select id="cameraQuadDecimate" required><option value="1">1.0</option><option value="1.5">1.5</option><option value="2">2.0</option><option value="3">3.0</option><option value="4">4.0</option></select>
+                    </div>
+                  </div>
+                  <div class="field-grid two-columns">
+                    <div class="field"><label for="cameraDetectorMaxWidth" data-i18n="detectorWorkWidth">Chiều rộng ảnh quét tối đa</label><input id="cameraDetectorMaxWidth" type="number" min="320" max="3840" step="16" required><p class="field-hint" data-i18n="detectorWorkWidthHint">Giới hạn ảnh nội bộ detector dùng để quét, không giảm video nguồn.</p></div>
+                    <div class="field"><label for="cameraMinimumTagEdge" data-i18n="minimumReadableTagEdge">Cạnh mã nhỏ nhất có thể đọc</label><input id="cameraMinimumTagEdge" type="number" min="8" max="256" step="0.5" required><p class="field-hint" data-i18n="minimumReadableTagEdgeHint">Giữ cạnh mã đủ lớn để nhận diện ổn định.</p></div>
+                  </div>
+                </div>
+              </section>
+
+              <section id="roiSettings" class="camera-editor-section roi-settings" aria-labelledby="roiTitle">
+                <div class="roi-heading">
+                  <span id="roiTitle" data-i18n="roiTitle">Thiết lập vị trí quan sát</span>
+                  <span id="roiDirty" class="dirty-chip" hidden data-i18n="roiDirty">Chưa lưu</span>
+                </div>
+                <div class="roi-actions">
+                  <button id="roiScan" class="button primary" type="button" data-i18n="roiScan">Quét tự động</button>
+                  <button id="roiSetup" class="button secondary" type="button" data-i18n="roiSelect">Vẽ ROI 4 góc</button>
+                  <button id="roiRefreshSnapshot" class="button secondary" type="button" hidden data-i18n="roiRefreshSnapshot">Nạp ảnh mới</button>
+                  <button id="roiFinish" class="button primary" type="button" hidden data-i18n="roiFinishSelection">Hoàn tất</button>
+                  <button id="roiReset" class="button secondary" type="button" hidden data-i18n="roiReset">Dùng toàn ảnh</button>
+                  <button id="roiDelete" class="button secondary danger" type="button" hidden data-i18n="roiDelete">Xóa ROI</button>
+                </div>
+                <section id="roiReview" class="roi-review" hidden aria-labelledby="roiReviewTitle">
+                  <div class="roi-review-heading">
+                    <div>
+                      <strong id="roiReviewTitle" data-i18n="roiReviewTitle">Rà soát ROI</strong>
+                      <p id="roiReviewSummary" class="field-hint"></p>
+                    </div>
+                    <button id="roiNextIssue" class="button secondary" type="button" data-i18n="roiNextIssue">Tới ROI cần xử lý</button>
+                  </div>
+                  <div id="roiReviewList" class="roi-review-list" aria-live="polite"></div>
+                </section>
+                <div id="roiAssignmentEditor" class="roi-assignment-editor" hidden>
+                  <div class="roi-assignment-field">
+                    <label for="roiSlotAssignment" data-i18n="roiWarehousePosition">Gán ROI vào vị trí kho</label>
+                    <select id="roiSlotAssignment"></select>
+                  </div>
+                  <div class="roi-commission-actions">
+                    <button id="roiScanSelected" class="button primary roi-commission-button" type="button" data-i18n="roiScanSelected">Xác nhận mã trong ROI</button>
+                    <button id="roiManualReference" class="button secondary roi-commission-button" type="button" data-i18n="roiManualReference">Tạo tham chiếu từ 4 góc</button>
+                  </div>
+                  <p id="roiAssignmentHint" class="field-hint" data-i18n="roiWarehousePositionHint">Một vị trí chỉ được gán cho một ROI trên camera này; camera khác vẫn có thể cùng quan sát vị trí đó.</p>
+                </div>
+                <p class="field-hint roi-method-hint" data-i18n="roiMethodHint">Quét tự động khi camera nhìn thấy mã. Nếu mã đang bị hàng che, vẽ sát vị trí dự kiến của mã rồi tạo tham chiếu thủ công.</p>
+              </section>
+
+              <section class="camera-editor-section camera-options-section" aria-labelledby="cameraOptionsTitle">
+                <h4 id="cameraOptionsTitle">Hiển thị và chẩn đoán</h4>
+              <label id="detectionOverlaySetting" class="switch-row" for="cameraDrawDetections">
+                <input id="cameraDrawDetections" type="checkbox">
+                <span><strong data-i18n="drawDetections">Vẽ khung mã đang nhận diện</strong></span>
+              </label>
+
+              <label id="debugSetting" class="switch-row" for="cameraDebugEnabled">
+                <input id="cameraDebugEnabled" type="checkbox">
+                <span><strong data-i18n="debugEnabled">Bật Debug AprilTag</strong></span>
+              </label>
+
+              <label class="switch-row" for="cameraEnabled">
+                <input id="cameraEnabled" type="checkbox">
+                <span><strong data-i18n="cameraProcessing">Cho phép xử lý camera</strong></span>
+              </label>
+              </section>
+
+              <div class="camera-form-actions">
+                <button id="cameraSave" class="button primary full-width" type="submit" data-i18n="saveConfiguration">Lưu cấu hình</button>
+                <button id="deleteCamera" class="button danger full-width" type="button" data-i18n="delete">Xóa camera</button>
+              </div>
+              <p id="formNotice" class="form-notice" role="alert"></p>
+            </form>
+
+            <section id="cameraDebugPanel" class="panel camera-debug-panel" aria-labelledby="cameraDebugTitle" hidden>
+              <div class="section-heading compact">
+                <div>
+                  <h3 id="cameraDebugTitle" data-i18n="cameraDebugTitle">Debug AprilTag</h3>
+                  <p data-i18n="cameraDebugHint">Kích thước được đo trên khung hình camera mới xử lý gần nhất.</p>
+                </div>
+                <span id="cameraDebugStatus" class="debug-status-chip" aria-live="polite"></span>
+              </div>
+              <div id="cameraDebugContent" class="camera-debug-content" aria-live="polite"></div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="confirmationDialog" class="confirmation-dialog" aria-labelledby="confirmationDialogTitle" aria-describedby="confirmationDialogMessage">
+    <div class="confirmation-dialog-card">
+      <div class="confirmation-dialog-brand">
+        <img data-brand-logo src="/assets/company-logo.png" alt="AUBOT">
+      </div>
+      <div class="confirmation-dialog-content">
+        <span class="confirmation-dialog-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>
+        </span>
+        <div>
+          <h2 id="confirmationDialogTitle"></h2>
+          <p id="confirmationDialogMessage"></p>
+        </div>
+      </div>
+      <div class="confirmation-dialog-actions">
+        <button id="confirmationDialogCancel" class="button secondary" type="button"></button>
+        <button id="confirmationDialogAccept" class="button confirmation-dialog-accept" type="button"></button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/assets/runtime-toggle.js"></script>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
+
