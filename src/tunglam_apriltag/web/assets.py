@@ -41,6 +41,7 @@ WEB_ASSETS = {
     "roi-geometry.js": "text/javascript; charset=utf-8",
     "roi-assignments.js": "text/javascript; charset=utf-8",
     "route-status.js": "text/javascript; charset=utf-8",
+    "runtime-toggle.js": "text/javascript; charset=utf-8",
     "warehouse.js": "text/javascript; charset=utf-8",
 }
 
@@ -86,3 +87,4 @@ def get_asset(name: str) -> WebAsset | None:
     )
     _CACHED_ASSETS[name] = asset
     return asset
+
