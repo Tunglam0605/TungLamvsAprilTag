@@ -10,7 +10,7 @@ from pathlib import Path
 from tunglam_apriltag.camera.config_persistence import load_monitoring_config
 from tunglam_apriltag.runtime.live_monitor import LiveMonitorService
 from tunglam_apriltag.runtime.live_web import LiveMonitorHTTPServer, make_live_handler
-from tunglam_apriltag.webui import webui_access_tokens
+from tunglam_apriltag.web.auth_config import webui_access_tokens
 
 LOGGER = logging.getLogger(__name__)
 

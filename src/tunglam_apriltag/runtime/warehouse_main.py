@@ -9,8 +9,8 @@ from pathlib import Path
 
 from tunglam_apriltag.runtime.engine import EngineController
 from tunglam_apriltag.web.application import WebUiApplication
+from tunglam_apriltag.web.auth_config import webui_access_tokens
 from tunglam_apriltag.web.http import WebUiThreadingHTTPServer, make_handler
-from tunglam_apriltag.webui import webui_access_tokens
 
 LOGGER = logging.getLogger(__name__)
 

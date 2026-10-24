@@ -1144,6 +1144,44 @@ def test_manager_restarts_processing_stale_worker(
     assert created[-1].started
 
 
+def test_restart_reuses_adaptive_reference_store(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A watchdog reconnect must retain persisted bit-match adaptive references."""
+    config = _config()
+    manager = monitoring.CameraMonitorManager(
+        config, adaptive_reference_path=tmp_path / "adaptive-references.json"
+    )
+    passed_stores = []
+
+    def observe_targets(configuration, camera, store=None):
+        del configuration, camera
+        passed_stores.append(store)
+        return ()
+
+    class ReplacementWorker:
+        def __init__(self, camera, *args, **kwargs):
+            del camera, args, kwargs
+
+        def start(self):
+            pass
+
+    class OldWorker:
+        def stop(self):
+            pass
+
+        def join(self):
+            pass
+
+    monkeypatch.setattr(monitoring, "_bit_match_targets", observe_targets)
+    monkeypatch.setattr(monitoring, "CameraWorker", ReplacementWorker)
+    old_worker = OldWorker()
+    manager._workers["gate-a"] = old_worker
+
+    manager._restart_worker("gate-a", old_worker)
+
+    assert passed_stores == [manager._adaptive_reference_store]
+    assert passed_stores[0] is not None
+
+
 def test_restart_rechecks_preview_count_after_client_disconnects_during_join(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

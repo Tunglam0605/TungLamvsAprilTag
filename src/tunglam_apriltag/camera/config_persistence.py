@@ -716,7 +716,12 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
     ptz_enabled = _boolean(value.get("ptz_enabled", False), "camera.ptz_enabled")
     if ptz_enabled and role != CAMERA_ROLE_LIVE_MONITOR:
         raise ValueError("PTZ is available only for live-monitor cameras")
-    onvif_port = _integer(value.get("onvif_port", 80), "camera.onvif_port", minimum=1, maximum=65535)
+    onvif_port = _integer(
+        value.get("onvif_port", 80),
+        "camera.onvif_port",
+        minimum=1,
+        maximum=65535,
+    )
 
     return CameraConfig(
         camera_id=camera_id,

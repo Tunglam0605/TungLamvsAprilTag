@@ -2071,7 +2071,9 @@ class CameraMonitorManager:
                 read_timeout_s=config.camera_read_timeout_s,
                 initial_reconnect_count=reconnect_count,
                 effective_detector_threads=_detector_thread_allocations(config).get(camera_id),
-                bit_match_targets=_bit_match_targets(config, camera),
+                bit_match_targets=_bit_match_targets(
+                    config, camera, self._adaptive_reference_store
+                ),
                 visibility_cycle_callback=self._visibility_cycle_callback,
             )
             # A stream handler can disconnect while the old worker is stopping.

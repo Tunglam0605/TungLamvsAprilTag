@@ -124,7 +124,12 @@ class OnvifPtzController:
         now = time.monotonic()
         with self._lock:
             cached = self._cache.get(camera.camera_id)
-            if not refresh and cached is not None and cached.expires_at > now and cached.identity == (camera.source, camera.onvif_port):
+            if (
+                not refresh
+                and cached is not None
+                and cached.expires_at > now
+                and cached.identity == (camera.source, camera.onvif_port)
+            ):
                 return cached.capabilities
 
         try:
@@ -292,7 +297,12 @@ class OnvifPtzController:
         now = time.monotonic()
         with self._lock:
             cached = self._cache.get(camera.camera_id)
-            if cached is not None and cached.expires_at > now and cached.identity == (camera.source, camera.onvif_port) and cached.session is not None:
+            if (
+                cached is not None
+                and cached.expires_at > now
+                and cached.identity == (camera.source, camera.onvif_port)
+                and cached.session is not None
+            ):
                 return cached.session
         caps = self.capabilities(camera, refresh=True)
         with self._lock:

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import hmac
 import logging
 import os
 import sys
 
 from tunglam_apriltag.camera.manager import ConfigurationRecoveryError, MonitoringConfig
 from tunglam_apriltag.web.application import WebUiApplication
+from tunglam_apriltag.web.auth_config import webui_access_tokens
 from tunglam_apriltag.web.http import WebUiThreadingHTTPServer, make_handler
 from tunglam_apriltag.web.page_bundle import LOGIN_PAGE, PAGE
 
@@ -24,22 +24,6 @@ __all__ = [
     "make_handler",
     "webui_access_tokens",
 ]
-
-
-def webui_access_tokens() -> tuple[str, str]:
-    """Load two mandatory, distinct role credentials from the environment."""
-    operator_token = os.environ.get("APRILTAG_WEBUI_TOKEN", "")
-    admin_token = os.environ.get("APRILTAG_CAMERA_ADMIN_TOKEN", "")
-    if not operator_token:
-        raise ValueError("APRILTAG_WEBUI_TOKEN must not be empty")
-    if not admin_token:
-        raise ValueError("APRILTAG_CAMERA_ADMIN_TOKEN must not be empty")
-    if hmac.compare_digest(operator_token, admin_token):
-        raise ValueError(
-            "APRILTAG_CAMERA_ADMIN_TOKEN must be different from "
-            "APRILTAG_WEBUI_TOKEN"
-        )
-    return operator_token, admin_token
 
 
 def qualification_enabled_from_environment() -> bool:
