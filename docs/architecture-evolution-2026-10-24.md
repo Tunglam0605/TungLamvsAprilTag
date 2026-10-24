@@ -173,6 +173,15 @@ Stage 3B (development branch only, bounded frame ownership):
 - Full test suite: **682 passed, 6 skipped**; full Python Ruff clean.
   No runtime config, source capture timing or production service was changed.
 
+Stage 4A (development branch only, stateless operator projections):
+- `web/operator_projection.py` owns the allow-lists for operator configuration
+  and public camera/warehouse status; `WebUiApplication` retains the legacy
+  `project_status` interface and the admin diagnostic response identity.
+- Security regression tests reject leaked RTSP credentials, detector references,
+  MQTT secrets and nested debug geometry from operator responses.
+- Full tests: **685 passed, 6 skipped**; Python Ruff clean.
+  Warehouse FSM, MQTT contracts, persistence and runtime services remain intact.
+
 **Not yet accepted in production:** the planned five-camera performance
 baseline, physical PTZ stop/move validation, 25-slot state and consumer-side
 MQTT acceptance, 24-hour soak and coordinated failover/rollback exercise.

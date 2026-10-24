@@ -43,6 +43,10 @@ from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 from tunglam_apriltag.web.event_recorder import EventRecorder, EventRecorderConfig
+from tunglam_apriltag.web.operator_projection import (
+    project_operator_config,
+    project_public_status,
+)
 from tunglam_apriltag.web.output_projection import (
     project_fms_alerts,
     project_fms_status,
@@ -493,45 +497,7 @@ class WebUiApplication:
         if admin_view:
             return mapping
 
-        # Operator pages need camera labels, stream display geometry, the
-        # warehouse matrix and camera-to-slot assignments. They do not need
-        # RTSP credentials, MQTT destinations, detector tuning, ROI geometry or
-        # bit-reference material. Build an allow-list projection instead of
-        # trying to remember every sensitive key that must be removed.
-        return {
-            "schema_version": mapping["schema_version"],
-            "tag_families": mapping["tag_families"],
-            "warehouse": mapping["warehouse"],
-            "cameras": [
-                {
-                    "id": camera["id"],
-                    "label": camera["label"],
-                    "zone": camera["zone"],
-                    "resolution_mode": camera["resolution_mode"],
-                    "width": camera["width"],
-                    "height": camera["height"],
-                    "fps": camera["fps"],
-                    "enabled": camera["enabled"],
-                    "role": camera["role"],
-                    "ptz_enabled": camera["ptz_enabled"],
-                }
-                for camera in mapping["cameras"]
-            ],
-            "slots": [
-                {
-                    "id": slot["id"],
-                    "row": slot["row"],
-                    "column": slot["column"],
-                    "tag_id": slot["tag_id"],
-                    "enabled": slot["enabled"],
-                    "views": [
-                        {"camera_id": view["camera_id"]}
-                        for view in slot["views"]
-                    ],
-                }
-                for slot in mapping["slots"]
-            ],
-        }
+        return project_operator_config(mapping)
 
     def status(self, *, include_diagnostics: bool = False) -> dict[str, Any]:
         """Build a role-appropriate operational snapshot for WebUI clients."""
@@ -549,94 +515,10 @@ class WebUiApplication:
         *,
         include_diagnostics: bool,
     ) -> dict[str, Any]:
-        """Allow-list an operator snapshot while preserving the admin payload."""
-        if include_diagnostics:
-            return status
-
-        safe_cameras: list[dict[str, Any]] = []
-        camera_keys = (
-            "id",
-            "label",
-            "zone",
-            "enabled",
-            "role",
-            "recognition_enabled",
-            "draw_detections",
-            "state",
-            "error",
-            "fps",
-            "source_width",
-            "source_height",
-            "source_resolution",
-            "last_frame_at",
-            "last_processed_frame_at",
-            "reconnect_count",
-            "capture_thread_alive",
-            "processing_thread_alive",
-            "geometry_status",
-            "geometry_alert_slots",
-            "has_frame",
+        """Allow-list operator status while preserving the legacy static API."""
+        return project_public_status(
+            status, include_diagnostics=include_diagnostics
         )
-        overlay_detection_keys = (
-            "id",
-            "corners_px",
-            "edge_px",
-            "hamming",
-            "visible",
-            "tag_visibility_percent",
-            "confidence_percent",
-        )
-        for camera in status.get("cameras", []):
-            safe_camera = {
-                key: camera[key]
-                for key in camera_keys
-                if key in camera
-            }
-            overlay = camera.get("overlay")
-            if isinstance(overlay, dict):
-                safe_detections = []
-                for detection in overlay.get("detections", []):
-                    if not isinstance(detection, dict):
-                        continue
-                    safe_detection = {
-                        key: detection[key]
-                        for key in overlay_detection_keys
-                        if key in detection
-                    }
-                    geometry = detection.get("geometry")
-                    if isinstance(geometry, dict):
-                        safe_detection["geometry"] = {
-                            key: geometry[key]
-                            for key in ("status", "current_corners")
-                            if key in geometry
-                        }
-                    safe_detections.append(safe_detection)
-                safe_camera["overlay"] = {
-                    "frame_width": overlay.get("frame_width"),
-                    "frame_height": overlay.get("frame_height"),
-                    "detections": safe_detections,
-                }
-            safe_cameras.append(safe_camera)
-
-        warehouse = status.get("warehouse", {})
-        safe_warehouse = {
-            key: warehouse[key]
-            for key in (
-                "generated_at",
-                "rows",
-                "columns",
-                "matrix",
-                "state_age_s",
-                "view_health",
-                "summary",
-            )
-            if key in warehouse
-        }
-        return {
-            "version": status.get("version"),
-            "cameras": safe_cameras,
-            "warehouse": safe_warehouse,
-        }
 
     def subscribe_status_events(self) -> queue.Queue[dict[str, Any]]:
         """Subscribe to real-time WebUI status push notifications."""
