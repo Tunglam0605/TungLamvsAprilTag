@@ -225,3 +225,19 @@ for additional JS checks.
   configured port. This is a diagnostic snapshot, **not a PTZ move acceptance**.
 - Production services remained untouched: port 8080 HTTP 200, port 8081 HTTP
   302 (login redirect), both systemd units active at last observation.
+
+## Stage 6 — self-healing demand-driven color preview (2026-10-24)
+
+- Dedicated live-color preview capture now uses bounded exponential retries
+  (1, 2, 4, 8, then max 16 seconds) after successive errors instead of fixed
+  one-second retries. First successful frame or disappearance of viewers resets
+  the backoff.
+- Identical camera failure warnings are throttled to once per 60 seconds
+  while the preview remains unavailable, reducing log growth during 24/7 use.
+- The wait is interruptible through the existing client-change/shutdown wake
+  event. Source construction failures are now caught by the same retry policy,
+  rather than terminating the preview supervisor thread permanently.
+- New tests cover delay cap, log throttling and recovery from source factory
+  failure; original demand-only capture test remains unchanged.
+- This is development-only; log reduction for the deployed camera-xuong-5 will
+  take effect **only after qualified release cutover**, not immediately.
