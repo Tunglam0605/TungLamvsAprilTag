@@ -147,9 +147,24 @@ Stage 2 (development branch only, behavior-preserving extraction):
 - The full test suite reports **669 passed, 6 skipped**; full Python-source
   Ruff check and `git diff --check` passed before committing this stage.
 
+Stage 3A (development branch only, capture/processing policy isolation):
+- `camera/capture_policy.py` owns liveness-vs-recognition source options and
+  the non-queued FPS publication gate. Each source connection owns a fresh
+  `CaptureOutputPacer` so reconnect never inherits the old frame deadline.
+- `camera/processing_rate.py` owns the per-processing-loop FPS rate window,
+  retaining the existing one-second samples and EWMA coefficient.
+- Shared/external preview selection continues to be owned by CameraWorker;
+  duplicated color-preview constructor paths for Live and grayscale Warehouse
+  cameras were collapsed without adding any RTSP connections.
+- New focused tests cover Live grayscale source settings, Warehouse BGR/gray
+  settings, jitter/early skips, backend-capped sources, reconnect pacing,
+  and independent processing rate windows. Legacy capture/supervision/
+  preview tests remain mandatory quality gates.
+
 **Not yet accepted in production:** the planned five-camera performance
 baseline, physical PTZ stop/move validation, 25-slot state and consumer-side
 MQTT acceptance, 24-hour soak and coordinated failover/rollback exercise.
 No production service, live camera configuration, warehouse slot database or
-MQTT consumer was changed by these two refactor stages. JavaScript was not
-modified; Node.js is unavailable on the Vision PC shell for additional JS checks.
+MQTT consumer was changed by these three development refactor stages.
+JavaScript was not modified; Node.js is unavailable on the Vision PC shell
+for additional JS checks.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import math
 import threading
 import time
 from pathlib import Path
@@ -21,6 +20,10 @@ from tunglam_apriltag.camera.adaptive_performance import (
     PerformancePlan,
 )
 from tunglam_apriltag.camera.base import CameraSource
+from tunglam_apriltag.camera.capture_policy import (
+    CaptureOutputPacer,
+    build_capture_source_options,
+)
 from tunglam_apriltag.camera.config_persistence import (
     AUTOMATIC_RESOLUTION,
     CAMERA_DETECTOR_MODES,
@@ -77,6 +80,7 @@ from tunglam_apriltag.camera.preview import (
     normalize_preview_profile,
 )
 from tunglam_apriltag.camera.preview_capture import DemandColorPreviewCapture
+from tunglam_apriltag.camera.processing_rate import ProcessingFrameRateWindow
 from tunglam_apriltag.camera.reference_relocation import (
     ReferenceRelocation,
     scan_reference_relocations,
@@ -267,18 +271,7 @@ class CameraWorker(CameraPreviewMixin):
         self._recognition_pixel_format = transport_policy.pixel_format
         self._recognition_transport_reason = transport_policy.reason
         self._color_preview_capture: DemandColorPreviewCapture | None = None
-        if config.is_live_monitor:
-            self._use_external_color_preview()
-            self._color_preview_capture = DemandColorPreviewCapture(
-                config,
-                self._stop_event,
-                self._has_preview_clients,
-                self._external_preview_capture_options,
-                self._offer_external_color_frame,
-                read_timeout_s=self._read_timeout_s,
-                fps_limit=self._capture_fps_limit,
-            )
-        elif self._recognition_pixel_format == "gray8":
+        if config.is_live_monitor or self._recognition_pixel_format == "gray8":
             self._use_external_color_preview()
             self._color_preview_capture = DemandColorPreviewCapture(
                 config,
@@ -756,33 +749,24 @@ class CameraWorker(CameraPreviewMixin):
                 self._frame_health.reset()
                 connection_generation = self._begin_connection()
                 effective_capture_fps = self._health_capture_fps_limit
-                source_options: dict[str, Any] = {
-                    "width": self.config.width,
-                    "height": self.config.height,
-                    "fps": effective_capture_fps,
-                    "read_timeout_s": self._read_timeout_s,
-                    "prefer_native_resolution": self.config.resolution_mode == "auto",
-                }
-                if self.config.is_live_monitor:
-                    # Live cameras need only a tiny liveness stream here. Their
-                    # color preview is opened independently and only on demand.
-                    source_options["pixel_format"] = "gray8"
-                    source_options["maximum_width"] = 640
-                    source_options["prefer_cached_resolution"] = True
-                    source_options["low_latency_start"] = True
-                    source_options["thread_budget"] = 1
-                elif self._recognition_pixel_format != "bgr24":
-                    source_options["pixel_format"] = self._recognition_pixel_format
+                source_options = build_capture_source_options(
+                    self.config,
+                    capture_fps=effective_capture_fps,
+                    read_timeout_s=self._read_timeout_s,
+                    recognition_pixel_format=self._recognition_pixel_format,
+                )
                 camera = make_camera_source(self.config.source, **source_options)
                 self._camera = camera
                 failure: Exception | None = None
                 try:
                     with camera:
                         self._record_decode_backend(camera)
-                        output_fps_capped = bool(getattr(camera, "output_fps_capped", False))
-                        frame_interval_s = 1.0 / effective_capture_fps
-                        early_tolerance_s = min(frame_interval_s * 0.1, 0.01)
-                        next_publish_at: float | None = None
+                        output_pacer = CaptureOutputPacer(
+                            fps_limit=effective_capture_fps,
+                            output_fps_capped=bool(
+                                getattr(camera, "output_fps_capped", False)
+                            ),
+                        )
                         for frame, captured_at_s in camera:
                             if self._stop_event.is_set():
                                 break
@@ -791,28 +775,9 @@ class CameraWorker(CameraPreviewMixin):
                             self._record_decode_backend(camera)
                             capture_tick = time.perf_counter()
                             self._record_capture_performance(frame, capture_tick)
-                            if not output_fps_capped:
-                                if next_publish_at is None:
-                                    next_publish_at = capture_tick + frame_interval_s
-                                else:
-                                    earliest_publish_at = next_publish_at - early_tolerance_s
-                                    if capture_tick < earliest_publish_at and not math.isclose(
-                                        capture_tick,
-                                        earliest_publish_at,
-                                        rel_tol=0.0,
-                                        abs_tol=1e-9,
-                                    ):
-                                        self._record_skipped_frames(1)
-                                        continue
-                                    if capture_tick < next_publish_at:
-                                        next_publish_at += frame_interval_s
-                                    else:
-                                        elapsed_intervals = int(
-                                            (capture_tick - next_publish_at) / frame_interval_s
-                                        )
-                                        next_publish_at += (
-                                            elapsed_intervals + 1
-                                        ) * frame_interval_s
+                            if not output_pacer.should_publish(capture_tick):
+                                self._record_skipped_frames(1)
+                                continue
                             sequence += 1
                             received_at = time.time()
                             with self._generation_lock:
@@ -872,9 +837,10 @@ class CameraWorker(CameraPreviewMixin):
 
     def _process_frames(self) -> None:
         """Detect on newest frames only; deliberately skip backlog to bound latency."""
-        frame_count = 0
-        window_started = time.monotonic()
-        measured_fps = 0.0
+        frame_rate = ProcessingFrameRateWindow(
+            started_at=time.monotonic(),
+            smoothing_alpha=_PERFORMANCE_EWMA_ALPHA,
+        )
         last_sequence = 0
         detector_settings = self._detector_configuration()
         detector: object | None = None
@@ -921,18 +887,7 @@ class CameraWorker(CameraPreviewMixin):
                 now = time.monotonic()
                 self._record_skipped_frames(skipped_frames)
 
-                frame_count += 1
-                elapsed = now - window_started
-                current_fps = frame_count / elapsed if elapsed > 0.0 else 0.0
-                if elapsed >= 1.0:
-                    measured_fps = (
-                        current_fps
-                        if measured_fps <= 0.0
-                        else self._ewma(measured_fps, current_fps)
-                    )
-                    frame_count = 0
-                    window_started = now
-                fps = measured_fps if measured_fps > 0.0 else current_fps
+                fps = frame_rate.observe(now)
 
                 pipeline_started = time.perf_counter()
                 try:
