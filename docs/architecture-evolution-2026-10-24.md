@@ -241,3 +241,18 @@ for additional JS checks.
   failure; original demand-only capture test remains unchanged.
 - This is development-only; log reduction for the deployed camera-xuong-5 will
   take effect **only after qualified release cutover**, not immediately.
+
+## Stage 7A — bounded Live MJPEG admissions (2026-10-24)
+
+- New `web.preview_stream_limit.PreviewStreamLimiter` provides camera-scoped,
+  thread-safe lease accounting. Live MJPEG permits four parallel viewers per
+  camera; a fifth receives HTTP 429 without adding a preview subscription.
+- All paths return the admission slot, including failed stream registration,
+  connection errors and normal closure. Camera A's limit does not block B.
+- Service-side preview demand accounting and Warehouse recognition/MQTT are
+  unchanged. HTTP admission is distinct from RTSP source ownership; this
+  prevents unbounded MJPEG client fan-out without adding camera decode streams.
+- RED/GREEN tests include 20 parallel admissions and a real HTTP handler with
+  four blocked registrations plus a rejected fifth request.
+- Warehouse HTTP streaming still needs its own bounded admission review; this
+  limit currently covers only Live's isolated :8080 handler.

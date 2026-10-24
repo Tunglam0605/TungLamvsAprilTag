@@ -177,3 +177,49 @@ def test_ptz_move_and_stop_route_through_authenticated_live_service():
         ("move", "camera-xuong-3", 0.2, -0.3, 0),
         ("stop", "camera-xuong-3"),
     ]
+
+
+def test_live_stream_admission_limits_concurrent_clients_per_camera():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+    import time
+
+    class SlowRegistrationService(FakeLiveService):
+        def __init__(self):
+            super().__init__()
+            self._lock = Lock()
+            self.entered = 0
+            self.gate = Event()
+
+        def add_preview_client(self, camera_id, delta, profile):
+            if delta > 0:
+                with self._lock:
+                    self.entered += 1
+                self.gate.wait(2.5)
+                return False
+            return True
+
+    service = SlowRegistrationService()
+    with live_server(service) as port:
+        status, headers, _ = request(port, "POST", "/api/auth/login", {"token": "test-operator-code"})
+        assert status == 200
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            jobs = [
+                pool.submit(request, port, "GET", "/api/cameras/camera-xuong-3/stream.mjpg", cookie=cookie)
+                for _ in range(4)
+            ]
+            deadline = time.monotonic() + 1.5
+            while service.entered < 4 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert service.entered == 4
+            overflow = pool.submit(
+                request, port, "GET", "/api/cameras/camera-xuong-3/stream.mjpg", cookie=cookie,
+            )
+            try:
+                result = overflow.result(timeout=0.8)
+                assert result[0] == 429
+            finally:
+                service.gate.set()
+            assert all(job.result(timeout=3)[0] == 404 for job in jobs)
+    assert service.entered == 4

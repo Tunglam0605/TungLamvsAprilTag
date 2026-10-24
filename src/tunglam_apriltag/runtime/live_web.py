@@ -14,9 +14,11 @@ from urllib.parse import unquote, urlparse
 from tunglam_apriltag.runtime.live_monitor import LiveMonitorService
 from tunglam_apriltag.runtime.live_page import LIVE_PAGE
 from tunglam_apriltag.web.assets import WEB_ASSETS_DIR
+from tunglam_apriltag.web.preview_stream_limit import PreviewStreamLimiter
 from tunglam_apriltag.web.security import SessionStore
 
 LOGGER = logging.getLogger(__name__)
+MAX_STREAM_CLIENTS_PER_CAMERA = 4
 _DISCONNECTED = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, TimeoutError)
 
 # Live may load only the shared viewer dependencies, never the whole Warehouse application.
@@ -60,6 +62,7 @@ def make_live_handler(
     admins = SessionStore(
         admin_token, session_seconds, cookie_name="live_monitor_admin_session", sliding=False
     )
+    preview_limiter = PreviewStreamLimiter(MAX_STREAM_CLIENTS_PER_CAMERA)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "TungLamLiveMonitor/1"
@@ -164,7 +167,18 @@ def make_live_handler(
             return self._json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def _stream(self, camera_id: str) -> None:
-            if not service.add_preview_client(camera_id, 1, "high"):
+            if not preview_limiter.acquire(camera_id):
+                return self._json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {"error": "Too many concurrent viewers for this camera"},
+                )
+            try:
+                accepted = service.add_preview_client(camera_id, 1, "high")
+            except Exception:
+                preview_limiter.release(camera_id)
+                raise
+            if not accepted:
+                preview_limiter.release(camera_id)
                 return self._json(HTTPStatus.NOT_FOUND, {"error": "Stream unavailable"})
             try:
                 self.connection.settimeout(5)
@@ -204,7 +218,10 @@ def make_live_handler(
             except _DISCONNECTED:
                 return
             finally:
-                service.add_preview_client(camera_id, -1, "high")
+                try:
+                    service.add_preview_client(camera_id, -1, "high")
+                finally:
+                    preview_limiter.release(camera_id)
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
