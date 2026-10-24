@@ -142,6 +142,7 @@ class CameraConfig:
     detector_mode: str = "apriltag"
     bit_match_visible_threshold: float = 0.5
     bit_match_minimum_matched_bits: int = 18
+    bit_match_adaptive_mode: str = "assist"
     draw_detections: bool = False
     debug_enabled: bool = False
 

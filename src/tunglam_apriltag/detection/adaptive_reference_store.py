@@ -6,13 +6,17 @@ import base64
 import dataclasses
 import hashlib
 import json
+import logging
 import math
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from tunglam_apriltag.detection.partial_tag_matcher import AdaptiveEmptyReferenceSnapshot
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -50,10 +54,24 @@ class AdaptiveReferenceStore:
 
     _SCHEMA_VERSION = 3
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, background_writes: bool = False) -> None:
         self.path = Path(path)
         self._lock = threading.RLock()
         self._references = self._read()
+        self._condition = threading.Condition(self._lock)
+        self._background_writes = background_writes
+        self._generation = 0
+        self._persisted_generation = 0
+        self._write_error: Exception | None = None
+        self._closed = False
+        self._writer: threading.Thread | None = None
+        if background_writes:
+            self._writer = threading.Thread(
+                target=self._background_write_loop,
+                name="warehouse-adaptive-reference-writer",
+                daemon=True,
+            )
+            self._writer.start()
 
     def load(self, key: AdaptiveReferenceKey) -> AdaptiveEmptyReferenceSnapshot | None:
         with self._lock:
@@ -133,11 +151,69 @@ class AdaptiveReferenceStore:
                 ],
             },
         }
-        with self._lock:
+        with self._condition:
+            if self._closed:
+                raise RuntimeError("adaptive reference store is closed")
+            # Cache IO failures must not turn healthy camera frames into faults.
             if self._references.get(key.identifier()) == record:
                 return
             self._references[key.identifier()] = record
-            self._write_locked()
+            self._generation += 1
+            if self._background_writes:
+                self._condition.notify_all()
+            else:
+                self._write_locked()
+
+    def _background_write_loop(self) -> None:
+        """Coalesce pending updates; never hold the camera's store lock during fsync."""
+        while True:
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: self._generation > self._persisted_generation or self._closed
+                )
+                if self._generation <= self._persisted_generation:
+                    return
+                generation = self._generation
+                references = dict(self._references)
+            try:
+                self._write_snapshot(references)
+            except Exception as exc:
+                LOGGER.error("Adaptive reference cache write failed: %s", exc)
+                with self._condition:
+                    self._write_error = exc
+                    self._condition.notify_all()
+                return
+            with self._condition:
+                self._persisted_generation = generation
+                self._condition.notify_all()
+
+    def flush(self, *, timeout_s: float = 30.0) -> None:
+        """Wait for snapshots accepted before this call, or report disk failure."""
+        if self._writer is None:
+            return
+        deadline = time.monotonic() + timeout_s
+        with self._condition:
+            target = self._generation
+            while self._persisted_generation < target and self._write_error is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("adaptive reference flush exceeded deadline")
+                self._condition.wait(timeout=remaining)
+            if self._write_error is not None:
+                raise RuntimeError("adaptive reference persistence failed") from self._write_error
+
+    def close(self) -> None:
+        """Reject new samples and persist all accepted ones on orderly shutdown."""
+        with self._condition:
+            self._closed = True
+            self._condition.notify_all()
+        try:
+            self.flush()
+        finally:
+            if self._writer is not None:
+                self._writer.join(timeout=5.0)
+                if self._writer.is_alive():
+                    raise TimeoutError("adaptive reference writer did not stop")
 
     def _read(self) -> dict[str, dict[str, Any]]:
         try:
@@ -220,9 +296,14 @@ class AdaptiveReferenceStore:
             return None
 
     def _write_locked(self) -> None:
+        """Legacy synchronous path; caller holds the store lock."""
+        self._write_snapshot(self._references)
+
+    def _write_snapshot(self, references: dict[str, dict[str, Any]]) -> None:
+        """Atomically write an immutable generation outside the producer lock."""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        payload = {"schema_version": self._SCHEMA_VERSION, "references": self._references}
+        payload = {"schema_version": self._SCHEMA_VERSION, "references": references}
         with open(temporary, "w", encoding="utf-8") as handle:
             os.chmod(temporary, 0o600)
             json.dump(payload, handle, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

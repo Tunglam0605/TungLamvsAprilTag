@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import json
 
+import pytest
+
 from tunglam_apriltag.detection.adaptive_reference_store import (
     AdaptiveReferenceKey,
     AdaptiveReferenceStore,
@@ -98,3 +100,72 @@ def test_schema_one_reference_remains_usable_but_has_no_visual_samples(tmp_path)
 
     assert store.load(key) == AdaptiveEmptyReferenceSnapshot((0.5, -0.5, 0.5, -0.5), 5)
     assert store.inspection_rows()[0]["thumbnail_count"] == 0
+
+
+def test_background_cache_save_does_not_wait_for_slow_disk_and_close_flushes_latest(
+    tmp_path, monkeypatch,
+) -> None:
+    import threading
+    import time
+
+    path = tmp_path / "async-cache.json"
+    store = AdaptiveReferenceStore(path, background_writes=True)
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = store._write_snapshot
+
+    def slow_write(references):
+        entered.set()
+        if not release.wait(timeout=5.0):
+            raise OSError("simulated disk timeout")
+        return real_write(references)
+
+    monkeypatch.setattr(store, "_write_snapshot", slow_write)
+    key = _key()
+    first = AdaptiveEmptyReferenceSnapshot((0.5, -0.5, 0.5, -0.5), 5)
+    latest = AdaptiveEmptyReferenceSnapshot((0.6, -0.4, 0.6, -0.4), 7)
+    try:
+        store.save(key, first)
+        assert entered.wait(timeout=2.0)
+        started = time.perf_counter()
+        store.save(key, latest)
+        assert time.perf_counter() - started < 0.5
+    finally:
+        release.set()
+        store.close()
+
+    assert AdaptiveReferenceStore(path).load(key) == latest
+
+
+def test_background_cache_write_error_is_reported_on_close(tmp_path, monkeypatch) -> None:
+    store = AdaptiveReferenceStore(tmp_path / "broken.json", background_writes=True)
+
+    def fail_write(_references):
+        raise OSError("device unavailable")
+
+    monkeypatch.setattr(store, "_write_snapshot", fail_write)
+    store.save(_key(), AdaptiveEmptyReferenceSnapshot((0.5, -0.5, 0.5, -0.5), 5))
+
+    with pytest.raises(RuntimeError, match="adaptive reference"):
+        store.close()
+
+
+def test_persistence_failure_does_not_stop_live_recognition_callbacks(
+    tmp_path, monkeypatch,
+) -> None:
+    store = AdaptiveReferenceStore(tmp_path / "broken-live.json", background_writes=True)
+    key = _key()
+
+    def fail_write(_references):
+        raise OSError("simulated disk outage")
+
+    monkeypatch.setattr(store, "_write_snapshot", fail_write)
+    store.save(key, AdaptiveEmptyReferenceSnapshot((0.5, -0.5, 0.5, -0.5), 5))
+    store._writer.join(timeout=2.0)
+    assert not store._writer.is_alive()
+
+    # The cache is ancillary to recognizing the frame; a failed disk must not
+    # turn healthy cameras into processing faults. Shutdown still reports it.
+    store.save(key, AdaptiveEmptyReferenceSnapshot((0.6, -0.4, 0.6, -0.4), 6))
+    with pytest.raises(RuntimeError, match="adaptive reference"):
+        store.close()

@@ -183,7 +183,7 @@ export class CameraDetail {
       tag_ids: [],
       discovery_mode: false,
       detector_mode: "apriltag",
-      bit_match_visible_threshold: 0.5,
+      bit_match_adaptive_mode: "assist",
       bit_match_minimum_matched_bits: 18,
       draw_detections: false,
       debug_enabled: false,
@@ -1211,9 +1211,8 @@ export class CameraDetail {
         document.getElementById("cameraMinimumTagEdge").value,
       ),
       detector_mode: document.getElementById("cameraDetectorMode").value,
-      // Retain the legacy score threshold in persisted configurations. Runtime
-      // presence is decided only by the explicit minimum matched-bit count.
-      bit_match_visible_threshold: previous?.bit_match_visible_threshold ?? 0.5,
+      // Preserve the per-camera adaptive policy when editing unrelated fields.
+      bit_match_adaptive_mode: previous?.bit_match_adaptive_mode ?? "assist",
       bit_match_minimum_matched_bits: Number(
         document.getElementById("cameraBitMatchMinimumBits").value,
       ),

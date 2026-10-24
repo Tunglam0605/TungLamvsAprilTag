@@ -145,6 +145,7 @@ def _bit_match_history_diagnostics(evidence: SlotVisibilityEvidence) -> dict[str
         "sharpness_percent": round(result.sharpness_quality * 100.0, 1),
         "matcher_latency_ms": round(result.matcher_latency_ms, 3),
         "visibility_source": result.visibility_source,
+        "adaptive_shadow_match": result.adaptive_shadow_match,
         "adaptive_reference_ready": result.adaptive_reference_ready,
         "adaptive_reference_samples": result.adaptive_reference_samples,
         "empty_reference_similarity_percent": (

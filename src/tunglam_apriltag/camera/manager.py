@@ -1197,7 +1197,6 @@ class CameraWorker(CameraPreviewMixin):
         )
         preview_requested = self._has_preview_clients()
         summaries = tuple(_bit_match_summary(item) for item in evidence)
-        debug = tuple(_bit_match_debug_summary(item, frame.shape) for item in evidence)
         with self._generation_lock:
             if connection_generation != self._connection_generation:
                 return None
@@ -1226,6 +1225,7 @@ class CameraWorker(CameraPreviewMixin):
             if snapshot is None:
                 return None
             if preview_requested:
+                debug = tuple(_bit_match_debug_summary(item, frame.shape) for item in evidence)
                 self._queue_preview_for_generation(
                     connection_generation,
                     frame,
@@ -1498,8 +1498,8 @@ def _bit_match_targets(
                 pattern,
                 view.reference_corners,
                 normalized_roi=(view.roi_x, view.roi_y, view.roi_width, view.roi_height),
-                visible_threshold=camera.bit_match_visible_threshold,
                 minimum_matched_bits=camera.bit_match_minimum_matched_bits,
+                adaptive_empty_mode=camera.bit_match_adaptive_mode,
                 adaptive_empty_ready_callback=(
                     (lambda snapshot, key=key: adaptive_reference_store.save(key, snapshot))
                     if adaptive_reference_store is not None
@@ -1587,7 +1587,7 @@ class CameraMonitorManager:
         self._health_transition_callback = health_transition_callback
         self._visibility_cycle_callback = visibility_cycle_callback
         self._adaptive_reference_store = (
-            AdaptiveReferenceStore(adaptive_reference_path)
+            AdaptiveReferenceStore(adaptive_reference_path, background_writes=True)
             if adaptive_reference_path is not None
             else None
         )
@@ -1762,6 +1762,8 @@ class CameraMonitorManager:
             worker.stop()
         for worker in workers:
             worker.join()
+        if self._adaptive_reference_store is not None:
+            self._adaptive_reference_store.close()
 
     def status(self) -> list[dict[str, Any]]:
         """Collect immutable worker evidence and project the public status contract."""

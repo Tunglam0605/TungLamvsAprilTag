@@ -60,6 +60,7 @@ class TagVisibilityResult:
     adaptive_reference_samples: int = 0
     empty_reference_similarity: float | None = None
     visibility_source: str = "bit_match"
+    adaptive_shadow_match: bool = False
 
     @property
     def tag_visibility_percent(self) -> float:
@@ -110,6 +111,7 @@ class PartialTagMatcher:
         ambiguous_fraction: float = 0.14,
         match_exponent: float = 3.0,
         adaptive_empty_enabled: bool = True,
+        adaptive_empty_mode: str = "assist",
         adaptive_empty_min_samples: int = 5,
         adaptive_empty_similarity_threshold: float = 0.96,
         adaptive_empty_ready_callback: Callable[[AdaptiveEmptyReferenceSnapshot], None]
@@ -141,6 +143,8 @@ class PartialTagMatcher:
             raise ValueError("central_sample_ratio must be in [0.1, 0.9]")
         if match_exponent < 1.0:
             raise ValueError("match_exponent must be at least 1")
+        if adaptive_empty_mode not in {"assist", "shadow"}:
+            raise ValueError("adaptive_empty_mode must be 'assist' or 'shadow'")
         if adaptive_empty_min_samples < 1:
             raise ValueError("adaptive_empty_min_samples must be at least 1")
         if not 0.0 <= adaptive_empty_similarity_threshold <= 1.0:
@@ -155,6 +159,7 @@ class PartialTagMatcher:
         self.ambiguous_fraction = ambiguous_fraction
         self.match_exponent = match_exponent
         self.adaptive_empty_enabled = adaptive_empty_enabled
+        self.adaptive_empty_mode = adaptive_empty_mode
         self.adaptive_empty_min_samples = adaptive_empty_min_samples
         self.adaptive_empty_similarity_threshold = adaptive_empty_similarity_threshold
         self._adaptive_empty_ready_callback = adaptive_empty_ready_callback
@@ -300,7 +305,9 @@ class PartialTagMatcher:
         )
         empty_similarity = self._empty_reference_similarity(evaluation.medians)
         adaptive_visible = self._adaptive_empty_visible(empty_similarity)
-        currently_visible = bit_visible or adaptive_visible
+        currently_visible = bit_visible or (
+            adaptive_visible and self.adaptive_empty_mode == "assist"
+        )
         # A translation can still leave 18 valid bits while the sampling grid
         # is visibly displaced. Recheck degraded-but-visible evidence at a low
         # duty cycle so the overlay follows slow drift without taxing every
@@ -369,17 +376,18 @@ class PartialTagMatcher:
         empty_similarity = self._empty_reference_similarity(evaluation.medians)
         adaptive_visible = self._adaptive_empty_visible(empty_similarity)
         self._learn_empty_reference(evaluation)
-        visible = bit_visible or adaptive_visible
+        adaptive_authorized = adaptive_visible and self.adaptive_empty_mode == "assist"
+        visible = bit_visible or adaptive_authorized
         visibility_source = (
             "bit_match"
             if bit_visible
             else "adaptive_empty_reference"
-            if adaptive_visible
+            if adaptive_authorized
             else "missing"
         )
         visibility_score = (
             max(evaluation.visibility_score, empty_similarity or 0.0)
-            if adaptive_visible
+            if adaptive_authorized
             else evaluation.visibility_score
         )
         latency_ms = (time.perf_counter() - started) * 1000.0
@@ -417,6 +425,9 @@ class PartialTagMatcher:
             adaptive_reference_samples=self._adaptive_empty_samples,
             empty_reference_similarity=empty_similarity,
             visibility_source=visibility_source,
+            adaptive_shadow_match=(
+                self.adaptive_empty_mode == "shadow" and adaptive_visible and not bit_visible
+            ),
         )
 
     def _evaluate_offset(

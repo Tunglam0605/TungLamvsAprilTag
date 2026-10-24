@@ -111,3 +111,75 @@ def test_worker_factory_applies_uniform_supervision_policy(
     assert options["initial_reconnect_count"] == 4
     assert options["effective_detector_threads"] == 2
     assert options["bit_match_targets"] == ()
+
+
+@pytest.mark.parametrize("preview_requested", [False, True])
+def test_bit_match_debug_projection_only_runs_with_preview_clients(
+    monkeypatch: pytest.MonkeyPatch, preview_requested: bool,
+) -> None:
+    """Preview-only summaries must never burden an unattended 25-slot loop."""
+    import threading
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    calls: list[object] = []
+    queued: list[object] = []
+    expected_snapshot = object()
+
+    class Matcher:
+        normalized_corners = ((0.0, 0.0),) * 4
+
+        def match(self, frame, *, grayscale=None):
+            return SimpleNamespace(alignment_searched=False)
+
+    fake_worker = SimpleNamespace(
+        config=_camera(),
+        _verify_bit_match_geometry=lambda *args: None,
+        _bit_match_targets=(
+            SimpleNamespace(
+                slot_id="R01C01",
+                tag_id=4,
+                matcher=Matcher(),
+                geometry_guard=None,
+                reference_status="ACTIVE",
+            ),
+        ),
+        _record_bit_match_latencies=lambda *args: None,
+        _has_preview_clients=lambda: preview_requested,
+        _generation_lock=threading.RLock(),
+        _connection_generation=1,
+        _visibility_cycle_callback=None,
+        _update_snapshot_for_generation=lambda *args, **kwargs: expected_snapshot,
+        _frame_health=SimpleNamespace(last_content_change_at=None),
+        _queue_preview_for_generation=lambda *args: queued.append(args),
+    )
+    monkeypatch.setattr(monitoring, "_bit_match_summary", lambda evidence: {"id": "R01C01"})
+
+    def debug_summary(evidence, shape):
+        calls.append((evidence, shape))
+        return {"debug": "R01C01"}
+
+    monkeypatch.setattr(monitoring, "_bit_match_debug_summary", debug_summary)
+    result = monitoring.CameraWorker._process_bit_match_frame(
+        fake_worker, None, np.zeros((20, 20), dtype=np.uint8),
+        123.0, 124.0, 1, 15.0, 125.0, 1,
+    )
+
+    assert result is expected_snapshot
+    assert len(calls) == (1 if preview_requested else 0)
+    assert len(queued) == (1 if preview_requested else 0)
+
+
+def test_manager_uses_background_adaptive_reference_writer_and_joins_on_close(tmp_path) -> None:
+    manager = monitoring.CameraMonitorManager(
+        monitoring.MonitoringConfig(cameras=()),
+        adaptive_reference_path=tmp_path / "adaptive-references.json",
+    )
+    writer = manager._adaptive_reference_store._writer
+    try:
+        assert writer is not None
+        assert writer.is_alive()
+    finally:
+        manager.close()
+    assert not writer.is_alive()

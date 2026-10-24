@@ -663,3 +663,36 @@ def test_occluded_tag_recovering_is_detected_immediately_without_search_delay() 
     assert recovered.visible
     assert recovered.matched_bits >= 18
 
+
+
+def test_adaptive_shadow_keeps_learning_but_never_vetoes_bit_match_safety() -> None:
+    """A plausible learned pattern is diagnostic only until operator acceptance."""
+    frame, original, _ = _clean_fixture()
+    matcher = PartialTagMatcher(
+        original.pattern,
+        tuple(tuple(point) for point in original.normalized_corners),
+        minimum_matched_bits=28,
+        adaptive_empty_mode="shadow",
+    )
+    for _ in range(5):
+        assert matcher.match(frame).visible
+    low_contrast = cv2.convertScaleAbs(frame, alpha=0.05, beta=120)
+    result = matcher.match(low_contrast)
+
+    assert result.adaptive_reference_ready
+    assert result.matched_bits < result.required_matched_bits
+    assert result.empty_reference_similarity is not None
+    assert result.empty_reference_similarity >= 0.96
+    assert result.adaptive_shadow_match is True
+    assert result.visible is False
+    assert result.visibility_source == "missing"
+
+
+def test_adaptive_mode_rejects_unknown_policy() -> None:
+    frame, original, _ = _clean_fixture()
+    with pytest.raises(ValueError, match="adaptive_empty_mode"):
+        PartialTagMatcher(
+            original.pattern,
+            tuple(tuple(point) for point in original.normalized_corners),
+            adaptive_empty_mode="unsafe",
+        )

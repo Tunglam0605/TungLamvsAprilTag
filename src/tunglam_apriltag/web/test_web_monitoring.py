@@ -100,7 +100,7 @@ def test_bit_match_reference_config_round_trips_without_changing_old_defaults(
     restored = load_monitoring_config(path)
 
     assert restored.cameras[0].detector_mode == "bit_match"
-    assert restored.cameras[0].bit_match_visible_threshold == pytest.approx(0.57)
+    assert restored.cameras[0].bit_match_visible_threshold == pytest.approx(0.5)
     assert restored.cameras[0].bit_match_minimum_matched_bits == 18
     assert restored.cameras[0].draw_detections is True
     assert restored.cameras[0].debug_enabled is True

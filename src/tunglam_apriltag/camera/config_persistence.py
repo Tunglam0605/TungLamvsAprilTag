@@ -460,8 +460,8 @@ def monitoring_config_to_mapping(config: MonitoringConfig) -> dict[str, Any]:
                 "detector_max_width": camera.detector_max_width,
                 "minimum_working_tag_edge_px": camera.minimum_working_tag_edge_px,
                 "detector_mode": camera.detector_mode,
-                "bit_match_visible_threshold": camera.bit_match_visible_threshold,
                 "bit_match_minimum_matched_bits": camera.bit_match_minimum_matched_bits,
+                "bit_match_adaptive_mode": camera.bit_match_adaptive_mode,
                 "draw_detections": camera.draw_detections,
                 "debug_enabled": camera.debug_enabled,
                 "roi": {
@@ -669,6 +669,13 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         minimum=1,
         maximum=64,
     )
+    bit_match_adaptive_mode = _string(
+        value.get("bit_match_adaptive_mode", "assist"),
+        "camera.bit_match_adaptive_mode",
+        max_length=16,
+    )
+    if bit_match_adaptive_mode not in {"assist", "shadow"}:
+        raise ValueError("camera.bit_match_adaptive_mode must be 'assist' or 'shadow'")
     detector_initial_width = _integer(
         value.get(
             "detector_initial_width",
@@ -764,6 +771,7 @@ def _camera_from_mapping(value: Any) -> CameraConfig:
         detector_mode=detector_mode,
         bit_match_visible_threshold=bit_match_visible_threshold,
         bit_match_minimum_matched_bits=bit_match_minimum_matched_bits,
+        bit_match_adaptive_mode=bit_match_adaptive_mode,
         draw_detections=_boolean(
             value.get("draw_detections", False),
             "camera.draw_detections",
@@ -1130,9 +1138,9 @@ def _toml_text(config: MonitoringConfig) -> str:
                 f"detector_max_width = {camera.detector_max_width}",
                 f"minimum_working_tag_edge_px = {camera.minimum_working_tag_edge_px}",
                 f"detector_mode = {_toml_string(camera.detector_mode)}",
-                f"bit_match_visible_threshold = {camera.bit_match_visible_threshold}",
                 "bit_match_minimum_matched_bits = "
                 f"{camera.bit_match_minimum_matched_bits}",
+                f"bit_match_adaptive_mode = {_toml_string(camera.bit_match_adaptive_mode)}",
                 f"draw_detections = {'true' if camera.draw_detections else 'false'}",
                 f"debug_enabled = {'true' if camera.debug_enabled else 'false'}",
                 f"roi_x = {camera.roi_x}",
