@@ -233,6 +233,8 @@ class OutputPublisher:
         self._last_error_topic: str | None = None
         self._published_cycles = 0
         self._published_messages = 0
+        self._mqtt_retry_count = 0
+        self._last_mqtt_retry_at: float | None = None
         self._published_by_topic = {kind: 0 for kind in MQTT_PAYLOAD_KINDS}
         self._last_publish_by_topic: dict[str, float | None] = {
             kind: None for kind in MQTT_PAYLOAD_KINDS
@@ -307,6 +309,8 @@ class OutputPublisher:
                 "topics": topics,
                 "published_cycles": self._published_cycles,
                 "published_messages": self._published_messages,
+                "mqtt_retry_count": self._mqtt_retry_count,
+                "last_mqtt_retry_at": self._last_mqtt_retry_at,
                 "published_by_topic": dict(self._published_by_topic),
                 "last_publish_by_topic": dict(self._last_publish_by_topic),
                 "last_publish_at": self._last_publish_at,
@@ -410,9 +414,23 @@ class OutputPublisher:
     ) -> None:
         if not config.mqtt_host:
             raise ValueError("MQTT host is required")
-        if self._mqtt is None:
-            self._mqtt = _MqttConnection(config)
-        self._mqtt.publish(topic, payload, config.mqtt_qos, config.mqtt_retain)
+        # A broker can close an idle socket without a client-side notification.
+        # Recover from one transport failure per payload; never retry an
+        # application/protocol rejection. QoS 1 permits duplicate delivery if
+        # the original publish succeeded but its PUBACK was lost.
+        for attempt in range(2):
+            if self._mqtt is None:
+                self._mqtt = _MqttConnection(config)
+            try:
+                self._mqtt.publish(topic, payload, config.mqtt_qos, config.mqtt_retain)
+                return
+            except OSError:
+                self._close_mqtt()
+                if attempt:
+                    raise
+                with self._status_lock:
+                    self._mqtt_retry_count += 1
+                    self._last_mqtt_retry_at = time.time()
 
     def _close_mqtt(self) -> None:
         mqtt, self._mqtt = self._mqtt, None
