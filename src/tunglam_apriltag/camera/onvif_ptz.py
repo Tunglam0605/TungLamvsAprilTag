@@ -48,6 +48,7 @@ ACTION_GOTO_HOME = f"{PTZ_NS}/GotoHomePosition"
 DEFAULT_ONVIF_PORT = 80
 DEFAULT_TIMEOUT_S = 2.5
 CAPABILITY_CACHE_TTL_S = 30.0
+NEGATIVE_CAPABILITY_CACHE_TTL_S = 5.0
 
 
 class OnvifError(RuntimeError):
@@ -106,11 +107,16 @@ class OnvifPtzController:
         *,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         cache_ttl_s: float = CAPABILITY_CACHE_TTL_S,
+        negative_cache_ttl_s: float = NEGATIVE_CAPABILITY_CACHE_TTL_S,
     ) -> None:
         self._timeout_s = max(0.5, min(float(timeout_s), 10.0))
         self._cache_ttl_s = max(1.0, min(float(cache_ttl_s), 300.0))
+        self._negative_cache_ttl_s = max(1.0, min(float(negative_cache_ttl_s), 30.0))
         self._lock = threading.Lock()
         self._cache: dict[str, _CachedSession] = {}
+        # Camera-local single-flight locks prevent concurrent browser clients
+        # from overwhelming the same slow ONVIF service during discovery.
+        self._discovery_locks: dict[str, threading.Lock] = {}
 
     def capabilities(self, camera: CameraConfig, *, refresh: bool = False) -> PtzCapabilities:
         """Return fail-closed PTZ support for one live-monitor camera."""
@@ -121,39 +127,49 @@ class OnvifPtzController:
         if not camera.enabled:
             return PtzCapabilities(False, reason="camera_disabled")
 
-        now = time.monotonic()
         with self._lock:
-            cached = self._cache.get(camera.camera_id)
-            if (
-                not refresh
-                and cached is not None
-                and cached.expires_at > now
-                and cached.identity == (camera.source, camera.onvif_port)
-            ):
-                return cached.capabilities
+            discovery_lock = self._discovery_locks.setdefault(camera.camera_id, threading.Lock())
+        # Re-read the cache after acquiring the camera-local lock. Otherwise,
+        # N simultaneous viewers would all perform slow ONVIF discovery.
+        with discovery_lock:
+            now = time.monotonic()
+            with self._lock:
+                cached = self._cache.get(camera.camera_id)
+                if (
+                    not refresh
+                    and cached is not None
+                    and cached.expires_at > now
+                    and cached.identity == (camera.source, camera.onvif_port)
+                ):
+                    return cached.capabilities
 
-        try:
-            session = self._discover(camera)
-        except OnvifAuthenticationError:
-            caps = PtzCapabilities(False, reason="onvif_authentication_failed")
-            session = None
-        except OnvifUnavailableError:
-            caps = PtzCapabilities(False, reason="onvif_unavailable")
-            session = None
-        except OnvifError:
-            caps = PtzCapabilities(False, reason="onvif_error")
-            session = None
-        else:
-            caps = session.capabilities
+            try:
+                session = self._discover(camera)
+            except OnvifAuthenticationError:
+                caps = PtzCapabilities(False, reason="onvif_authentication_failed")
+                session = None
+            except OnvifUnavailableError:
+                caps = PtzCapabilities(False, reason="onvif_unavailable")
+                session = None
+            except OnvifError:
+                caps = PtzCapabilities(False, reason="onvif_error")
+                session = None
+            else:
+                caps = session.capabilities
 
-        with self._lock:
-            self._cache[camera.camera_id] = _CachedSession(
-                expires_at=now + self._cache_ttl_s,
-                identity=(camera.source, camera.onvif_port),
-                session=session,
-                capabilities=caps,
+            ttl = (
+                self._negative_cache_ttl_s
+                if caps.reason == "onvif_unavailable"
+                else self._cache_ttl_s
             )
-        return caps
+            with self._lock:
+                self._cache[camera.camera_id] = _CachedSession(
+                    expires_at=time.monotonic() + ttl,
+                    identity=(camera.source, camera.onvif_port),
+                    session=session,
+                    capabilities=caps,
+                )
+            return caps
 
     def move(
         self,

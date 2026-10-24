@@ -206,3 +206,22 @@ for additional JS checks.
   configuration have not been changed. Physical ONVIF PTZ, real 5-camera
   performance, 25-slot state, MQTT consumer and 24-hour soak acceptance remain
   release gates rather than assumed passes.
+
+## Stage 5 — bounded ONVIF discovery and transient failure recovery (2026-10-24)
+
+- ONVIF capability lookup now uses one discovery lock **per camera**: multiple
+  Live browser sessions coalesce cold-cache discovery for the same camera but
+  different cameras remain independent.
+- Transient `onvif_unavailable` is cached for five seconds instead of the
+  successful 30-second TTL; a temporarily slow or offline camera can recover
+  without retaining an old failure. Failed-authentication and other stable
+  failures retain the longer TTL to avoid credential retry storms.
+- Cache expiry starts when discovery finishes, not before multiple SOAP steps.
+- TDD covers transient recovery, same-camera concurrent discovery and
+  authentication backoff. Physical movement was **not** triggered.
+- Read-only ONVIF probe of the current Live config: camera-xuong-3 advertised
+  pan/tilt and zoom; camera-xuong-4 succeeded on one subsequent retry after an
+  earlier unavailable result; camera-xuong-5 could not reach ONVIF on its
+  configured port. This is a diagnostic snapshot, **not a PTZ move acceptance**.
+- Production services remained untouched: port 8080 HTTP 200, port 8081 HTTP
+  302 (login redirect), both systemd units active at last observation.
