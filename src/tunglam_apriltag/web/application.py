@@ -43,6 +43,11 @@ from tunglam_apriltag.warehouse.registry import SlotRegistry
 from tunglam_apriltag.warehouse.slot_observer import TagPresenceIndex
 from tunglam_apriltag.warehouse.state_engine import SlotStateEngine
 from tunglam_apriltag.web.event_recorder import EventRecorder, EventRecorderConfig
+from tunglam_apriltag.web.monitoring_projection import (
+    age_ms,
+    project_camera_health,
+    project_camera_metrics,
+)
 from tunglam_apriltag.web.operator_projection import (
     project_operator_config,
     project_public_status,
@@ -1292,25 +1297,7 @@ class WebUiApplication:
 
     def camera_health(self) -> list[dict[str, object]]:
         """Return the redacted health subset used by monitoring clients."""
-        return [
-            {
-                key: camera[key]
-                for key in (
-                    "id",
-                    "label",
-                    "zone",
-                    "state",
-                    "error",
-                    "last_frame_at",
-                    "last_processed_frame_at",
-                    "reconnect_count",
-                    "consecutive_processing_failures",
-                    "capture_thread_alive",
-                    "processing_thread_alive",
-                )
-            }
-            for camera in self.manager.status()
-        ]
+        return project_camera_health(self.manager.status())
 
     def metrics(self) -> dict[str, object]:
         """Return operational health without exposing camera connection details."""
@@ -1357,70 +1344,7 @@ class WebUiApplication:
             },
             "required_camera_ids": required_camera_ids,
             "event_recorder": event_recorder,
-            "cameras": [
-                {
-                    "id": camera["id"],
-                    "enabled": camera["enabled"],
-                    "state": camera["state"],
-                    "capture_fps": camera.get("capture_fps"),
-                    "processing_fps": camera.get("processing_fps", camera.get("fps")),
-                    "capture_fps_sample": camera.get("capture_fps_sample"),
-                    "processing_fps_sample": camera.get("processing_fps_sample"),
-                    "detector_latency_ms": camera.get("detector_latency_ms"),
-                    "pipeline_latency_ms": camera.get("pipeline_latency_ms"),
-                    "jpeg_latency_ms": camera.get("jpeg_latency_ms"),
-                    "geometry_verifier_latency_ms": camera.get(
-                        "geometry_verifier_latency_ms"
-                    ),
-                    "grayscale_latency_ms": camera.get("grayscale_latency_ms"),
-                    "bit_match_latency_ms": camera.get("bit_match_latency_ms"),
-                    "alignment_search_latency_ms": camera.get(
-                        "alignment_search_latency_ms"
-                    ),
-                    "captured_frames": camera.get("captured_frames", 0),
-                    "processed_frames": camera.get("processed_frames", 0),
-                    "skipped_frames": camera.get("skipped_frames", 0),
-                    "frame_bytes": camera.get("frame_bytes", 0),
-                    "recognition_pixel_format": camera.get(
-                        "recognition_pixel_format", "bgr24"
-                    ),
-                    "recognition_transport_reason": camera.get(
-                        "recognition_transport_reason"
-                    ),
-                    "recognition_transport_mib_s": camera.get(
-                        "recognition_transport_mib_s", 0.0
-                    ),
-                    "preview_clients": camera.get("preview_clients", 0),
-                    "configured_fps": camera.get("configured_fps"),
-                    "capture_fps_limit": camera.get("capture_fps_limit"),
-                    "performance_mode": camera.get("performance_mode"),
-                    "decode_backend": camera.get("decode_backend"),
-                    "decode_fallback_reason": camera.get("decode_fallback_reason"),
-                    "detector_backend": camera.get("detector_backend"),
-                    "effective_detector_threads": camera.get(
-                        "effective_detector_threads"
-                    ),
-                    "effective_detector_width": camera.get("effective_detector_width"),
-                    "effective_detector_height": camera.get("effective_detector_height"),
-                    "effective_quad_decimate": camera.get("effective_quad_decimate"),
-                    "detector_scale": camera.get("detector_scale"),
-                    "adaptive_state": camera.get("adaptive_state"),
-                    "adaptive_reason": camera.get("adaptive_reason"),
-                    "last_frame_at": camera["last_frame_at"],
-                    "last_processed_frame_at": camera["last_processed_frame_at"],
-                    "frame_age_ms": _age_ms(camera["last_frame_at"], now),
-                    "processing_age_ms": _age_ms(
-                        camera["last_processed_frame_at"], now
-                    ),
-                    "reconnect_count": camera["reconnect_count"],
-                    "consecutive_processing_failures": camera[
-                        "consecutive_processing_failures"
-                    ],
-                    "capture_thread_alive": camera["capture_thread_alive"],
-                    "processing_thread_alive": camera["processing_thread_alive"],
-                }
-                for camera in cameras
-            ],
+            "cameras": project_camera_metrics(cameras, now=now),
         }
 
     def _warehouse_status(self, cameras: list[dict[str, Any]]) -> dict[str, object]:
@@ -2236,7 +2160,8 @@ def _misaligned_slot_ids(cameras: list[dict[str, Any]]) -> set[str]:
 
 
 def _age_ms(timestamp: float | None, now: float) -> float | None:
-    return None if timestamp is None else max(0.0, (now - timestamp) * 1000)
+    """Backward-compatible alias for monitoring callers."""
+    return age_ms(timestamp, now)
 
 
 def _without_stale_references(slots: Any, warehouse: Any) -> Any:

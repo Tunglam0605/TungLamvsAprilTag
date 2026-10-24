@@ -189,3 +189,20 @@ No production service, live camera configuration, warehouse slot database or
 MQTT consumer was changed by these three development refactor stages.
 JavaScript was not modified; Node.js is unavailable on the Vision PC shell
 for additional JS checks.
+
+## Stage 4B — monitoring projections (2026-10-24)
+
+- `web.monitoring_projection` owns pure allowlisted camera health and metrics
+  views; the HTTP application collects camera snapshots and lock-protected
+  safety counters, then delegates camera payload formatting.
+- The age calculation is clock-clamped and retains the existing public metrics
+  schema and processing-FPS fallback. A compatibility `_age_ms` wrapper remains
+  in `application.py` so legacy callers are unaffected.
+- Security tests verify camera RTSP URLs and reference paths cannot leak through
+  the health or operational-metrics projections; no camera I/O happens here.
+- RED tests observed before implementation; 111 targeted tests then **688 passed,
+  6 skipped** in the full suite; Python Ruff and `git diff --check` clean.
+- Stage 4B remains **development-only**; the production service and runtime
+  configuration have not been changed. Physical ONVIF PTZ, real 5-camera
+  performance, 25-slot state, MQTT consumer and 24-hour soak acceptance remain
+  release gates rather than assumed passes.
