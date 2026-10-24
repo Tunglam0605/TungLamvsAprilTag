@@ -81,6 +81,7 @@ from tunglam_apriltag.camera.reference_relocation import (
     ReferenceRelocation,
     scan_reference_relocations,
 )
+from tunglam_apriltag.camera.status_projection import project_camera_status
 from tunglam_apriltag.camera.transport import (
     capture_fps_limit,
     recognition_transport_policy,
@@ -134,6 +135,7 @@ __all__ = [
     "monitoring_config_from_mapping",
     "monitoring_config_to_mapping",
     "save_monitoring_config",
+    "_camera_geometry_status",  # historical import compatibility
 ]
 
 LOGGER = logging.getLogger(__name__)
@@ -1671,6 +1673,36 @@ class CameraMonitorManager:
         with self._lock:
             return self._config
 
+    def _make_worker(
+        self,
+        camera: CameraConfig,
+        config: MonitoringConfig,
+        *,
+        initial_reconnect_count: int = 0,
+        effective_detector_threads: int | None = None,
+    ) -> CameraWorker:
+        """One factory path for initial start and watchdog replacement.
+
+        All processing/reconnect options and durable reference dependencies
+        must remain identical across the two worker lifecycle paths.
+        """
+        return CameraWorker(
+            camera,
+            self._presence_callback,
+            self._cycle_callback,
+            processing_failure_limit=config.camera_processing_failure_limit,
+            processing_retry_delay_s=config.camera_processing_retry_delay_s,
+            frozen_difference_threshold=config.camera_frozen_difference_threshold,
+            frozen_detection_enabled=config.camera_frozen_after_s > 0.0,
+            read_timeout_s=config.camera_read_timeout_s,
+            initial_reconnect_count=initial_reconnect_count,
+            effective_detector_threads=effective_detector_threads,
+            bit_match_targets=_bit_match_targets(
+                config, camera, self._adaptive_reference_store
+            ),
+            visibility_cycle_callback=self._visibility_cycle_callback,
+        )
+
     def start(self) -> None:
         """Start missing enabled workers and the singleton supervisor."""
         with self._lock:
@@ -1678,22 +1710,10 @@ class CameraMonitorManager:
             created_workers: list[CameraWorker] = []
             for camera in self._config.cameras:
                 if camera.enabled and camera.camera_id not in self._workers:
-                    worker = CameraWorker(
+                    worker = self._make_worker(
                         camera,
-                        self._presence_callback,
-                        self._cycle_callback,
-                        processing_failure_limit=self._config.camera_processing_failure_limit,
-                        processing_retry_delay_s=self._config.camera_processing_retry_delay_s,
-                        frozen_difference_threshold=(
-                            self._config.camera_frozen_difference_threshold
-                        ),
-                        frozen_detection_enabled=self._config.camera_frozen_after_s > 0.0,
-                        read_timeout_s=self._config.camera_read_timeout_s,
+                        self._config,
                         effective_detector_threads=detector_threads.get(camera.camera_id),
-                        bit_match_targets=_bit_match_targets(
-                            self._config, camera, self._adaptive_reference_store
-                        ),
-                        visibility_cycle_callback=self._visibility_cycle_callback,
                     )
                     self._workers[camera.camera_id] = worker
                     created_workers.append(worker)
@@ -1804,103 +1824,30 @@ class CameraMonitorManager:
             worker.join()
 
     def status(self) -> list[dict[str, Any]]:
-        """Return redacted UI/API telemetry for configured cameras."""
+        """Collect immutable worker evidence and project the public status contract."""
         with self._lock:
-            monitoring_config = self._config
-            config_by_id = {camera.camera_id: camera for camera in monitoring_config.cameras}
+            config = self._config
             workers = dict(self._workers)
             rescan_status = dict(self._reference_rescan_status)
         result = []
-        for camera_id, camera_config in config_by_id.items():
-            assigned_views = tuple(
-                view
-                for slot in monitoring_config.slots
-                if slot.enabled
-                for view in slot.views
-                if view.camera_id == camera_id
-            )
-            commissioned_views = sum(
-                view.has_bit_match_reference for view in assigned_views
-            )
-            pending_views = sum(
-                view.commissioning_status == "PENDING_VERIFICATION"
-                for view in assigned_views
-            )
-            worker = workers.get(camera_id)
+        for camera in config.cameras:
+            worker = workers.get(camera.camera_id)
             snapshot = (
                 worker.snapshot()
                 if worker is not None
-                else CameraSnapshot(
-                    None,
-                    (),
-                    None,
-                    0.0,
-                    "disabled",
-                    None,
-                )
+                else CameraSnapshot(None, (), None, 0.0, "disabled", None)
             )
             health = self._worker_health(worker)
-            performance = self._worker_performance(worker, camera_config)
-            geometry = _camera_geometry_status(snapshot.detected)
             result.append(
-                {
-                    "id": camera_config.camera_id,
-                    "label": camera_config.label,
-                    "zone": camera_config.zone,
-                    "enabled": camera_config.enabled,
-                    "role": camera_config.role,
-                    "recognition_enabled": camera_config.is_warehouse_vision,
-                    "draw_detections": camera_config.draw_detections,
-                    "debug_enabled": camera_config.debug_enabled,
-                    "tag_ids": list(camera_config.tag_ids),
-                    "configured_detection_mode": (
-                        camera_config.detector_mode
-                        if camera_config.is_warehouse_vision
-                        else "disabled"
-                    ),
-                    "assigned_slot_count": len(assigned_views),
-                    "commissioned_slot_count": commissioned_views,
-                    "pending_verification_slot_count": pending_views,
-                    "uncommissioned_slot_count": len(assigned_views) - commissioned_views,
-                    "reference_rescan": {
-                        "enabled": (
-                            camera_config.is_warehouse_vision
-                            and monitoring_config.reference_rescan_interval_s > 0.0
-                        ),
-                        "interval_s": monitoring_config.reference_rescan_interval_s,
-                        **rescan_status.get(camera_id, {}),
-                    },
-                    "state": self._runtime_state(snapshot, health, monitoring_config),
-                    "error": snapshot.error,
-                    "fps": round(snapshot.fps, 1),
-                    "source_width": snapshot.source_width,
-                    "source_height": snapshot.source_height,
-                    "source_resolution": (
-                        f"{snapshot.source_width or camera_config.width}x"
-                        f"{snapshot.source_height or camera_config.height}"
-                    ),
-                    "last_frame_at": snapshot.last_frame_at,
-                    "last_processed_frame_at": snapshot.last_processed_frame_at,
-                    "consecutive_processing_failures": snapshot.consecutive_processing_failures,
-                    "reconnect_count": health.reconnect_count if health is not None else 0,
-                    "capture_thread_alive": (
-                        health.capture_thread_alive if health is not None else False
-                    ),
-                    "processing_thread_alive": (
-                        health.processing_thread_alive if health is not None else False
-                    ),
-                    **performance,
-                    "detections": list(snapshot.detected),
-                    "geometry_status": geometry["status"],
-                    "geometry_alert_slots": geometry["slots"],
-                    "geometry_alerts": geometry["alerts"],
-                    "overlay": {
-                        "frame_width": snapshot.frame_width,
-                        "frame_height": snapshot.frame_height,
-                        "detections": list(snapshot.debug_detections),
-                    },
-                    "has_frame": snapshot.jpeg is not None,
-                }
+                project_camera_status(
+                    config,
+                    camera,
+                    snapshot,
+                    health=health,
+                    performance=self._worker_performance(worker, camera),
+                    state=self._runtime_state(snapshot, health, config),
+                    rescan_status=rescan_status.get(camera.camera_id, {}),
+                )
             )
         return result
 
@@ -2060,21 +2007,11 @@ class CameraMonitorManager:
             )
             if camera is None or not camera.enabled:
                 return
-            replacement = CameraWorker(
+            replacement = self._make_worker(
                 camera,
-                self._presence_callback,
-                self._cycle_callback,
-                processing_failure_limit=config.camera_processing_failure_limit,
-                processing_retry_delay_s=config.camera_processing_retry_delay_s,
-                frozen_difference_threshold=config.camera_frozen_difference_threshold,
-                frozen_detection_enabled=config.camera_frozen_after_s > 0.0,
-                read_timeout_s=config.camera_read_timeout_s,
+                config,
                 initial_reconnect_count=reconnect_count,
                 effective_detector_threads=_detector_thread_allocations(config).get(camera_id),
-                bit_match_targets=_bit_match_targets(
-                    config, camera, self._adaptive_reference_store
-                ),
-                visibility_cycle_callback=self._visibility_cycle_callback,
             )
             # A stream handler can disconnect while the old worker is stopping.
             # Read the manager-owned count only when attaching the replacement.

@@ -132,9 +132,24 @@ while moving callers gradually.
 
 ## Current stage
 
-Stage 1 is complete in the **development worktree only**: 666 Python tests
-passed, 6 skipped, full Python source Ruff check passed and `git diff --check`
-passed. JavaScript source was not changed in this stage (Node.js is not installed
-on the Vision PC shell for an additional parser check). Production acceptance,
-physical PTZ and downstream MQTT consumer checks are still pending. No production
-service, camera config, 25-slot database or MQTT consumer was modified.
+Stage 1 (development branch `feature/live-ui-warehouse`, commit `3072983`):
+reconnect retains adaptive reference dependencies; Live CLI auth imports no
+Warehouse application module. The legacy auth API remains available.
+
+Stage 2 (development branch only, behavior-preserving extraction):
+- `camera/status_projection.py` projects the existing status JSON contract from
+  captured config/snapshot/health/performance inputs without touching workers.
+- `CameraMonitorManager._make_worker()` is now the single worker construction
+  path for both startup and watchdog restarts. Durable adaptive references,
+  detector allocations, processing policies and callbacks follow both paths.
+- `tests/test_camera_manager_decomposition.py` characterizes response fields,
+  credential redaction, no-worker projection and factory dependencies.
+- The full test suite reports **669 passed, 6 skipped**; full Python-source
+  Ruff check and `git diff --check` passed before committing this stage.
+
+**Not yet accepted in production:** the planned five-camera performance
+baseline, physical PTZ stop/move validation, 25-slot state and consumer-side
+MQTT acceptance, 24-hour soak and coordinated failover/rollback exercise.
+No production service, live camera configuration, warehouse slot database or
+MQTT consumer was changed by these two refactor stages. JavaScript was not
+modified; Node.js is unavailable on the Vision PC shell for additional JS checks.
