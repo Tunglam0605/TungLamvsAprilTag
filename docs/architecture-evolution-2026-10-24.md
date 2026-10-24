@@ -161,6 +161,18 @@ Stage 3A (development branch only, capture/processing policy isolation):
   and independent processing rate windows. Legacy capture/supervision/
   preview tests remain mandatory quality gates.
 
+Stage 3B (development branch only, bounded frame ownership):
+- `camera/frame_mailbox.py` owns the one-slot newest-frame handoff,
+  condition wakeups, calibration copies and capture-finished signal.
+- `CameraWorker` retains source-session generation ownership, frame health
+  and detector callbacks; reconnection clears the mailbox under the same
+  generation lock. Preview's `_frame_ready` and `_latest_frame` compatibility
+  aliases remain while callers are migrated.
+- New tests cover overwrite/drop-oldest, session clear, copy isolation,
+  stop/finish wakeups and worker alias compatibility.
+- Full test suite: **682 passed, 6 skipped**; full Python Ruff clean.
+  No runtime config, source capture timing or production service was changed.
+
 **Not yet accepted in production:** the planned five-camera performance
 baseline, physical PTZ stop/move validation, 25-slot state and consumer-side
 MQTT acceptance, 24-hour soak and coordinated failover/rollback exercise.

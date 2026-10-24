@@ -65,6 +65,7 @@ from tunglam_apriltag.camera.detection_diagnostics import (
     translate_detection as _translate_detection,
 )
 from tunglam_apriltag.camera.factory import make_camera_source
+from tunglam_apriltag.camera.frame_mailbox import LatestFrame, LatestFrameMailbox
 from tunglam_apriltag.camera.health import FrameHealth, runtime_state
 from tunglam_apriltag.camera.models import (
     FULL_FRAME_ROI,
@@ -332,11 +333,10 @@ class CameraWorker(CameraPreviewMixin):
             else "manual_override"
         )
         self._generation_lock = threading.RLock()
-        self._frame_ready = threading.Condition()
+        self._frame_mailbox = LatestFrameMailbox()
+        self._frame_ready = self._frame_mailbox.ready  # Legacy preview/test seam.
         self._connection_generation = 0
         self._camera: CameraSource | None = None
-        self._latest_frame: tuple[np.ndarray, float, int, int] | None = None
-        self._capture_finished = False
         self._capture_thread = threading.Thread(
             target=self._capture_frames,
             name=f"apriltag-capture-{config.camera_id}",
@@ -346,6 +346,15 @@ class CameraWorker(CameraPreviewMixin):
             name=f"apriltag-process-{config.camera_id}",
         )
         self._snapshot = CameraSnapshot(None, (), None, 0.0, "starting", None)
+
+    @property
+    def _latest_frame(self) -> LatestFrame | None:
+        """Compatibility view for existing preview and calibration callers."""
+        return self._frame_mailbox.latest
+
+    @_latest_frame.setter
+    def _latest_frame(self, frame: LatestFrame | None) -> None:
+        self._frame_mailbox.latest = frame
 
     def start(self) -> None:
         """Start preview, capture and processing exactly once."""
@@ -402,19 +411,11 @@ class CameraWorker(CameraPreviewMixin):
         timeout_s: float = 1.0,
     ) -> tuple[np.ndarray, float, int] | None:
         """Copy one fresh full-source frame for infrequent calibration work."""
-        deadline = time.monotonic() + max(0.0, timeout_s)
-        with self._frame_ready:
-            while not self._stop_event.is_set():
-                latest = self._latest_frame
-                if latest is not None and (
-                    after_sequence is None or latest[2] != after_sequence
-                ):
-                    return latest[0].copy(), latest[1], latest[2]
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    return None
-                self._frame_ready.wait(timeout=min(0.25, remaining))
-        return None
+        return self._frame_mailbox.copy_after(
+            after_sequence=after_sequence,
+            stop_event=self._stop_event,
+            timeout_s=timeout_s,
+        )
 
     def performance(self, *, now: float | None = None) -> dict[str, Any]:
         """Return lightweight pipeline counters without touching frame pixels."""
@@ -701,18 +702,16 @@ class CameraWorker(CameraPreviewMixin):
 
     def _begin_connection(self) -> int:
         """Return a generation token that owns frames from one source session."""
-        with self._generation_lock, self._frame_ready:
+        with self._generation_lock:
             self._connection_generation += 1
-            self._latest_frame = None
-            self._frame_ready.notify_all()
+            self._frame_mailbox.clear()
             return self._connection_generation
 
     def _invalidate_connection(self) -> None:
         """Make every frame still processing from the current source session stale."""
-        with self._generation_lock, self._frame_ready:
+        with self._generation_lock:
             self._connection_generation += 1
-            self._latest_frame = None
-            self._frame_ready.notify_all()
+            self._frame_mailbox.clear()
 
     def _connection_is_current(self, generation: int) -> bool:
         with self._generation_lock:
@@ -785,19 +784,18 @@ class CameraWorker(CameraPreviewMixin):
                                     continue
                                 with self._frame_ready:
                                     self._frame_health.observe(frame, sequence, received_at)
-                                    self._latest_frame = (
+                                    self._frame_mailbox.publish((
                                         frame,
                                         captured_at_s,
                                         sequence,
                                         connection_generation,
-                                    )
+                                    ))
                                     self._update_snapshot(
                                         last_frame_at=received_at,
                                         last_content_change_at=(
                                             self._frame_health.last_content_change_at
                                         ),
                                     )
-                                    self._frame_ready.notify()
                             self._offer_shared_capture_frame(frame)
                         if not self._stop_event.is_set():
                             failure = RuntimeError("Camera stream ended unexpectedly")
@@ -831,9 +829,7 @@ class CameraWorker(CameraPreviewMixin):
                 self._stop_event.wait(self._reconnect_delay_s)
         finally:
             self._camera = None
-            with self._frame_ready:
-                self._capture_finished = True
-                self._frame_ready.notify_all()
+            self._frame_mailbox.finish()
 
     def _process_frames(self) -> None:
         """Detect on newest frames only; deliberately skip backlog to bound latency."""
@@ -991,19 +987,8 @@ class CameraWorker(CameraPreviewMixin):
         )
 
     def _next_frame(self, last_sequence: int) -> tuple[np.ndarray, float, int, int] | None:
-        """Wait for one newer captured frame, or return when capture has stopped."""
-        with self._frame_ready:
-            while (
-                not self._stop_event.is_set()
-                and (self._latest_frame is None or self._latest_frame[2] == last_sequence)
-                and not self._capture_finished
-            ):
-                self._frame_ready.wait(timeout=0.25)
-            if self._stop_event.is_set():
-                return None
-            if self._latest_frame is not None and self._latest_frame[2] != last_sequence:
-                return self._latest_frame
-            return None
+        """Wait for one newer frame or exit when capture/shutdown completes."""
+        return self._frame_mailbox.next_after(last_sequence, self._stop_event)
 
     def _process_one_frame(
         self,
