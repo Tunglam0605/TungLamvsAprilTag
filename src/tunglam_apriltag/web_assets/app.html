@@ -18,13 +18,13 @@
 
       <nav id="mainNavigation" class="navigation" aria-label="Điều hướng chính">
         <span class="navigation-group-label" data-nav-group="monitoring" data-i18n="navigationMonitoring">GIÁM SÁT</span>
-        <button type="button" data-route="overview">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
-          <span data-i18n="overview">Tổng quan</span>
-        </button>
         <button type="button" data-route="warehouse">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V7l9-4 9 4v14"/><path d="m3 7 9 4 9-4M7 9v12m5-10v10m5-12v12"/></svg>
-          <span data-i18n="warehouseNavigation">Trạng thái &amp; lịch sử kho</span>
+          <span data-i18n="warehouseNavigation">Tổng quan kho</span>
+        </button>
+        <button type="button" data-route="overview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
+          <span data-i18n="warehouseCamerasNavigation">Camera kho</span>
         </button>
         <span class="navigation-group-label" data-nav-group="system" data-i18n="navigationSystem" hidden>THIẾT LẬP HỆ THỐNG</span>
         <button type="button" data-route="warehouse-settings" data-required-capability="warehouse.write" hidden>
@@ -48,7 +48,6 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
           </button>
         </div>
-        <button id="logoutButton" class="logout-button" data-logout-button type="button" data-i18n="logout">Đăng xuất</button>
       </div>
     </aside>
 
@@ -100,23 +99,11 @@
           <button class="icon-button" data-theme-button type="button" aria-label="Bật giao diện sáng">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
           </button>
-          <button class="button secondary" data-logout-button type="button" data-i18n="logout">Đăng xuất</button>
         </div>
       </header>
 
       <main id="main" class="main-content" tabindex="-1">
         <section id="view-overview" class="view" data-view="overview">
-          <div class="metrics" aria-label="Tổng quan hệ thống">
-            <article class="metric"><strong id="metricCameras">0</strong><span data-i18n="configured">Camera được cấu hình</span></article>
-            <article class="metric"><strong id="metricOnline">0</strong><span data-i18n="online">Camera trực tuyến</span></article>
-            <article class="metric"><strong id="metricEmptySlots">0</strong><span data-i18n="emptySlots">Ô đang trống</span></article>
-          </div>
-
-          <div class="segmented-control" id="overviewMode" aria-label="Chế độ tổng quan">
-            <button type="button" data-overview-mode="cameras" aria-pressed="true" data-i18n="overviewCamera">Quan sát camera</button>
-            <button type="button" data-overview-mode="warehouse" aria-pressed="false" data-i18n="overviewWarehouse">Lưới tổng quan kho</button>
-          </div>
-
           <div id="overviewCameraPanel">
             <div class="section-heading">
               <div><h2 data-i18n="live">Camera giám sát</h2><p data-i18n="liveHint">Chỉ mở hình ảnh khi cần xem; tác vụ nhận diện vẫn chạy nền.</p></div>
@@ -158,12 +145,6 @@
             <div id="overviewGrid" class="camera-grid"></div>
           </div>
 
-          <article id="overviewWarehousePanel" class="panel warehouse-monitor" hidden>
-            <div class="section-heading">
-              <div><h2 data-i18n="overviewWarehouse">Lưới tổng quan kho</h2><p data-i18n="warehouseMonitorHint">Trạng thái vị trí được tổng hợp từ tất cả camera.</p></div>
-            </div>
-            <div id="overviewWarehouseGrid" class="table-scroll"></div>
-          </article>
         </section>
 
         <section id="view-camera-access" class="view camera-access-view" data-view="camera-access" hidden>
@@ -197,10 +178,18 @@
           <div class="section-heading">
             <div><h2><span data-i18n="warehousePageTitle">Trạng thái và lịch sử kho</span><span id="warehouseDisplayName"></span></h2><p id="warehousePageHint" data-i18n="warehouseOperatorHint">Chọn từng ô để xem trạng thái, lịch sử và ảnh bằng chứng.</p></div>
           </div>
-          <aside id="warehouseReadOnlyNotice" class="permission-note" hidden aria-hidden="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.2c0 4.5 3 7.7 7.5 9.8 4.5-2.1 7.5-5.3 7.5-9.8V6L12 3Z"/><path d="m9 12 2 2 4-4"/></svg>
-            <span data-i18n="warehouseReadOnlyNotice">Chế độ Vận hành: có thể xem lịch sử và bằng chứng; cấu hình kho chỉ dành cho Quản trị.</span>
-          </aside>
+          <div id="warehouseDashboardSummary">
+            <div class="metrics" aria-label="Tổng quan hệ thống" data-i18n-aria-label="warehouseDashboardMetrics">
+              <article class="metric"><strong id="metricCameras">0</strong><span data-i18n="configured">Camera được cấu hình</span></article>
+              <article class="metric"><strong id="metricOnline">0</strong><span data-i18n="online">Camera trực tuyến</span></article>
+              <article class="metric"><strong id="metricEmptySlots">0</strong><span data-i18n="emptySlots">Ô đang trống</span></article>
+              <article class="metric"><strong id="metricMisalignedSlots">0</strong><span data-i18n="misalignedSlots">Ô cảnh báo lệch</span></article>
+            </div>
+            <aside id="warehouseAlerts" class="warehouse-alert-banner" role="status" aria-live="polite" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3Zm0 6v5m0 4h.01"/></svg>
+              <span id="warehouseAlertsText"></span>
+            </aside>
+          </div>
           <div class="warehouse-layout">
             <form id="warehouseForm" class="panel editor warehouse-settings" data-required-capability="warehouse.write" hidden>
               <div class="warehouse-settings-heading">
@@ -272,9 +261,6 @@
                 </div>
               </div>
               <select id="slotHistorySlot" hidden aria-hidden="true"></select>
-              <select id="slotHistoryState" hidden aria-hidden="true">
-                <option value="" selected data-i18n="slotHistoryAll">Tất cả</option>
-              </select>
               <div id="slotHistoryList" class="slot-history-list" aria-live="polite"></div>
               <div class="slot-history-actions">
                 <button id="slotHistoryMore" class="button secondary" type="button" data-i18n="slotHistoryMore" hidden>Xem thêm</button>

@@ -118,6 +118,25 @@ def test_guest_history_is_a_minimal_read_only_frontend_contract() -> None:
         assert private_resource not in script
 
 
+def test_warehouse_dashboard_has_one_grid_and_one_logout_action() -> None:
+    page = PAGE
+    overview = page.split('id="view-overview"', 1)[1].split('id="view-camera-access"', 1)[0]
+    warehouse = page.split('id="view-warehouse"', 1)[1].split('id="view-integration"', 1)[0]
+
+    assert page.count('id="warehouseGrid"') == 1
+    assert 'id="overviewWarehouseGrid"' not in page
+    assert 'id="overviewMode"' not in page
+    assert 'id="warehouseGrid"' in warehouse
+    assert 'id="metricEmptySlots"' in warehouse
+    assert 'id="metricMisalignedSlots"' in warehouse
+    assert 'id="warehouseAlerts"' in warehouse
+    assert 'id="overviewGrid"' in overview
+    assert 'id="metricEmptySlots"' not in overview
+    assert page.count("data-logout-button") == 1
+    assert 'id="slotHistoryPanel"' in warehouse
+    assert 'id="slotHistorySlot"' in warehouse
+
+
 def test_spa_navigation_and_account_menu_follow_server_capabilities() -> None:
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
     script = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
@@ -146,11 +165,11 @@ def test_spa_navigation_and_account_menu_follow_server_capabilities() -> None:
     assert 'element.hidden = !hasCapability(element.dataset.requiredCapability)' in script
     assert 'requestedView === "admin-access"' in script
     assert '(requiredCapability && !hasCapability(requiredCapability))' in script
-    assert 'state.route === "admin-access" ? "overview" : state.route' in script
+    assert 'state.route === "admin-access" ? "warehouse" : state.route' in script
     assert 'event.key === "Escape" && !accountMenu.hidden' in script
     assert 'api("/api/auth/admin/lock"' in script
     assert "if (requiredCapabilityForRoute(state.route)) {" in script
-    assert 'navigate("overview", {replace: true});' in script
+    assert 'navigate("warehouse", {replace: true});' in script
     unlock_block = script.split("onUnlocked: async config => {", 1)[1].split(
         "function setIdentity",
         1,
@@ -220,7 +239,6 @@ def test_spa_role_labels_and_account_controls_are_fully_translated_and_styled() 
         "warehousePageTitle",
         "warehouseOperatorHint",
         "warehouseAdminHint",
-        "warehouseReadOnlyNotice",
         "currentAccess",
         "roleOperator",
         "roleOperatorLong",
@@ -243,7 +261,6 @@ def test_spa_role_labels_and_account_controls_are_fully_translated_and_styled() 
         ".account-button",
         ".account-menu",
         ".account-menu-action",
-        ".permission-note",
     ):
         assert selector in styles, selector
 
@@ -256,8 +273,8 @@ def test_operator_warehouse_is_read_only_without_losing_history_selection() -> N
     assert 'state.route === "warehouse-settings" ? "settings" : "monitoring"' in app
     assert '"warehouse-settings": "warehouse.write"' in app
     assert "this.readOnly = true;" in script
-    assert "setReadOnly(readOnly)" in script
-    assert "this.form.hidden = this.readOnly" in script
+    assert "setReadOnly(readOnly)" not in script
+    assert "this.form.hidden = !settingsMode || !canWrite" in script
     assert "input.readOnly = this.readOnly" in script
     assert 'if (this.readOnly) {' in script
     assert 'cell.addEventListener("click", () => this.selectSlot(rowNumber, column))' in script
@@ -422,7 +439,7 @@ def test_frontend_modules_have_single_feature_owners() -> None:
     assert "export function renderDetectionOverlay" in detection_overlay
     assert "export class CameraDirectory" in camera_directory
     assert "export class OverviewCameraView" in overview_cameras
-    assert warehouse.count('const table = document.createElement("table")') == 2
+    assert warehouse.count('const table = document.createElement("table")') == 1
     assert 'image.role = "button"' in warehouse
     assert 'image.tabIndex = 0' in warehouse
     assert 'event.key === "Enter" || event.key === " "' in warehouse
@@ -817,7 +834,7 @@ def test_webui_sse_keeps_liveness_and_uses_view_aware_metric_refresh() -> None:
     assert "lastSseMessageTime = Date.now()" in source
     assert "function activeStatusPollIntervalMs()" in source
     assert 'state.route.startsWith("camera/")' in source
-    assert 'state.overviewMode === "cameras"' in source
+    assert 'state.route === "overview"' in source
     assert "warehouse.tickDurations()" in source
     assert "if (!sseHealthy || reconciliationDue)" in source
 

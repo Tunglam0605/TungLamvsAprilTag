@@ -7,7 +7,7 @@ import {I18n} from "./i18n.js";
 import {OutputIntegration} from "./integration.js";
 import {OverviewCameraView} from "./overview-camera-view.js";
 import {shouldRefreshStatusOnRouteActivation} from "./route-status.js";
-import {WarehouseView} from "./warehouse.js";
+import {WarehouseView, countMisalignedSlots} from "./warehouse.js";
 
 /**
  * Điểm khởi động của WebUI dạng single-page application.
@@ -20,9 +20,8 @@ const state = {
   config: {cameras: [], warehouse: {}},
   status: {cameras: [], warehouse: {}},
   identity: {authenticated: true, role: "operator", capabilities: new Set()},
-  route: "overview",
+  route: "warehouse",
   adminReturnRoute: null,
-  overviewMode: "cameras",
   connection: {
     attempted: false,
     online: false,
@@ -186,12 +185,12 @@ function setConfig(config) {
 function routeFromHash() {
   // Route không hợp lệ luôn quay về Tổng quan thay vì dựng selector tùy ý từ hash.
   const route = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
-  if (!route) return "overview";
+  if (!route) return "warehouse";
   if (["overview", "cameras", "warehouse", "warehouse-settings", "integration", "camera/new", "admin-access"].includes(route)) {
     return route;
   }
   if (route.startsWith("camera/")) return route;
-  return "overview";
+  return "warehouse";
 }
 
 function navigate(route, {replace = false} = {}) {
@@ -271,7 +270,7 @@ const cameraAccess = new CameraAccess({
     // instead of alternating with the operator projection.
     setupEventSource();
     const destination = state.adminReturnRoute
-      || (state.route === "admin-access" ? "overview" : state.route);
+      || (state.route === "admin-access" ? "warehouse" : state.route);
     state.adminReturnRoute = null;
     navigate(destination, {replace: true});
   },
@@ -343,7 +342,7 @@ async function applyOperatorDowngrade(messageKey, {refreshRole = true} = {}) {
       setConfig(config);
       state.status = status;
       if (requiredCapabilityForRoute(state.route)) {
-        navigate("overview", {replace: true});
+        navigate("warehouse", {replace: true});
       } else {
         showRoute(state.route);
       }
@@ -484,27 +483,23 @@ function renderMetrics() {
       0,
     ),
   );
+  const misaligned = countMisalignedSlots(state.status.warehouse);
+  document.getElementById("metricMisalignedSlots").textContent = String(misaligned);
+  const alert = document.getElementById("warehouseAlerts");
+  alert.hidden = misaligned === 0;
+  document.getElementById("warehouseAlertsText").textContent = text(
+    "warehouseAlignmentWarning",
+    {count: misaligned},
+  );
 }
 
 function renderOverview() {
-  const cameraPanel = document.getElementById("overviewCameraPanel");
-  const warehousePanel = document.getElementById("overviewWarehousePanel");
-  const showCameras = state.overviewMode === "cameras";
-  cameraPanel.hidden = !showCameras;
-  warehousePanel.hidden = showCameras;
-  document.querySelectorAll("[data-overview-mode]").forEach(button => {
-    const selected = button.dataset.overviewMode === state.overviewMode;
-    button.setAttribute("aria-pressed", String(selected));
-  });
-  if (!showCameras || state.route !== "overview") {
+  if (state.route !== "overview") {
     overviewCameras.suspend();
   } else if (document.hidden) {
     overviewCameras.pause();
   } else {
     overviewCameras.render(state.status.cameras || []);
-  }
-  if (!showCameras) {
-    warehouse.renderOverview(state.status.warehouse);
   }
 }
 
@@ -592,12 +587,6 @@ document.getElementById("mainNavigation").addEventListener("click", event => {
   const button = event.target.closest("[data-route]");
   if (button) navigate(button.dataset.route);
 });
-document.getElementById("overviewMode").addEventListener("click", event => {
-  const button = event.target.closest("[data-overview-mode]");
-  if (!button) return;
-  state.overviewMode = button.dataset.overviewMode;
-  renderOverview();
-});
 document.getElementById("addCameraButton").addEventListener(
   "click",
   () => navigate("camera/new"),
@@ -680,7 +669,7 @@ function closeEventSource() {
 /** Keep engineering views responsive without polling at 1 Hz everywhere. */
 function activeStatusPollIntervalMs() {
   if (state.route.startsWith("camera/") || state.route === "cameras") return 1000;
-  if (state.route === "overview" && state.overviewMode === "cameras") return 2000;
+  if (state.route === "overview") return 2000;
   return 10000;
 }
 

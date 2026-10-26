@@ -19,6 +19,23 @@ export function stateForWarehousePosition(warehouseStatus, row, column) {
   return warehouseStatus?.matrix?.[row - 1]?.[column - 1] || "UNKNOWN";
 }
 
+/** Count confirmed geometry warnings without changing recognition decisions. */
+export function countMisalignedSlots(warehouseStatus) {
+  return (warehouseStatus?.matrix || []).reduce(
+    (count, row) => count + row.filter(state => state === "MISALIGNED").length,
+    0,
+  );
+}
+
+export function cameraAssignmentsForPosition(config, row, column) {
+  const slot = (config?.slots || []).find(item => item.row === row && item.column === column);
+  const labels = new Map((config?.cameras || []).map(camera => [
+    camera.id, camera.label || camera.id,
+  ]));
+  return [...new Set((slot?.views || []).map(view => view.camera_id).filter(Boolean))]
+    .map(id => ({id, label: labels.get(id) || id}));
+}
+
 export class WarehouseView {
   constructor({getConfig, getStatus, setConfig, request, text, toast}) {
     this.getConfig = getConfig;
@@ -33,9 +50,7 @@ export class WarehouseView {
     this.view = document.getElementById("view-warehouse");
     this.pageHint = document.getElementById("warehousePageHint");
     this.pageTitle = document.querySelector("#view-warehouse [data-i18n='warehousePageTitle']");
-    this.readOnlyNotice = document.getElementById("warehouseReadOnlyNotice");
     this.grid = document.getElementById("warehouseGrid");
-    this.overviewGrid = document.getElementById("overviewWarehouseGrid");
     this.rows = document.getElementById("warehouseRows");
     this.columns = document.getElementById("warehouseColumns");
     this.start = document.getElementById("warehouseStart");
@@ -56,7 +71,6 @@ export class WarehouseView {
     this.notice = document.getElementById("warehouseNotice");
     this.saveButton = document.getElementById("warehouseSave");
     this.historySlot = document.getElementById("slotHistorySlot");
-    this.historyState = document.getElementById("slotHistoryState");
     this.historyList = document.getElementById("slotHistoryList");
     this.historyStorage = document.getElementById("slotHistoryStorage");
     this.historyMore = document.getElementById("slotHistoryMore");
@@ -69,8 +83,6 @@ export class WarehouseView {
     this.historyRequest = 0;
     this.lastSelectedRuntimeState = null;
     this.adaptiveReferenceRequest = 0;
-    this.slotDetail = document.createElement("aside");
-    this.slotDetail.className = "slot-detail";
     document.getElementById("warehouseGenerate").addEventListener("click", () => {
       try {
         this.buildGrid();
@@ -92,9 +104,6 @@ export class WarehouseView {
         this.loadSlotHistory();
         this.loadAdaptiveReferences();
       });
-    }
-    if (this.historyState) {
-      this.historyState.addEventListener("change", () => this.loadSlotHistory());
     }
     if (this.historyRefresh) {
       this.historyRefresh.addEventListener("click", () => this.loadSlotHistory());
@@ -119,22 +128,6 @@ export class WarehouseView {
     }
   }
 
-  /** Apply capability-based presentation without treating hidden controls as security. */
-  setReadOnly(readOnly) {
-    this.readOnly = Boolean(readOnly);
-    this.form.hidden = this.readOnly;
-    this.form.setAttribute("aria-hidden", String(this.readOnly));
-    this.readOnlyNotice.hidden = !this.readOnly;
-    this.view.classList.toggle("is-read-only", this.readOnly);
-    this.pageHint.dataset.i18n = this.readOnly ? "warehouseOperatorHint" : "warehouseAdminHint";
-    this.pageHint.textContent = this.text(this.pageHint.dataset.i18n);
-    this.grid.querySelectorAll("[data-warehouse-cell]").forEach(input => {
-      input.readOnly = this.readOnly;
-      input.tabIndex = this.readOnly ? -1 : 0;
-      input.setAttribute("aria-readonly", String(this.readOnly));
-    });
-  }
-
   /** Separate the operational state/history screen from administrator setup. */
   setMode(mode, canWrite = false) {
     const settingsMode = mode === "settings";
@@ -143,7 +136,7 @@ export class WarehouseView {
     this.form.setAttribute("aria-hidden", String(this.form.hidden));
     this.historyPanel.hidden = settingsMode;
     this.adaptiveReferencePanel.hidden = !settingsMode || !canWrite;
-    this.readOnlyNotice.hidden = true;
+    document.getElementById("warehouseDashboardSummary").hidden = settingsMode;
     this.view.classList.toggle("is-read-only", this.readOnly);
     this.view.classList.toggle("is-monitoring", !settingsMode);
     this.pageTitle.dataset.i18n = settingsMode
@@ -299,131 +292,33 @@ export class WarehouseView {
       });
   }
 
-  renderOverview(warehouseStatus) {
-    // Matrix runtime là nguồn trạng thái; cấu hình chỉ cung cấp hình học và tag ID.
-    if (!warehouseStatus?.rows || !warehouseStatus?.columns) {
-      this.showUnconfigured(this.overviewGrid);
-      return;
-    }
-    const existingTable = this.overviewGrid.querySelector(".warehouse-status-table");
-    if (
-      existingTable
-      && existingTable.tBodies[0]?.rows.length === warehouseStatus.rows
-      && existingTable.tHead?.rows[0]?.cells.length === warehouseStatus.columns + 1
-    ) {
-      const rows = existingTable.tBodies[0].rows;
-      warehouseStatus.matrix.forEach((states, rowIndex) => {
-        const row = rows[rowIndex];
-        if (!row) return;
-        states.forEach((state, columnIndex) => {
-          const cell = row.cells[columnIndex + 1];
-          if (!cell) return;
-          const targetClass = this.stateClass(state);
-          if (cell.className !== targetClass) {
-            cell.className = targetClass;
-          }
-          const content = cell.querySelector(".warehouse-state-content");
-          if (content) {
-            const label = content.querySelector(".warehouse-state-label");
-            const newLabel = this.stateLabel(state);
-            if (label && label.textContent !== newLabel) {
-              label.textContent = newLabel;
-            }
-            this.updateEmptyDuration(
-              content,
-              state,
-              warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
-            );
-          } else {
-            this.renderStateContent(
-              cell,
-              state,
-              warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
-            );
-          }
-        });
-      });
-      return;
-    }
-    const table = document.createElement("table");
-    table.className = "warehouse-status-table";
-    const head = table.createTHead().insertRow();
-    head.append(document.createElement("th"));
-    for (let column = 1; column <= warehouseStatus.columns; column += 1) {
-      const heading = document.createElement("th");
-      heading.scope = "col";
-      heading.textContent = `${this.text("column")} ${column}`;
-      head.append(heading);
-    }
-    const body = table.createTBody();
-    warehouseStatus.matrix.forEach((states, rowIndex) => {
-      const row = body.insertRow();
-      const heading = document.createElement("th");
-      heading.scope = "row";
-      heading.className = "row-label";
-      heading.textContent = `${this.text("row")} ${rowIndex + 1}`;
-      row.append(heading);
-      states.forEach((state, columnIndex) => {
-        const cell = row.insertCell();
-        cell.className = this.stateClass(state);
-        this.renderStateContent(
-          cell,
-          state,
-          warehouseStatus.state_age_s?.[rowIndex]?.[columnIndex],
-        );
-        this.renderCameraAssignments(
-          cell,
-          rowIndex + 1,
-          columnIndex + 1,
-          warehouseStatus.view_health?.[rowIndex]?.[columnIndex] || [],
-          state,
-        );
-        cell.tabIndex = 0;
-        cell.role = "button";
-        cell.addEventListener("click", () => this.showSlotDetail(rowIndex + 1, columnIndex + 1));
-        cell.addEventListener("keydown", event => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            this.showSlotDetail(rowIndex + 1, columnIndex + 1);
-          }
-        });
-      });
-    });
-    this.overviewGrid.replaceChildren(table, this.slotDetail);
-  }
-
   renderCameraAssignments(cell, row, column, cameraHealth = [], slotState = "UNKNOWN") {
-    const config = this.getConfig();
-    const slot = (config.slots || []).find(item => item.row === row && item.column === column);
-    const cameraLabels = new Map(
-      (config.cameras || []).map(camera => [camera.id, camera.label || camera.id]),
-    );
-    const cameraIds = [...new Set((slot?.views || []).map(view => view.camera_id))];
+    const cameras = cameraAssignmentsForPosition(this.getConfig(), row, column);
     const assignments = document.createElement("span");
     assignments.className = "slot-camera-assignments";
-    if (!cameraIds.length) {
+    if (!cameras.length) {
       const unassigned = document.createElement("span");
       unassigned.className = "slot-camera-unassigned";
       unassigned.textContent = this.text("slotNoCamera");
       assignments.append(unassigned);
     } else {
       const healthByCamera = new Map(cameraHealth.map(item => [item.camera_id, item]));
-      cameraIds.forEach(cameraId => {
-        const health = healthByCamera.get(cameraId);
+      cameras.forEach(camera => {
+        const health = healthByCamera.get(camera.id);
         const badge = document.createElement("span");
         badge.className = `slot-camera-badge ${this.cameraReportClass(health?.status, slotState)}`;
-        badge.dataset.cameraId = cameraId;
-        badge.textContent = cameraLabels.get(cameraId) || cameraId;
+        badge.dataset.cameraId = camera.id;
+        badge.textContent = camera.label;
         badge.title = health
-          ? `${health.label || cameraId}: ${this.cameraHealthLabel(health.status, slotState)}`
-          : cameraId;
+          ? `${health.label || camera.id}: ${this.cameraHealthLabel(health.status, slotState)}`
+          : camera.id;
         assignments.append(badge);
       });
     }
     assignments.setAttribute(
       "aria-label",
-      cameraIds.length
-        ? this.text("slotObservedBy", {cameras: cameraIds.join(", ")})
+      cameras.length
+        ? this.text("slotObservedBy", {cameras: cameras.map(camera => camera.label).join(", ")})
         : this.text("slotNoCamera"),
     );
     cell.append(assignments);
@@ -565,6 +460,11 @@ export class WarehouseView {
         );
         input.addEventListener("focus", () => this.selectSlot(rowNumber, column));
         cell.append(label, input);
+        this.renderCameraAssignments(
+          cell, rowNumber, column,
+          warehouseStatus?.view_health?.[rowNumber - 1]?.[column - 1] || [],
+          slotState,
+        );
       }
     }
     this.grid.replaceChildren(table);
@@ -899,9 +799,7 @@ export class WarehouseView {
     this.historyMore.disabled = true;
     if (!append) this.renderHistoryEmpty(this.text("slotHistoryLoading"));
     try {
-      const state = this.historyState.value;
       const query = new URLSearchParams({limit: "20", offset: String(offset)});
-      if (state) query.set("state", state);
       const dateRange = this.selectedHistoryDateRange();
       if (dateRange) {
         query.set("start_at", String(dateRange.startAt));
