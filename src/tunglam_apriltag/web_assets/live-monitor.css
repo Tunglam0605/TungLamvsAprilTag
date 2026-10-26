@@ -1,4 +1,38 @@
 /* Live-specific layout; all brand, camera, PTZ and fullscreen components use Warehouse app.css. */
+/* Explicit role elevation. Viewer PTZ stays available; camera commissioning stays hidden. */
+.live-access { padding: 16px 20px; margin: 0 0 20px; }
+.live-access-heading, .live-admin-heading { display: flex; gap: 14px; justify-content: space-between; align-items: center; }
+.live-access-heading p, .live-admin-heading p { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.live-access-actions { display: flex; gap: 9px; flex-wrap: wrap; align-items: center; }
+.live-admin-unlock { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 16px; margin-top: 16px; }
+.live-admin-unlock label { font-weight: 700; }
+.live-admin-unlock input { flex: 1 1 220px; min-width: 170px; padding: 10px; color: var(--text); background: var(--surface-soft); border: 1px solid var(--border); border-radius: 9px; }
+.live-admin-panel { margin: 0 0 20px; padding: 22px; }
+.live-admin-heading h2 { margin: 0; }
+.live-admin-meta { color: var(--muted); font-size: 13px; }
+.live-admin-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin: 15px 0 0; }
+.live-admin-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px solid var(--border); padding: 14px; border-radius: 12px; background: var(--surface-soft); }
+.live-admin-row > div { min-width: 0; display: grid; gap: 6px; }
+.live-admin-row strong { color: var(--text); overflow-wrap: anywhere; }
+.live-admin-row span { color: var(--muted); font-size: 12px; }
+.live-admin-form { margin-top: 20px; padding: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-soft); }
+.live-admin-form h3 { margin: 0 0 15px; }
+.live-admin-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.live-admin-fields label { display: grid; align-content: start; gap: 8px; font-size: 13px; font-weight: 700; }
+.live-admin-fields label input, .live-admin-fields label select { width: 100%; min-height: 39px; padding: 9px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; color: var(--text); }
+.live-admin-fields small { color: var(--muted); font-weight: 400; line-height: 1.5; }
+.live-admin-checks { display: flex; gap: 20px; flex-wrap: wrap; margin: 12px 0 18px; }
+.live-admin-checks label { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.live-admin-form .button.danger { color: var(--danger); }
+#admin-panel[hidden], #admin-camera-form[hidden], #admin-unlock-form[hidden],
+#admin-unlock-toggle[hidden], #admin-settings-toggle[hidden], #admin-lock[hidden],
+#admin-camera-delete[hidden] { display: none !important; }
+@media (max-width: 750px) {
+  .live-access-heading, .live-admin-heading { align-items: stretch; flex-direction: column; }
+  .live-admin-panel { padding: 16px; }
+  .live-admin-list { grid-template-columns: minmax(0, 1fr); }
+}
+
 .live-login { max-width: 510px; margin: clamp(40px, 12vh, 110px) auto; padding: 26px; }
 .live-login-form { display: grid; gap: 12px; margin-top: 18px; }
 .live-login-form label { font-weight: 700; color: var(--text); }

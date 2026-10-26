@@ -1,5 +1,6 @@
 import {CameraStreams} from "./camera-stream.js";
 import {I18n} from "./i18n.js";
+import {LiveAdminPanel} from "./live-admin.js";
 import {liveApi, mapLiveCameras, shouldAutoPlayLive, parseHiddenLiveCameras, visibleLiveCameras, releaseHiddenLiveStreams} from "./live-adapter.js";
 
 const el = id => document.getElementById(id);
@@ -41,6 +42,27 @@ function notice(message = "", failure = false) {
   target.classList.toggle("is-error", failure);
 }
 
+const adminPanel = new LiveAdminPanel({
+  api: liveApi,
+  onSaved: refresh,
+  onError: message => notice(message, true),
+});
+
+function setAdminRole(admin) {
+  state.admin = Boolean(admin);
+  adminPanel.setAdmin(state.admin);
+  el("live-role-label").textContent = state.admin ? "Quản trị viên" : "Người xem";
+  el("admin-unlock-toggle").hidden = state.admin;
+  el("admin-settings-toggle").hidden = !state.admin;
+  el("admin-lock").hidden = !state.admin;
+  el("engine-toggle").hidden = !state.admin;
+  if (state.admin) {
+    el("admin-unlock-form").hidden = true;
+    el("admin-code").value = "";
+    el("admin-unlock-error").textContent = "";
+  }
+}
+
 function showAuth(required) {
   el("signin").hidden = !required;
   el("dashboard").hidden = required;
@@ -48,6 +70,9 @@ function showAuth(required) {
   el("logout-mobile").hidden = required;
   state.authenticated = !required;
   if (required) {
+    setAdminRole(false);
+    el("admin-unlock-form").hidden = true;
+    el("admin-code").value = "";
     streams.suspend(cameraHost);
     state.configured = [];
     state.cameras = [];
@@ -155,7 +180,7 @@ async function refresh() {
     const wasRunning = state.running;
     const previousStateById = new Map(state.cameras.map(camera => [camera.id, camera.state]));
     state.running = status.engine?.state === "RUNNING";
-    state.admin = Boolean(status.admin);
+    setAdminRole(Boolean(status.admin));
     const {config, cameras} = mapLiveCameras(
       result.cameras || [], status.cameras || [], state.running,
     );
@@ -208,7 +233,7 @@ el("login-form").addEventListener("submit", async event => {
       method: "POST",
       body: JSON.stringify({token: el("token").value}),
     });
-    state.admin = Boolean(response.admin);
+    setAdminRole(Boolean(response.admin));
     el("token").value = "";
     showAuth(false);
     await refresh();
@@ -222,6 +247,43 @@ async function logout() {
   streams.suspend(cameraHost);
   showAuth(true);
 }
+
+el("admin-unlock-toggle").addEventListener("click", () => {
+  el("admin-unlock-form").hidden = !el("admin-unlock-form").hidden;
+  el("admin-unlock-error").textContent = "";
+  if (!el("admin-unlock-form").hidden) el("admin-code").focus();
+});
+el("admin-unlock-cancel").addEventListener("click", () => {
+  el("admin-unlock-form").hidden = true;
+  el("admin-code").value = "";
+  el("admin-unlock-error").textContent = "";
+});
+el("admin-unlock-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const code = el("admin-code").value;
+  el("admin-code").value = "";
+  try {
+    await liveApi("/api/auth/admin/unlock", {
+      method: "POST",
+      body: JSON.stringify({token: code}),
+    });
+    setAdminRole(true);
+    await adminPanel.toggle();
+  } catch (error) {
+    if (error.status === 401 && !state.authenticated) showAuth(true);
+    else el("admin-unlock-error").textContent = "Mã quản trị không đúng hoặc đang bị giới hạn thử lại.";
+  }
+});
+el("admin-lock").addEventListener("click", async () => {
+  try {
+    await liveApi("/api/auth/admin/lock", {method: "POST", body: "{}"});
+    setAdminRole(false);
+    notice("Đã khóa quyền quản trị. Bạn vẫn có thể xem và điều khiển PTZ.");
+  } catch (error) {
+    notice(`Không khóa được quyền quản trị: ${error.message}`, true);
+  }
+});
+el("admin-settings-toggle").addEventListener("click", () => adminPanel.toggle());
 
 el("logout").addEventListener("click", logout);
 el("logout-mobile").addEventListener("click", logout);

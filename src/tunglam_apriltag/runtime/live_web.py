@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from tunglam_apriltag.camera.preview import normalize_preview_profile
-from tunglam_apriltag.runtime.live_monitor import LiveMonitorService
+from tunglam_apriltag.runtime.live_monitor import LiveConfigConflict, LiveMonitorService
 from tunglam_apriltag.runtime.live_page import LIVE_PAGE
 from tunglam_apriltag.web.assets import WEB_ASSETS_DIR
 from tunglam_apriltag.web.preview_stream_limit import PreviewStreamLimiter
@@ -27,6 +27,7 @@ _LIVE_ASSETS = {
     "app.css": "text/css; charset=utf-8",
     "live-monitor.css": "text/css; charset=utf-8",
     "live-monitor.js": "text/javascript; charset=utf-8",
+    "live-admin.js": "text/javascript; charset=utf-8",
     "live-adapter.js": "text/javascript; charset=utf-8",
     "i18n.js": "text/javascript; charset=utf-8",
     "camera-stream.js": "text/javascript; charset=utf-8",
@@ -111,7 +112,7 @@ def make_live_handler(
                 return False
             return True
 
-        def _body(self) -> dict[str, Any]:
+        def _body(self, *, max_bytes: int = 8192) -> dict[str, Any]:
             if self.headers.get("Content-Type", "").split(";", 1)[0].lower() != "application/json":
                 raise ValueError("JSON Content-Type required")
             origin = self.headers.get("Origin")
@@ -123,7 +124,7 @@ def make_live_handler(
                 ):
                     raise PermissionError("Cross-origin action rejected")
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 8192:
+            if not 0 < length <= max_bytes:
                 raise ValueError("Invalid JSON body length")
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
@@ -150,6 +151,15 @@ def make_live_handler(
                 return self._send(HTTPStatus.OK, (WEB_ASSETS_DIR / asset_name).read_bytes(), mime)
             if not self._authed():
                 return
+            if path == "/api/me":
+                return self._json(
+                    HTTPStatus.OK,
+                    {"role": "admin" if admins.authorized(self.headers.get("Cookie")) else "viewer"},
+                )
+            if path == "/api/admin/cameras":
+                if not self._authed(admin=True):
+                    return
+                return self._json(HTTPStatus.OK, service.admin_cameras())
             if path == "/api/status":
                 result = service.status()
                 result["admin"] = admins.authorized(self.headers.get("Cookie"))
@@ -228,7 +238,7 @@ def make_live_handler(
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             try:
-                payload = self._body()
+                payload = self._body(max_bytes=262144 if path == "/api/admin/cameras" else 8192)
                 if path == "/api/auth/login":
                     token = payload.get("token")
                     session = sessions.login(token, self.client_address[0])
@@ -251,6 +261,20 @@ def make_live_handler(
                     )
                 if not self._authed():
                     return
+                if path == "/api/auth/admin/unlock":
+                    session = admins.login(payload.get("token"), self.client_address[0])
+                    if session is None:
+                        return self._json(HTTPStatus.UNAUTHORIZED, {"error": "Invalid credentials"})
+                    return self._json(
+                        HTTPStatus.OK, {"ok": True, "admin": True},
+                        cookies=(admins.cookie_header(session),),
+                    )
+                if path == "/api/auth/admin/lock":
+                    admins.logout(self.headers.get("Cookie"))
+                    return self._json(
+                        HTTPStatus.OK, {"ok": True, "admin": False},
+                        cookies=(admins.cookie_header("deleted", clear=True),),
+                    )
                 if path == "/api/auth/logout":
                     cookie = self.headers.get("Cookie")
                     sessions.logout(cookie)
@@ -261,6 +285,17 @@ def make_live_handler(
                         cookies=(
                             sessions.cookie_header("deleted", clear=True),
                             admins.cookie_header("deleted", clear=True),
+                        ),
+                    )
+                if path == "/api/admin/cameras":
+                    if not self._authed(admin=True):
+                        return
+                    if "revision" not in payload or "cameras" not in payload:
+                        raise ValueError("Revision and cameras required")
+                    return self._json(
+                        HTTPStatus.OK,
+                        service.save_admin_cameras(
+                            payload["cameras"], expected_revision=payload["revision"]
                         ),
                     )
                 if path == "/api/engine":
@@ -292,6 +327,10 @@ def make_live_handler(
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "Invalid request"})
             except LookupError:
                 return self._json(HTTPStatus.NOT_FOUND, {"error": "Camera not found"})
+            except LiveConfigConflict:
+                return self._json(
+                    HTTPStatus.CONFLICT, {"error": "Camera settings changed; reload before saving"}
+                )
             except RuntimeError:
                 return self._json(HTTPStatus.CONFLICT, {"error": "Engine unavailable"})
             except Exception:

@@ -60,6 +60,13 @@ class FakeLiveService:
             {"id": "camera-xuong-5", "label": "Xưởng 5", "ptz_enabled": True},
         ]
 
+    def admin_cameras(self):
+        return {"revision": 0, "cameras": [{"id": "camera-xuong-3", "label": "Xưởng 3", "source_configured": True}]}
+
+    def save_admin_cameras(self, cameras, *, expected_revision):
+        self.saved_cameras = (cameras, expected_revision)
+        return {"revision": expected_revision + 1, "cameras": cameras}
+
     def ptz_capabilities(self, camera_id):
         return {
             "available": camera_id != "camera-xuong-5",
@@ -140,6 +147,8 @@ def test_live_entrypoint_uses_warehouse_shell_and_camera_grid():
     assert {"app-shell", "sidebar", "workspace", "camera-grid"} <= page.classes
     assert "/assets/app.css" in page.styles
     assert ("/assets/live-monitor.js", "module") in page.scripts
+    assert "live-role-label" in page.ids
+    assert {"admin-unlock-toggle", "admin-lock", "admin-settings-toggle", "admin-panel", "admin-camera-form", "admin-camera-add"} <= page.ids
     assert "/assets/company-logo.png" in page.images
     assert {
         "camera-picker-toggle",
@@ -159,6 +168,7 @@ def test_warehouse_shared_assets_served_only_from_explicit_allowlist():
             ("/assets/ptz-controls.js", "javascript"),
             ("/assets/ptz-motion.js", "javascript"),
             ("/assets/live-monitor.js", "javascript"),
+            ("/assets/live-admin.js", "javascript"),
             ("/assets/live-adapter.js", "javascript"),
             ("/assets/i18n.js", "javascript"),
             ("/assets/company-logo.png", "image/png"),
@@ -230,6 +240,163 @@ def test_ptz_move_and_stop_route_through_authenticated_live_service():
         ("stop", "camera-xuong-3"),
     ]
 
+
+
+
+def test_live_viewer_can_ptz_but_cannot_inspect_or_edit_camera_settings():
+    service = FakeLiveService()
+    with live_server(service) as port:
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-operator-code"}
+        )
+        assert status == 200
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, _, body = request(port, "GET", "/api/me", cookie=cookie)
+        assert status == 200
+        assert json.loads(body)["role"] == "viewer"
+        status, _, _ = request(port, "GET", "/api/admin/cameras", cookie=cookie)
+        assert status == 403
+        status, _, _ = request(
+            port, "POST", "/api/admin/cameras",
+            {"revision": 0, "cameras": []}, cookie,
+        )
+        assert status == 403
+        status, _, _ = request(
+            port, "POST", "/api/cameras/camera-xuong-3/ptz/move",
+            {"pan": 0.1, "tilt": 0, "zoom": 0}, cookie,
+        )
+        assert status == 200
+        assert service.ptz_commands
+
+
+def test_live_admin_unlock_lock_and_edit_without_dropping_viewer_session():
+    service = FakeLiveService()
+    with live_server(service) as port:
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-operator-code"}
+        )
+        assert status == 200
+        viewer_cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, _, _ = request(
+            port, "POST", "/api/auth/admin/unlock", {"token": "incorrect"}, viewer_cookie
+        )
+        assert status == 401
+        status, headers, _ = request(
+            port, "POST", "/api/auth/admin/unlock",
+            {"token": "test-admin-code"}, viewer_cookie,
+        )
+        assert status == 200
+        admin_cookie = headers["Set-Cookie"].split(";", 1)[0]
+        cookie = f"{viewer_cookie}; {admin_cookie}"
+        status, _, body = request(port, "GET", "/api/me", cookie=cookie)
+        assert status == 200
+        assert json.loads(body)["role"] == "admin"
+        status, _, body = request(port, "GET", "/api/admin/cameras", cookie=cookie)
+        assert status == 200
+        assert json.loads(body)["cameras"][0]["source_configured"] is True
+        status, _, body = request(
+            port, "POST", "/api/admin/cameras",
+            {"revision": 0, "cameras": [{"id": "camera-xuong-3", "label": "Đổi tên"}]},
+            cookie,
+        )
+        assert status == 200
+        assert service.saved_cameras[1] == 0
+        status, headers, _ = request(port, "POST", "/api/auth/admin/lock", {}, cookie)
+        assert status == 200
+        status, _, body = request(port, "GET", "/api/me", cookie=viewer_cookie)
+        assert status == 200
+        assert json.loads(body)["role"] == "viewer"
+        status, _, _ = request(port, "GET", "/api/admin/cameras", cookie=viewer_cookie)
+        assert status == 403
+        status, _, _ = request(
+            port, "POST", "/api/cameras/camera-xuong-3/ptz/stop", {}, viewer_cookie
+        )
+        assert status == 200
+
+
+def test_live_admin_api_blocks_unauthorized_and_invalid_payload():
+    with live_server() as port:
+        assert request(port, "GET", "/api/admin/cameras")[0] == 401
+        assert request(port, "POST", "/api/auth/admin/unlock", {"token": "test-admin-code"})[0] == 401
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-admin-code"}
+        )
+        assert status == 200
+        cookie = "; ".join(
+            v.split(";", 1)[0] for v in headers["Set-Cookie"].split("; ")
+            if v.startswith(("live_monitor_session=", "live_monitor_admin_session="))
+        )
+        assert request(port, "POST", "/api/admin/cameras", {"cameras": []}, cookie)[0] == 400
+
+def test_live_real_service_two_roles_persist_without_exposing_rtsp(tmp_path):
+    from tunglam_apriltag.camera.config_persistence import load_monitoring_config, save_monitoring_config
+    from tunglam_apriltag.runtime.live_monitor import LiveMonitorService
+    from test_live_admin_settings import FakeManager, live_config
+
+    config_file = tmp_path / "live.toml"
+    save_monitoring_config(config_file, live_config())
+    service = LiveMonitorService(live_config(), manager_factory=FakeManager, config_path=config_file)
+    with live_server(service) as port:
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-operator-code"}
+        )
+        assert status == 200
+        viewer_cookie = headers["Set-Cookie"].split(";", 1)[0]
+        for endpoint in ("/api/status", "/api/cameras", "/api/me"):
+            status, _, body = request(port, "GET", endpoint, cookie=viewer_cookie)
+            assert status == 200
+            assert b"secret" not in body
+            assert b"10.2.3.4" not in body
+        status, headers, _ = request(
+            port, "POST", "/api/auth/admin/unlock",
+            {"token": "test-admin-code"}, viewer_cookie,
+        )
+        assert status == 200
+        all_cookies = viewer_cookie + "; " + headers["Set-Cookie"].split(";", 1)[0]
+        status, _, body = request(port, "GET", "/api/admin/cameras", cookie=all_cookies)
+        assert status == 200
+        assert b"secret" not in body
+        assert b"10.2.3.4" not in body
+        status, _, body = request(
+            port, "POST", "/api/admin/cameras",
+            {"revision": 0, "cameras": [{"id": "cam-1", "enabled": False}]}, all_cookies,
+        )
+        assert status == 200
+        assert json.loads(body)["revision"] == 1
+        assert load_monitoring_config(config_file).cameras[0].enabled is False
+        status, _, body = request(
+            port, "POST", "/api/admin/cameras",
+            {"revision": 0, "cameras": []}, all_cookies,
+        )
+        assert status == 409
+        assert b"secret" not in body
+    service.close()
+
+
+
+
+def test_live_admin_accepts_bounded_bulk_camera_edit():
+    with live_server() as port:
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-admin-code"}
+        )
+        assert status == 200
+        cookie = "; ".join(
+            v.split(";", 1)[0] for v in headers["Set-Cookie"].split("; ")
+            if v.startswith(("live_monitor_session=", "live_monitor_admin_session="))
+        )
+        cameras = [
+            {"id": f"live-{index}", "label": "Giám sát " + "A" * 70,
+             "zone": "Khu " + "B" * 30}
+            for index in range(50)
+        ]
+        assert len(json.dumps({"revision": 0, "cameras": cameras})) > 8192
+        status, _, body = request(
+            port, "POST", "/api/admin/cameras",
+            {"revision": 0, "cameras": cameras}, cookie,
+        )
+        assert status == 200
+        assert json.loads(body)["revision"] == 1
 
 def test_live_stream_admission_limits_concurrent_clients_per_camera():
     import time

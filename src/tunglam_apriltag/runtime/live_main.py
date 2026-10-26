@@ -34,7 +34,7 @@ def main() -> int:
     try:
         operator, admin = webui_access_tokens()
         config = load_monitoring_config(args.config)
-        service = LiveMonitorService(config)
+        service = LiveMonitorService(config, config_path=args.config)
         if not 1 <= args.port <= 65535:
             raise ValueError("Invalid live-monitor HTTP port")
         server = LiveMonitorHTTPServer(

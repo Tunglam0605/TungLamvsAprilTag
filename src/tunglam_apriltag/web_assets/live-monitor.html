@@ -44,7 +44,7 @@
       </header>
       <main id="main" class="main-content" tabindex="-1">
         <section id="signin" class="panel live-login">
-          <div class="section-heading"><div><h2>Đăng nhập giám sát</h2><p>Dùng mã truy cập Live Monitor được cấp cho hệ thống</p></div></div>
+          <div class="section-heading"><div><h2>Đăng nhập giám sát</h2><p>Dùng mã người xem hoặc mã quản trị để vào Live Monitor</p></div></div>
           <form id="login-form" class="live-login-form">
             <label for="token">Mã truy cập</label>
             <input id="token" type="password" required autocomplete="current-password">
@@ -58,6 +58,26 @@
             <article class="metric"><strong id="metric-online">0</strong><span>Camera đang kết nối</span></article>
             <article class="metric"><strong id="metric-ptz">0</strong><span>Camera đã bật PTZ</span></article>
           </div>
+          <section class="live-access panel" aria-label="Quyền truy cập Live">
+            <div class="live-access-heading">
+              <div>
+                <strong>Quyền hiện tại: <span id="live-role-label">Người xem</span></strong>
+                <p>Người xem có quyền xem, chọn camera và điều khiển PTZ. Cấu hình camera chỉ dành cho quản trị viên.</p>
+              </div>
+              <div class="live-access-actions">
+                <button id="admin-unlock-toggle" type="button" class="button secondary">Mở quyền quản trị</button>
+                <button id="admin-settings-toggle" type="button" class="button secondary" hidden>Quản lý camera</button>
+                <button id="admin-lock" type="button" class="button secondary" hidden>Khóa quản trị</button>
+              </div>
+            </div>
+            <form id="admin-unlock-form" class="live-admin-unlock" hidden>
+              <label for="admin-code">Mã quản trị</label>
+              <input id="admin-code" type="password" required autocomplete="off" placeholder="Nhập mật khẩu quản trị">
+              <button type="submit" class="button primary">Xác nhận</button>
+              <button id="admin-unlock-cancel" type="button" class="button secondary">Hủy</button>
+              <span id="admin-unlock-error" class="live-error" role="alert"></span>
+            </form>
+          </section>
           <div class="live-toolbar">
             <div class="section-heading">
               <div><h2>Camera trực tiếp</h2><p id="engine-label">Đang tải trạng thái engine…</p></div>
@@ -97,6 +117,43 @@
               </div>
             </div>
             <div id="camera-picker-list" class="live-picker-list"></div>
+          </section>
+          <section id="admin-panel" class="panel live-admin-panel" hidden aria-label="Quản lý cấu hình camera Live">
+            <div class="live-admin-heading">
+              <div><h2>Quản lý camera Live</h2><p>Chỉ quản trị viên được thay đổi cấu hình, luồng RTSP và trạng thái hoạt động của camera.</p></div>
+              <div class="live-access-actions">
+                <button id="admin-camera-add" type="button" class="button primary">+ Thêm camera</button>
+                <button id="admin-camera-refresh" type="button" class="button secondary">Tải lại</button>
+              </div>
+            </div>
+            <p id="admin-settings-status" class="live-admin-meta" role="status"></p>
+            <div id="admin-camera-list" class="live-admin-list"></div>
+            <form id="admin-camera-form" class="live-admin-form" hidden>
+              <h3 id="admin-camera-form-title">Cấu hình camera</h3>
+              <div class="live-admin-fields">
+                <label>Mã camera<input name="id" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_-]*" placeholder="camera-live-01"></label>
+                <label>Tên camera<input name="label" required maxlength="80" placeholder="Cổng kho số 1"></label>
+                <label>Khu vực<input name="zone" required maxlength="80" placeholder="Khu vực Live"></label>
+                <label>RTSP URL / Tài khoản kết nối
+                  <input name="source" type="password" autocomplete="new-password" maxlength="2048" placeholder="Để trống khi giữ nguyên cấu hình">
+                  <small>URL và mật khẩu đã lưu không được hiển thị lại. Chỉ nhập khi thêm mới hoặc thay đổi kết nối.</small>
+                </label>
+                <label>Chế độ độ phân giải<select name="resolution_mode"><option value="auto">Tự động</option><option value="manual">Thủ công</option></select></label>
+                <label>Độ phân giải<select id="admin-camera-resolution"><option value="960x540">960 × 540</option><option value="1280x720">1280 × 720</option><option value="1920x1080">1920 × 1080</option><option value="2304x1296">2304 × 1296</option><option value="2688x1520">2688 × 1520</option><option value="3840x2160">3840 × 2160</option></select></label>
+                <input name="width" type="hidden" value="3840"><input name="height" type="hidden" value="2160">
+                <label>FPS yêu cầu<select name="fps"><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option></select></label>
+                <label>Cổng ONVIF<input name="onvif_port" type="number" min="1" max="65535" value="80" required></label>
+              </div>
+              <div class="live-admin-checks">
+                <label><input name="enabled" type="checkbox" checked> Bật camera trong hệ thống Live</label>
+                <label><input name="ptz_enabled" type="checkbox"> Cho phép điều khiển PTZ</label>
+              </div>
+              <div class="live-access-actions">
+                <button type="submit" class="button primary">Lưu cấu hình</button>
+                <button id="admin-camera-cancel" type="button" class="button secondary">Hủy</button>
+                <button id="admin-camera-delete" type="button" class="button danger" hidden>Xóa camera</button>
+              </div>
+            </form>
           </section>
           <p id="notice" role="status" class="live-notice" aria-live="polite"></p>
           <p id="live-empty" class="live-empty" hidden>Chưa chọn camera để xem. Nhấn “Chọn camera hiển thị” để bật lại.</p>
