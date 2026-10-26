@@ -87,7 +87,7 @@ form.addEventListener("submit", async event => {
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || text("loginFailed"));
-    location.replace(returnHash ? `/${returnHash}` : "/#/overview");
+    location.replace(returnHash ? `/${returnHash}` : "/#/warehouse");
   } catch (requestError) {
     error.textContent = requestError.message;
     token.value = "";

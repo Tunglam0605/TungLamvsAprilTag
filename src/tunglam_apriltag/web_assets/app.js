@@ -7,6 +7,7 @@ import {I18n} from "./i18n.js";
 import {OutputIntegration} from "./integration.js";
 import {OverviewCameraView} from "./overview-camera-view.js";
 import {shouldRefreshStatusOnRouteActivation} from "./route-status.js";
+import {WarehouseEngineControl} from "./runtime-toggle.js";
 import {WarehouseView, countMisalignedSlots} from "./warehouse.js";
 
 /**
@@ -133,6 +134,15 @@ function toast(message) {
     element.hidden = true;
   }, 3200);
 }
+
+const engineControl = new WarehouseEngineControl({
+  root: document.getElementById("warehouseEngineControl"),
+  stateChip: document.getElementById("warehouseEngineState"),
+  switchButton: document.getElementById("warehouseEngineToggle"),
+  request: api,
+  text,
+  confirmAction,
+});
 
 function cloneJsonValue(value, fallback) {
   try {
@@ -283,6 +293,7 @@ function setIdentity(payload) {
     capabilities: new Set(capabilities.map(String)),
   };
   cameraAccess.authorized = hasCapability("camera.configure");
+  engineControl.setCanControl(hasCapability("camera.configure"));
   updateRoleUi();
 }
 
@@ -561,6 +572,7 @@ async function refreshStatus() {
 function applyLanguage() {
   i18n.apply();
   updateRoleUi();
+  engineControl.applyLanguage();
   document.getElementById("mainNavigation").setAttribute(
     "aria-label",
     text("mainNavigation"),
@@ -726,6 +738,7 @@ document.addEventListener("visibilitychange", () => {
     setupEventSource();
   }
   refreshStatus();
+  void engineControl.refresh();
   renderCurrentView();
 });
 window.addEventListener("pagehide", () => {
@@ -774,9 +787,11 @@ async function boot() {
     console.warn("Initial navigation:", err);
   }
   setupEventSource();
+  await engineControl.refresh();
   setInterval(() => {
     updateConnectionUi();
     if (document.hidden) return;
+    void engineControl.pollIfDue(Date.now(), true);
     if (
       state.identity.role === "admin"
       && Date.now() - lastIdentityRefreshAt >= 30000

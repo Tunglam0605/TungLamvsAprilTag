@@ -12,7 +12,7 @@ const SAFE_APP_HASH = /^#\/(?:overview|cameras|warehouse|integration|camera\/new
 
 function loginUrlForCurrentRoute() {
   // Chỉ giữ lại các hash do ứng dụng sở hữu để tránh open redirect sau login.
-  const returnHash = SAFE_APP_HASH.test(location.hash) ? location.hash : "#/overview";
+  const returnHash = SAFE_APP_HASH.test(location.hash) ? location.hash : "#/warehouse";
   return `/login?next=${encodeURIComponent(returnHash)}`;
 }
 

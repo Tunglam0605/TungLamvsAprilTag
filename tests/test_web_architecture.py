@@ -137,6 +137,20 @@ def test_warehouse_dashboard_has_one_grid_and_one_logout_action() -> None:
     assert 'id="slotHistorySlot"' in warehouse
 
 
+def test_engine_control_reuses_spa_identity_and_confirmation_dialog() -> None:
+    app = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
+    engine = (ASSET_ROOT / "runtime-toggle.js").read_text(encoding="utf-8")
+
+    assert 'from "./runtime-toggle.js"' in app
+    assert "engineControl.setCanControl" in app
+    assert "engineControl.pollIfDue" in app
+    assert "engineControl.refresh()" in app
+    assert "confirmAction," in app
+    assert 'src="/assets/runtime-toggle.js"' not in PAGE
+    assert '"/api/v1/me"' not in engine
+    assert "setInterval(" not in engine
+
+
 def test_spa_navigation_and_account_menu_follow_server_capabilities() -> None:
     page = (ASSET_ROOT / "app.html").read_text(encoding="utf-8")
     script = (ASSET_ROOT / "app.js").read_text(encoding="utf-8")
@@ -366,7 +380,7 @@ def test_login_canonicalizes_and_restores_only_safe_internal_routes() -> None:
     assert 'safeReturnHash(parameters.get("next"))' in login_script
     assert 'safeReturnHash(location.hash)' in login_script
     assert 'history.replaceState(null, "", canonicalUrl)' in login_script
-    assert 'location.replace(returnHash ? `/${returnHash}` : "/#/overview")' in login_script
+    assert 'location.replace(returnHash ? `/${returnHash}` : "/#/warehouse")' in login_script
     assert 'location.replace(parameters.get("next"))' not in login_script
 
 
@@ -381,7 +395,7 @@ def test_expired_session_and_logout_use_the_dedicated_login_route() -> None:
     ) in api
     assert "SAFE_APP_HASH.test(location.hash)" in api
     assert (
-        'const returnHash = SAFE_APP_HASH.test(location.hash) ? location.hash : "#/overview";'
+        'const returnHash = SAFE_APP_HASH.test(location.hash) ? location.hash : "#/warehouse";'
         in api
     )
     assert "return `/login?next=${encodeURIComponent(returnHash)}`;" in api
