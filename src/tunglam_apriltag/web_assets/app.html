@@ -362,26 +362,6 @@
                   <div class="field"><label for="cameraZone" data-i18n="zone">Khu vực kho</label><input id="cameraZone" maxlength="80" required></div>
                 </div>
                 <div class="field"><label for="cameraSource" data-i18n="source">Nguồn RTSP</label><input id="cameraSource" maxlength="2048" required></div>
-                <div class="field">
-                  <label for="cameraRole">Vai trò camera</label>
-                  <select id="cameraRole">
-                    <option value="warehouse_vision">Nhận diện kho</option>
-                    <option value="live_monitor">Giám sát Live · không nhận diện</option>
-                  </select>
-                  <p class="field-hint">Camera Live chỉ phục vụ xem trực tiếp; không quét ROI, AprilTag, trạng thái kho hay MQTT.</p>
-                </div>
-              </section>
-
-              <section id="cameraPtzSettings" class="camera-editor-section" hidden>
-                <label class="switch-row" for="cameraPtzEnabled">
-                  <input id="cameraPtzEnabled" type="checkbox">
-                  <span><strong data-i18n="ptzEnable">Cho phép điều khiển hướng quay (PTZ)</strong></span>
-                </label>
-                <p class="field-hint" data-i18n="ptzSetupHint">Hiện joystick khi xem Live. Camera cần hỗ trợ ONVIF; dùng tài khoản trong nguồn RTSP.</p>
-                <div class="field">
-                  <label for="cameraOnvifPort" data-i18n="ptzPort">Cổng ONVIF</label>
-                  <input id="cameraOnvifPort" type="number" min="1" max="65535" step="1" value="80">
-                </div>
               </section>
 
               <section id="cameraVisionSettings" class="camera-editor-section camera-performance-section" aria-labelledby="cameraPerformanceTitle">

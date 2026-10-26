@@ -1016,27 +1016,13 @@ export class CameraDetail {
     this.debugContent.append(empty);
   }
 
-  toggleCameraRoleSettings() {
-    const role = document.getElementById("cameraRole")?.value || "warehouse_vision";
-    const vision = role === "warehouse_vision";
-    const ptzSettings = document.getElementById("cameraPtzSettings");
-    if (ptzSettings) ptzSettings.hidden = vision;
-    const ptzToggle = document.getElementById("cameraPtzEnabled");
-    if (vision && ptzToggle) ptzToggle.checked = false;
-    const visionSettings = document.getElementById("cameraVisionSettings");
-    if (visionSettings) visionSettings.hidden = !vision;
-    const roiSettings = document.getElementById("roiSettings");
-    if (roiSettings) roiSettings.hidden = !vision || !this.cameraId;
-    this.overlaySetting.hidden = !vision || !this.cameraId;
-    this.debugSetting.hidden = !vision || !this.cameraId;
-    this.debugPanel.hidden = !vision || !this.cameraId || !this.debugEnabled;
-    document.getElementById("cameraOptionsTitle").hidden = !vision;
-    if (!vision) {
-      this.drawDetections = false;
-      this.debugEnabled = false;
-      if (this.overlayToggle) this.overlayToggle.checked = false;
-      if (this.debugToggle) this.debugToggle.checked = false;
-    }
+  updateWarehouseCameraSettings() {
+    const hasExistingCamera = Boolean(this.cameraId);
+    document.getElementById("roiSettings").hidden = !hasExistingCamera;
+    this.overlaySetting.hidden = !hasExistingCamera;
+    this.debugSetting.hidden = !hasExistingCamera;
+    this.debugPanel.hidden = !hasExistingCamera || !this.debugEnabled;
+    document.getElementById("cameraOptionsTitle").hidden = false;
   }
 
   fillForm(camera) {
@@ -1044,12 +1030,7 @@ export class CameraDetail {
     document.getElementById("cameraLabel").value = camera.label;
     document.getElementById("cameraZone").value = camera.zone;
     document.getElementById("cameraSource").value = camera.source;
-    const roleSelect = document.getElementById("cameraRole");
-    roleSelect.value = camera.role || "warehouse_vision";
-    roleSelect.onchange = () => this.toggleCameraRoleSettings();
-    document.getElementById("cameraPtzEnabled").checked = Boolean(camera.ptz_enabled);
-    document.getElementById("cameraOnvifPort").value = String(camera.onvif_port || 80);
-    this.toggleCameraRoleSettings();
+    this.updateWarehouseCameraSettings();
     this.setupModeToggle.checked = camera.resolution_mode !== "manual"
       && camera.performance_mode !== "manual";
     document.getElementById("cameraProfile").value = `${camera.width}x${camera.height}`;
@@ -1192,10 +1173,10 @@ export class CameraDetail {
       height,
       fps: Number(document.getElementById("cameraFps").value),
       enabled: document.getElementById("cameraEnabled").checked,
-      role: document.getElementById("cameraRole").value || "warehouse_vision",
-      ptz_enabled: document.getElementById("cameraRole").value === "live_monitor"
-        && document.getElementById("cameraPtzEnabled").checked,
-      onvif_port: Number(document.getElementById("cameraOnvifPort").value || 80),
+      role: "warehouse_vision",
+      ptz_enabled: false,
+      // PTZ belongs to Live. Preserve the dormant field on existing records.
+      onvif_port: previous?.onvif_port ?? 80,
       // Retain legacy configuration data without using it as a detection
       // filter. Slot views and ROIs are the authoritative assignment model.
       tag_ids: previous?.tag_ids || [],
