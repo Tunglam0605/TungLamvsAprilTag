@@ -1,17 +1,24 @@
 import {CameraStreams} from "./camera-stream.js";
 import {I18n} from "./i18n.js";
-import {liveApi, mapLiveCameras, shouldAutoPlayLive} from "./live-adapter.js";
+import {liveApi, mapLiveCameras, shouldAutoPlayLive, parseHiddenLiveCameras, visibleLiveCameras, releaseHiddenLiveStreams} from "./live-adapter.js";
 
 const el = id => document.getElementById(id);
 const i18n = new I18n();
 const cameraHost = el("overviewGrid");
+const CAMERA_VISIBILITY_KEY = "aubot_live_hidden_camera_ids";
+function loadHiddenIds() {
+  try { return parseHiddenLiveCameras(localStorage.getItem(CAMERA_VISIBILITY_KEY)); }
+  catch (_) { return []; }
+}
 const state = {
   authenticated: false,
   admin: false,
   running: false,
   configured: [],
   cameras: [],
-  signature: "",
+  visibleCameras: [],
+  hiddenIds: new Set(loadHiddenIds()),
+  pickerSignature: null,
   layout: "grid",
   selected: 0,
 };
@@ -42,9 +49,10 @@ function showAuth(required) {
   state.authenticated = !required;
   if (required) {
     streams.suspend(cameraHost);
-    state.signature = "";
     state.configured = [];
     state.cameras = [];
+    state.visibleCameras = [];
+    state.pickerSignature = null;
     el("connection-pill").textContent = "Chưa đăng nhập";
     el("connection-pill").className = "connection-pill offline";
   }
@@ -63,7 +71,7 @@ function applyLayout(activateVisible = false) {
     if (!visible && streams.isActive(cameraHost, cameraId)) {
       streams.setActive(cameraHost, cameraId, false);
     } else if (visible && activateVisible && state.running
-      && shouldAutoPlayLive(state.cameras[index], state.layout, index, state.selected)
+      && shouldAutoPlayLive(state.visibleCameras[index], state.layout, index, state.selected)
       && !streams.isActive(cameraHost, cameraId)) {
       streams.setActive(cameraHost, cameraId, true);
     }
@@ -79,11 +87,64 @@ function updateSummary() {
   el("metric-cameras").textContent = String(state.configured.length);
   el("metric-online").textContent = String(online);
   el("metric-ptz").textContent = String(state.configured.filter(camera => camera.ptz_enabled).length);
-  el("engine-label").textContent = `Engine: ${state.running ? "Đang chạy" : "Đã dừng"} · ${online}/${state.configured.length} camera trực tuyến`;
+  el("engine-label").textContent = `Engine: ${state.running ? "Đang chạy" : "Đã dừng"} · ${online}/${state.configured.length} camera trực tuyến · ${state.visibleCameras.length} đang hiển thị`;
+  el("live-empty").hidden = state.visibleCameras.length !== 0;
+  el("camera-picker-toggle").textContent = `Chọn camera (${state.visibleCameras.length}/${state.configured.length})`;
   el("connection-pill").textContent = state.running ? "Live đang chạy" : "Engine đã dừng";
   el("connection-pill").className = "connection-pill " + (state.running ? "online" : "offline");
   el("engine-toggle").hidden = !state.admin;
   el("engine-toggle").textContent = state.running ? "Dừng engine" : "Bật engine";
+}
+
+function renderCameraPicker() {
+  const signature = state.configured.map(camera => `${camera.id}:${camera.label}`).join("|");
+  if (signature !== state.pickerSignature) {
+    const items = state.configured.map(camera => {
+      const item = document.createElement("label");
+      item.className = "live-picker-item";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.liveCameraId = camera.id;
+      const title = document.createElement("span");
+      title.textContent = camera.label || camera.id;
+      item.append(checkbox, title);
+      return item;
+    });
+    el("camera-picker-list").replaceChildren(...items);
+    state.pickerSignature = signature;
+  }
+  el("camera-picker-list").querySelectorAll("[data-live-camera-id]").forEach(checkbox => {
+    checkbox.checked = !state.hiddenIds.has(checkbox.dataset.liveCameraId);
+  });
+}
+
+function syncVisibleCards(autoplayNew = false) {
+  const previous = state.visibleCameras;
+  const selectedId = previous[state.selected]?.id;
+  const visible = visibleLiveCameras(state.cameras, state.hiddenIds);
+  releaseHiddenLiveStreams(streams, cameraHost, previous, visible);
+  state.visibleCameras = visible;
+  const matched = visible.findIndex(camera => camera.id === selectedId);
+  state.selected = matched >= 0 ? matched : Math.min(state.selected, Math.max(visible.length - 1, 0));
+  streams.renderGrid(cameraHost, visible);
+  if (autoplayNew && state.running) {
+    const existing = new Set(previous.map(camera => camera.id));
+    visible.forEach((camera, index) => {
+      if (!existing.has(camera.id) && shouldAutoPlayLive(camera, state.layout, index, state.selected)) {
+        streams.setActive(cameraHost, camera.id, true);
+      }
+    });
+  }
+  applyLayout();
+}
+
+function selectCameras(hiddenIds) {
+  state.hiddenIds = new Set(hiddenIds);
+  try { localStorage.setItem(CAMERA_VISIBILITY_KEY, JSON.stringify([...state.hiddenIds])); }
+  catch (_) { /* Browser storage can be restricted; keep current selection in memory. */ }
+  syncVisibleCards(true);
+  renderCameraPicker();
+  updateSummary();
 }
 
 async function refresh() {
@@ -100,32 +161,28 @@ async function refresh() {
     );
     state.configured = config;
     state.cameras = cameras;
-    const signature = config.map(camera =>
-      [camera.id, camera.label, camera.ptz_enabled, camera.zone].join(":")
-    ).join("|");
-    const changed = state.signature !== signature;
-    state.signature = signature;
-    streams.renderGrid(cameraHost, cameras);
     if (wasRunning && !state.running) streams.suspend(cameraHost);
-    if (state.running && (changed || !wasRunning)) {
-      cameras.filter(camera => camera.state === "online").forEach(camera => {
-        if (!streams.isActive(cameraHost, camera.id)) streams.setActive(cameraHost, camera.id, true);
+    syncVisibleCards(true);
+    if (state.running && !wasRunning) {
+      state.visibleCameras.forEach((camera, index) => {
+        if (shouldAutoPlayLive(camera, state.layout, index, state.selected)
+            && !streams.isActive(cameraHost, camera.id)) {
+          streams.setActive(cameraHost, camera.id, true);
+        }
       });
-    }
-    if (state.running) {
-      cameras.forEach((camera, index) => {
+    } else if (state.running) {
+      state.visibleCameras.forEach((camera, index) => {
         if (previousStateById.get(camera.id) !== "online" && camera.state === "online") {
           if (streams.isActive(cameraHost, camera.id)) {
-            if (wasRunning && !changed) streams.reload(cameraHost, camera.id);
-          }
-          else if (shouldAutoPlayLive(camera, state.layout, index, state.selected)) {
+            streams.reload(cameraHost, camera.id);
+          } else if (shouldAutoPlayLive(camera, state.layout, index, state.selected)) {
             streams.setActive(cameraHost, camera.id, true);
           }
         }
       });
     }
+    renderCameraPicker();
     updateSummary();
-    applyLayout();
     if (status.engine?.error_code) notice(`Lỗi engine: ${status.engine.error_code}`, true);
     else if (cameras.some(camera => camera.state !== "online") && state.running) {
       notice("Một số camera đang mất kết nối hoặc chờ kết nối. Các luồng còn lại vẫn hoạt động.");
@@ -192,12 +249,34 @@ document.querySelectorAll("[data-live-layout]").forEach(button => {
   });
 });
 el("previous-camera").addEventListener("click", () => {
-  state.selected = (state.selected - 1 + state.cameras.length) % (state.cameras.length || 1);
+  state.selected = (state.selected - 1 + state.visibleCameras.length) % (state.visibleCameras.length || 1);
   applyLayout(true);
 });
 el("next-camera").addEventListener("click", () => {
-  state.selected = (state.selected + 1) % (state.cameras.length || 1);
+  state.selected = (state.selected + 1) % (state.visibleCameras.length || 1);
   applyLayout(true);
+});
+
+el("camera-picker-toggle").addEventListener("click", () => {
+  const panel = el("camera-picker-panel");
+  panel.hidden = !panel.hidden;
+  el("camera-picker-toggle").setAttribute("aria-expanded", String(!panel.hidden));
+});
+el("camera-picker-list").addEventListener("change", event => {
+  const control = event.target;
+  if (!control.matches("[data-live-camera-id]")) return;
+  const hidden = new Set(state.hiddenIds);
+  if (control.checked) hidden.delete(control.dataset.liveCameraId);
+  else hidden.add(control.dataset.liveCameraId);
+  selectCameras(hidden);
+});
+el("camera-show-all").addEventListener("click", () => selectCameras([]));
+el("camera-hide-all").addEventListener("click", () => {
+  selectCameras(state.configured.map(camera => camera.id));
+});
+el("live-quality").value = streams.previewQuality;
+el("live-quality").addEventListener("change", event => {
+  streams.setPreviewQuality(event.target.value);
 });
 
 el("theme-button").addEventListener("click", () => i18n.toggleTheme());

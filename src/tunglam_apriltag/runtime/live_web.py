@@ -9,8 +9,9 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from tunglam_apriltag.camera.preview import normalize_preview_profile
 from tunglam_apriltag.runtime.live_monitor import LiveMonitorService
 from tunglam_apriltag.runtime.live_page import LIVE_PAGE
 from tunglam_apriltag.web.assets import WEB_ASSETS_DIR
@@ -157,7 +158,8 @@ def make_live_handler(
                 return self._json(HTTPStatus.OK, {"cameras": service.cameras()})
             camera_id = self._camera_id(path, "/stream.mjpg")
             if camera_id is not None:
-                return self._stream(camera_id)
+                requested = parse_qs(urlparse(self.path).query).get("quality", [None])[0]
+                return self._stream(camera_id, normalize_preview_profile(requested))
             camera_id = self._camera_id(path, "/ptz/capabilities")
             if camera_id is not None:
                 try:
@@ -166,14 +168,14 @@ def make_live_handler(
                     return self._json(HTTPStatus.CONFLICT, {"error": "PTZ unavailable"})
             return self._json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-        def _stream(self, camera_id: str) -> None:
+        def _stream(self, camera_id: str, profile: str) -> None:
             if not preview_limiter.acquire(camera_id):
                 return self._json(
                     HTTPStatus.TOO_MANY_REQUESTS,
                     {"error": "Too many concurrent viewers for this camera"},
                 )
             try:
-                accepted = service.add_preview_client(camera_id, 1, "high")
+                accepted = service.add_preview_client(camera_id, 1, profile)
             except Exception:
                 preview_limiter.release(camera_id)
                 raise
@@ -194,7 +196,7 @@ def make_live_handler(
                 while service.engine.status()["state"] == "RUNNING":
                     if not sessions.authorized(self.headers.get("Cookie")):
                         break
-                    frame = service.snapshot_for(camera_id, "high")
+                    frame = service.snapshot_for(camera_id, profile)
                     if frame is None:
                         break
                     jpeg = frame.jpeg
@@ -219,7 +221,7 @@ def make_live_handler(
                 return
             finally:
                 try:
-                    service.add_preview_client(camera_id, -1, "high")
+                    service.add_preview_client(camera_id, -1, profile)
                 finally:
                     preview_limiter.release(camera_id)
 

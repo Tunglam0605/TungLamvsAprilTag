@@ -23,6 +23,33 @@ export function mapLiveCameras(configured, runtime, running) {
   return {config, cameras};
 }
 
+/** Persist only excluded Live IDs; newly commissioned cameras remain visible by default. */
+export function parseHiddenLiveCameras(raw) {
+  try {
+    const ids = JSON.parse(raw);
+    return Array.isArray(ids)
+      ? [...new Set(ids.filter(id => typeof id === "string" && id.length > 0))]
+      : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export function visibleLiveCameras(cameras, hiddenIds) {
+  const hidden = new Set(hiddenIds);
+  return (cameras || []).filter(camera => !hidden.has(camera.id));
+}
+
+/** Hidden cards must release their HTTP connections, not just disappear from the DOM. */
+export function releaseHiddenLiveStreams(streams, host, previousCameras, visibleCameras) {
+  const visible = new Set(visibleCameras.map(camera => camera.id));
+  previousCameras.forEach(camera => {
+    if (!visible.has(camera.id) && streams.isActive(host, camera.id)) {
+      streams.setActive(host, camera.id, false);
+    }
+  });
+}
+
 /** Layout activation is explicit; polling must not reopen a view a user paused. */
 export function shouldAutoPlayLive(camera, layout, index, selected) {
   return camera?.state === "online" && (layout !== "single" || index === selected);

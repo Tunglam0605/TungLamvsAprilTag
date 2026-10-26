@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mapLiveCameras, liveApi, shouldAutoPlayLive} from "../../src/tunglam_apriltag/web_assets/live-adapter.js";
+import {mapLiveCameras, liveApi, shouldAutoPlayLive, parseHiddenLiveCameras, visibleLiveCameras, releaseHiddenLiveStreams} from "../../src/tunglam_apriltag/web_assets/live-adapter.js";
 import {PtzMotion} from "../../src/tunglam_apriltag/web_assets/ptz-motion.js";
 import {CameraStreams} from "../../src/tunglam_apriltag/web_assets/camera-stream.js";
 
@@ -26,6 +26,29 @@ test("maps only configured live cameras and preserves disconnected state", () =>
   assert.deepEqual(mapLiveCameras(configured, runtime, false).cameras.map(camera => camera.state), [
     "stopped", "stopped", "stopped",
   ]);
+});
+
+test("camera display selection excludes hidden cameras and preserves future additions", () => {
+  const cameras = [{id: "a"}, {id: "b"}, {id: "c"}];
+  const hidden = parseHiddenLiveCameras('["b", "b", null, 1]');
+  assert.deepEqual(hidden, ["b"]);
+  assert.deepEqual(visibleLiveCameras(cameras, hidden).map(camera => camera.id), ["a", "c"]);
+  assert.deepEqual(visibleLiveCameras([...cameras, {id: "new"}], hidden).map(camera => camera.id), ["a", "c", "new"]);
+  assert.deepEqual(visibleLiveCameras(cameras, ["a", "b", "c"]), []);
+  assert.deepEqual(parseHiddenLiveCameras("{broken"), []);
+  assert.deepEqual(parseHiddenLiveCameras('{"b":true}'), []);
+});
+
+test("hiding Live cards promptly releases their MJPEG activity without stopping another card", () => {
+  const prior = [{id: "a"}, {id: "b"}, {id: "c"}];
+  const active = new Set(["a", "b", "c"]);
+  const host = {querySelectorAll: () => []};
+  const streams = {
+    isActive: (_host, id) => active.has(id),
+    setActive: (_host, id, enabled) => enabled ? active.add(id) : active.delete(id),
+  };
+  releaseHiddenLiveStreams(streams, host, prior, [{id: "a"}, {id: "c"}]);
+  assert.deepEqual([...active], ["a", "c"]);
 });
 
 test("Live API sends same-origin requests and errors locally on expired session", async () => {

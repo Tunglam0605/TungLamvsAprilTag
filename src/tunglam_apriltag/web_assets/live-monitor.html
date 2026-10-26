@@ -67,6 +67,16 @@
                 <button type="button" data-live-layout="grid" aria-pressed="true" title="Xem lưới">▦</button>
                 <button type="button" data-live-layout="single" aria-pressed="false" title="Xem một camera">▣</button>
               </div>
+              <label class="live-quality-label" for="live-quality">Chất lượng
+                <select id="live-quality" aria-label="Chất lượng hình ảnh camera Live">
+                  <option value="auto">Cân bằng · 15 FPS</option>
+                  <option value="smooth">Tiết kiệm · 10 FPS</option>
+                  <option value="high">Độ nét cao · 15 FPS</option>
+                  <option value="original">Nguyên bản · 15 FPS</option>
+                </select>
+              </label>
+              <button id="camera-picker-toggle" class="button secondary" type="button"
+                      aria-expanded="false" aria-controls="camera-picker-panel">Chọn camera hiển thị</button>
               <div id="single-nav" class="camera-carousel-nav" hidden aria-label="Chọn camera">
                 <button id="previous-camera" class="icon-button" type="button" aria-label="Camera trước">←</button>
                 <span id="single-position" class="camera-carousel-position">1 / 3</span>
@@ -75,7 +85,21 @@
               <button id="engine-toggle" class="button secondary" type="button" hidden>Đổi trạng thái engine</button>
             </div>
           </div>
+          <section id="camera-picker-panel" class="live-camera-picker" aria-label="Camera hiển thị" hidden>
+            <div class="live-picker-heading">
+              <div>
+                <strong>Chọn camera trên màn hình Live</strong>
+                <p>Chỉ ẩn/hiện luồng xem của trình duyệt này; không thay đổi camera nhận diện kho.</p>
+              </div>
+              <div class="live-picker-actions">
+                <button id="camera-show-all" class="button secondary" type="button">Hiện tất cả</button>
+                <button id="camera-hide-all" class="button secondary" type="button">Bỏ chọn</button>
+              </div>
+            </div>
+            <div id="camera-picker-list" class="live-picker-list"></div>
+          </section>
           <p id="notice" role="status" class="live-notice" aria-live="polite"></p>
+          <p id="live-empty" class="live-empty" hidden>Chưa chọn camera để xem. Nhấn “Chọn camera hiển thị” để bật lại.</p>
           <div id="overviewGrid" class="camera-grid" aria-label="Danh sách camera trực tiếp"></div>
         </section>
       </main>

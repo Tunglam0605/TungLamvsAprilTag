@@ -1,12 +1,13 @@
 """HTTP acceptance checks for the isolated Warehouse-styled Live UI."""
+
 from __future__ import annotations
 
 import http.client
 import json
 import threading
 from contextlib import contextmanager
-from http.server import ThreadingHTTPServer
 from html.parser import HTMLParser
+from http.server import ThreadingHTTPServer
 
 from tunglam_apriltag.runtime.live_web import make_live_handler
 
@@ -25,9 +26,30 @@ class FakeLiveService:
         return {
             "engine": {"state": "RUNNING", "error_code": None},
             "cameras": [
-                {"id": "camera-xuong-3", "label": "Xưởng 3", "zone": "xưởng", "state": "online", "fps": 14.0, "has_frame": True},
-                {"id": "camera-xuong-4", "label": "Xưởng 4", "zone": "xưởng", "state": "online", "fps": 10.0, "has_frame": True},
-                {"id": "camera-xuong-5", "label": "Xưởng 5", "zone": "xưởng", "state": "offline", "fps": 0.0, "has_frame": False},
+                {
+                    "id": "camera-xuong-3",
+                    "label": "Xưởng 3",
+                    "zone": "xưởng",
+                    "state": "online",
+                    "fps": 14.0,
+                    "has_frame": True,
+                },
+                {
+                    "id": "camera-xuong-4",
+                    "label": "Xưởng 4",
+                    "zone": "xưởng",
+                    "state": "online",
+                    "fps": 10.0,
+                    "has_frame": True,
+                },
+                {
+                    "id": "camera-xuong-5",
+                    "label": "Xưởng 5",
+                    "zone": "xưởng",
+                    "state": "offline",
+                    "fps": 0.0,
+                    "has_frame": False,
+                },
             ],
         }
 
@@ -72,11 +94,15 @@ def request(port, method, path, payload=None, cookie=None):
         headers["Content-Type"] = "application/json"
     if cookie:
         headers["Cookie"] = cookie
-    connection.request(method, path, json.dumps(payload).encode() if payload is not None else None, headers)
+    connection.request(
+        method, path, json.dumps(payload).encode() if payload is not None else None, headers
+    )
     response = connection.getresponse()
     response_headers = response.getheaders()
     headers_out = dict(response_headers)
-    headers_out["Set-Cookie"] = "; ".join(value for key, value in response_headers if key.lower() == "set-cookie")
+    headers_out["Set-Cookie"] = "; ".join(
+        value for key, value in response_headers if key.lower() == "set-cookie"
+    )
     result = (response.status, headers_out, response.read())
     connection.close()
     return result
@@ -89,9 +115,12 @@ class Elements(HTMLParser):
         self.styles = []
         self.scripts = []
         self.images = []
+        self.ids = set()
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        if values.get("id"):
+            self.ids.add(values["id"])
         self.classes.update(values.get("class", "").split())
         if tag == "link" and values.get("rel") == "stylesheet":
             self.styles.append(values.get("href"))
@@ -112,6 +141,14 @@ def test_live_entrypoint_uses_warehouse_shell_and_camera_grid():
     assert "/assets/app.css" in page.styles
     assert ("/assets/live-monitor.js", "module") in page.scripts
     assert "/assets/company-logo.png" in page.images
+    assert {
+        "camera-picker-toggle",
+        "camera-picker-panel",
+        "camera-picker-list",
+        "camera-show-all",
+        "camera-hide-all",
+        "live-quality",
+    } <= page.ids
 
 
 def test_warehouse_shared_assets_served_only_from_explicit_allowlist():
@@ -139,14 +176,18 @@ def test_live_api_stays_separately_authenticated_and_capability_driven():
     with live_server() as port:
         status, _, _ = request(port, "GET", "/api/status")
         assert status == 401
-        status, headers, _ = request(port, "POST", "/api/auth/login", {"token": "test-operator-code"})
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-operator-code"}
+        )
         assert status == 200
         cookie = headers["Set-Cookie"].split(";", 1)[0]
         assert cookie.startswith("live_monitor_session=")
         status, _, body = request(port, "GET", "/api/cameras", cookie=cookie)
         assert status == 200
         assert len(json.loads(body)["cameras"]) == 3
-        status, _, body = request(port, "GET", "/api/cameras/camera-xuong-4/ptz/capabilities", cookie=cookie)
+        status, _, body = request(
+            port, "GET", "/api/cameras/camera-xuong-4/ptz/capabilities", cookie=cookie
+        )
         assert status == 200
         assert json.loads(body)["zoom"] is False
         status, _, _ = request(port, "POST", "/api/engine", {"enabled": False}, cookie=cookie)
@@ -157,20 +198,31 @@ def test_ptz_move_and_stop_route_through_authenticated_live_service():
     service = FakeLiveService()
     with live_server(service) as port:
         status, _, _ = request(
-            port, "POST", "/api/cameras/camera-xuong-3/ptz/move",
+            port,
+            "POST",
+            "/api/cameras/camera-xuong-3/ptz/move",
             {"pan": 0.2, "tilt": 0, "zoom": 0},
         )
         assert status == 401
-        status, headers, _ = request(port, "POST", "/api/auth/login", {"token": "test-operator-code"})
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-operator-code"}
+        )
         assert status == 200
         cookie = headers["Set-Cookie"].split(";", 1)[0]
         status, _, _ = request(
-            port, "POST", "/api/cameras/camera-xuong-3/ptz/move",
-            {"pan": 0.2, "tilt": -0.3, "zoom": 0}, cookie,
+            port,
+            "POST",
+            "/api/cameras/camera-xuong-3/ptz/move",
+            {"pan": 0.2, "tilt": -0.3, "zoom": 0},
+            cookie,
         )
         assert status == 200
         status, _, _ = request(
-            port, "POST", "/api/cameras/camera-xuong-3/ptz/stop", {}, cookie,
+            port,
+            "POST",
+            "/api/cameras/camera-xuong-3/ptz/stop",
+            {},
+            cookie,
         )
         assert status == 200
     assert service.ptz_commands == [
@@ -180,9 +232,9 @@ def test_ptz_move_and_stop_route_through_authenticated_live_service():
 
 
 def test_live_stream_admission_limits_concurrent_clients_per_camera():
+    import time
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event, Lock
-    import time
 
     class SlowRegistrationService(FakeLiveService):
         def __init__(self):
@@ -201,12 +253,16 @@ def test_live_stream_admission_limits_concurrent_clients_per_camera():
 
     service = SlowRegistrationService()
     with live_server(service) as port:
-        status, headers, _ = request(port, "POST", "/api/auth/login", {"token": "test-operator-code"})
+        status, headers, _ = request(
+            port, "POST", "/api/auth/login", {"token": "test-operator-code"}
+        )
         assert status == 200
         cookie = headers["Set-Cookie"].split(";", 1)[0]
         with ThreadPoolExecutor(max_workers=5) as pool:
             jobs = [
-                pool.submit(request, port, "GET", "/api/cameras/camera-xuong-3/stream.mjpg", cookie=cookie)
+                pool.submit(
+                    request, port, "GET", "/api/cameras/camera-xuong-3/stream.mjpg", cookie=cookie
+                )
                 for _ in range(4)
             ]
             deadline = time.monotonic() + 1.5
@@ -214,7 +270,11 @@ def test_live_stream_admission_limits_concurrent_clients_per_camera():
                 time.sleep(0.01)
             assert service.entered == 4
             overflow = pool.submit(
-                request, port, "GET", "/api/cameras/camera-xuong-3/stream.mjpg", cookie=cookie,
+                request,
+                port,
+                "GET",
+                "/api/cameras/camera-xuong-3/stream.mjpg",
+                cookie=cookie,
             )
             try:
                 result = overflow.result(timeout=0.8)
@@ -223,3 +283,45 @@ def test_live_stream_admission_limits_concurrent_clients_per_camera():
                 service.gate.set()
             assert all(job.result(timeout=3)[0] == 404 for job in jobs)
     assert service.entered == 4
+
+
+def test_live_mjpeg_uses_requested_quality_and_releases_same_profile():
+    from types import SimpleNamespace
+
+    class OneFrameService(FakeLiveService):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+            self.state = "RUNNING"
+            self.engine = SimpleNamespace(status=lambda: {"state": self.state})
+
+        def add_preview_client(self, camera_id, delta, profile):
+            self.calls.append(("viewer", delta, profile))
+            return True
+
+        def snapshot_for(self, camera_id, profile):
+            self.calls.append(("frame", profile))
+            self.state = "STOPPED"
+            return SimpleNamespace(jpeg=bytes([255, 216, 255, 217]), jpeg_sequence=1)
+
+    for query, profile in (("live", "live"), ("smooth", "smooth"), ("invalid", "high")):
+        service = OneFrameService()
+        with live_server(service) as port:
+            status, headers, _ = request(
+                port, "POST", "/api/auth/login", {"token": "test-operator-code"}
+            )
+            assert status == 200
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            status, _, data = request(
+                port,
+                "GET",
+                f"/api/cameras/camera-xuong-3/stream.mjpg?quality={query}",
+                cookie=cookie,
+            )
+        assert status == 200
+        assert b"Content-Type: image/jpeg" in data
+        assert service.calls == [
+            ("viewer", 1, profile),
+            ("frame", profile),
+            ("viewer", -1, profile),
+        ]
